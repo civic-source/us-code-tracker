@@ -5,8 +5,8 @@ import { err, ok, type Result } from '@civic-source/types';
 import pins from '../../data/olrc-history-pilot/source-pins.json' with { type: 'json' };
 import { readSourceBlob } from './olrc-source-cache.js';
 
-export const historicalSourcePins = pins.sources;
-export type HistoricalSourcePin = typeof pins.sources[number];
+export type HistoricalSourcePin = typeof pins.sources[number] & { latestRefresh?: unknown };
+export const historicalSourcePins: HistoricalSourcePin[] = pins.sources;
 export interface PinnedOlrcEdition { source: HistoricalSourcePin; xml: string; archivePath: string }
 
 /** Publisher bytes must match the independently acquired archive and member pins. */
