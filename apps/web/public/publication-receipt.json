@@ -1,14 +1,14 @@
 {
   "schemaVersion": "usct.publication-receipt/v1",
-  "publicationId": "pub-pl-119-142-7297bf86fe00",
-  "acceptedDataCommitSha": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
-  "acceptedDataTag": "pl-119-142",
-  "trackerSubmodulePinSha": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
-  "trackerBuildCommitSha": "216ec8aeeaa7621356b667c174eb075ef7196054",
-  "predecessorPublicationId": "pub-pl-119-73-9053858fbfbd",
-  "predecessorDataCommitSha": "9053858fbfbd9a7bb7dd505f24620aab7614fe88",
-  "promotedAt": "2026-11-23T22:02:14.756Z",
+  "publicationId": "pub-pl-119-149-56867b5e4ad7",
+  "acceptedDataCommitSha": "56867b5e4ad7e52c9501a2594591bca0a257dea3",
+  "acceptedDataTag": "pl-119-149",
+  "trackerSubmodulePinSha": "56867b5e4ad7e52c9501a2594591bca0a257dea3",
+  "trackerBuildCommitSha": "f2e62a4a4f10e005ee4c40f695cab3e7e8344827",
+  "predecessorPublicationId": "pub-pl-119-142-7297bf86fe00",
+  "predecessorDataCommitSha": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
+  "promotedAt": "2026-11-29T16:21:26.496Z",
   "validationPassed": true,
   "requiredScopesComplete": true,
-  "manifestDigest": "b850f996acf45e5bd7fffe2cbbe4ddd5a246b28b10136937f7ac6bf75fcdf7aa"
+  "manifestDigest": "445643881bed11b73e16901cab2e0deec0e6e477025614acf0f84ad3ad1c6ca1"
 }
