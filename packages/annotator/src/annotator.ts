@@ -118,7 +118,7 @@ export function annotationToYaml(annotation: PrecedentAnnotation): string {
   const lines: string[] = [];
   lines.push(`targetSection: "${yamlEscape(annotation.targetSection)}"`);
   lines.push(`lastSyncedET: "${yamlEscape(annotation.lastSyncedET)}"`);
-  lines.push('cases:');
+  lines.push(annotation.cases.length === 0 ? 'cases: []' : 'cases:');
   for (const c of annotation.cases) {
     lines.push(`  - caseName: "${yamlEscape(c.caseName)}"`);
     lines.push(`    citation: "${yamlEscape(c.citation)}"`);
