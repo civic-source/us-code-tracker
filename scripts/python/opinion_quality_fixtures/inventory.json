@@ -1,0 +1,181 @@
+{
+  "source": {
+    "snapshotId": "af6d3b2ef9d22f245a7d339e2850429f673101a44dcca2b1d9db7d42206d0e3e",
+    "captureTime": "2026-11-24T18:50:41.590634Z",
+    "archiveUrl": "https://github.com/civic-source/cap-citation-pipeline/releases/tag/precedent-data-af6d3b2ef9d22f24-13f38ee5491d7210",
+    "archiveSha256": "13f38ee5491d72102e16977853343124f5ea77db4d8153a99bde56b1ccf0ef47",
+    "archiveByteLength": 4088966,
+    "producerRevision": "bd436c7119d41d523021b8c9ef6b3b42dd4abbb9",
+    "productSha256": "cabfdaa95203c78d462a0f2be8a376742367c387728d15ca4bf9229740701892",
+    "productByteLength": 269191,
+    "sourceUrl": "https://raw.githubusercontent.com/harvard-lil/cold-cases-export/5907c8453ffdfb5a6798d4fb8cb8faebdfc1025f/sample.jsonl",
+    "sourceRevision": "5907c8453ffdfb5a6798d4fb8cb8faebdfc1025f",
+    "sourceFileDate": "2023-10-19",
+    "sourceObservedAt": "2026-11-24T18:25:02.151451Z",
+    "sourceSha256": "9a5299632169fcdc608ce268670a81abaf5c89a52b42de32a96ec59043c620be",
+    "sourceByteLength": 12907287,
+    "sourceGitBlob": "d0a099b3b8ff136dfc084e8899908cac40622066"
+  },
+  "case": {
+    "caseId": 782784,
+    "clusterId": 782784,
+    "caseName": "United States v. Mingo Flores",
+    "court": "Court of Appeals for the Eighth Circuit",
+    "courtJurisdiction": "USA, Federal",
+    "courtType": "F",
+    "filingDate": "2003-08-25",
+    "citations": [
+      "336 F.3d 760"
+    ],
+    "caseUrl": "https://www.courtlistener.com/opinion/782784/united-states-v-mingo-flores/",
+    "recordLine": 554,
+    "recordStart": 7116725,
+    "recordByteLength": 56339,
+    "recordSha256": "be8cdd3f2dbbdf6711e5febc09906567a1ee29ebd6320494be20f43e6887b465"
+  },
+  "spanUnit": "unicode-codepoint",
+  "primary": {
+    "path": "primary.json",
+    "sha256": "eb270b29ec885bdd8501b478e28b0a8b763ca108f7df24fb59d419517499c581",
+    "byteLength": 170,
+    "textSha256": "e8e21472bb69ccb25c06cb3b483b7bb14831a2f9213724ebb14a62b0904356ff",
+    "textByteLength": 13693,
+    "textCodepoints": 13552,
+    "opinionId": 9496239,
+    "opinionIndex": 0,
+    "fieldPath": "/opinions/0/opinion_text",
+    "role": "020lead",
+    "author": "Murphy",
+    "ocr": false
+  },
+  "alternate": {
+    "path": "alternate.json",
+    "sha256": "0f814ccad7b519b18670f3dc63bb6be1ff0d164bd142bb11370ef96a90119489",
+    "byteLength": 85,
+    "textSha256": "7e852bb211ae7d6c33a65df64d89c62f57a9d899ff0768cfb8db6bd6343f3e49",
+    "textByteLength": 27703,
+    "textCodepoints": 27703,
+    "opinionId": 782784,
+    "opinionIndex": 2,
+    "fieldPath": "/opinions/2/opinion_text",
+    "role": "010combined",
+    "author": null,
+    "ocr": false
+  },
+  "occurrences": [
+    {
+      "literal": "18 U.S.C. 841(b)(1)(A)",
+      "start": 2348,
+      "end": 2370,
+      "section": "841",
+      "subsections": [
+        "b",
+        "1",
+        "A"
+      ],
+      "candidateTarget": "/us/usc/t18/s841/b/1/A",
+      "sectionSpan": {
+        "end": 2370,
+        "start": 2358
+      }
+    },
+    {
+      "literal": "18 U.S.C. § 3553(c)(2)",
+      "start": 12323,
+      "end": 12345,
+      "section": "3553",
+      "subsections": [
+        "c",
+        "2"
+      ],
+      "candidateTarget": "/us/usc/t18/s3553/c/2",
+      "sectionSpan": {
+        "end": 12345,
+        "start": 12335
+      }
+    }
+  ],
+  "alternateOccurrence": {
+    "literal": "18 U.S.C. 841(b)(1)(A)",
+    "start": 3068,
+    "end": 3090,
+    "section": "841",
+    "subsections": [
+      "b",
+      "1",
+      "A"
+    ],
+    "candidateTarget": "/us/usc/t18/s841/b/1/A",
+    "sectionSpan": {
+      "end": 3090,
+      "start": 3078
+    }
+  },
+  "targets": {
+    "baseline": {
+      "path": "usc18-baseline.xml",
+      "sha256": "db806f83145a98767752cf8097587bb5c46f18484dc41ae2044694a4cb3bda87",
+      "byteLength": 31109,
+      "edition": "PL 119-142",
+      "uscTitle": "18",
+      "sections": [
+        "841"
+      ],
+      "ranges": [
+        {
+          "section": "841",
+          "identifier": "/us/usc/t18/s841",
+          "start": 2629800,
+          "end": 2659907,
+          "sha256": "4c5be4d267176d5eddab9bc235ec03db6564056b67dcf6ed7fdc15de21d58c98",
+          "chapter": "/us/usc/t18/ptI/ch40"
+        }
+      ]
+    },
+    "expanded": {
+      "path": "usc18-expanded.xml",
+      "sha256": "5877beca5765f00b4bc5020119ea3c0497672b05281ca1d52548a45675966102",
+      "byteLength": 79733,
+      "edition": "PL 119-142",
+      "uscTitle": "18",
+      "sections": [
+        "841",
+        "3553"
+      ],
+      "ranges": [
+        {
+          "section": "841",
+          "identifier": "/us/usc/t18/s841",
+          "start": 2629800,
+          "end": 2659907,
+          "sha256": "4c5be4d267176d5eddab9bc235ec03db6564056b67dcf6ed7fdc15de21d58c98",
+          "chapter": "/us/usc/t18/ptI/ch40"
+        },
+        {
+          "section": "3553",
+          "identifier": "/us/usc/t18/s3553",
+          "start": 10141671,
+          "end": 10189929,
+          "sha256": "50cae7600f4d32551c7dc95869d49c59d15ef5d79644e684ad2fb4286852ad63",
+          "chapter": "/us/usc/t18/ptII/ch227/schA"
+        }
+      ]
+    }
+  },
+  "targetSource": {
+    "edition": "PL 119-142",
+    "docPublicationName": "Online@119-142",
+    "archiveUrl": "https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_usc18@119-142.zip",
+    "archiveSha256": "14d9cf0ecaeb557246546fb837d2fa2e0871ae0d73e27ab8ea954d0f1de57836",
+    "archiveByteLength": 1972686,
+    "member": "usc18.xml",
+    "memberSha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2",
+    "memberByteLength": 12138748
+  },
+  "rights": {
+    "dataLicense": "CC0-1.0",
+    "attribution": "Harvard Library Innovation Lab in collaboration with Free Law Project",
+    "cardUrl": "https://huggingface.co/datasets/harvard-lil/cold-cases/blob/5d8d0d8457ef63b6463af9737da21d3badd924ad/README.md",
+    "cardSha256": "370e6a232bd4e8f958794c115a4654a71276e6ad2888028955b2980fbac9d7e1"
+  }
+}
