@@ -59,3 +59,22 @@ Bundles contain the original snapshot, raw XML, deterministic index and register
 An exact rebuild after loss depends on retaining the bundle and its producing code revision. GitHub archival refuses an uncommitted producer; after committing the implementation, sync a new generation and regenerate its products before its first archival. Older snapshots can be archived from a clean newer checkout when their recorded producer commit contains the exact extractor; the archive tag still retains that original producer. GPO's latest URL alone cannot recover an overwritten historical title. Keep local cache and GitHub release assets; periodically exercise restore into a disposable directory and compare index/product identities. Published source content and automated extraction are separate from reviewed-data acceptance and deployment.
 
 Source contract: [GPO bulk inventory](https://www.govinfo.gov/bulkdata/ECFR), [GPO XML guide](https://github.com/usgpo/bulk-data/blob/main/ECFR-XML-User-Guide.md). Architecture: [ADR 0001](../decisions/0001-ecfr-bulk-snapshots.md), [specification](../specs/ecfr-bulk.md).
+
+## Replay the part 26 authority-note quality report
+
+From the repository root with the workspace dependencies installed and the types package built, run:
+
+```sh
+node --import tsx scripts/ecfr-quality.ts scripts/python/ecfr_quality_fixtures > /tmp/ecfr-quality.json
+```
+
+The reviewed GPO snapshot captured all 49 titles in its publisher inventory. This replay selects two titles and retains one authority-note excerpt for Title 28. Title 29 was captured in the archive and has no reviewed local excerpt. The expected exit is **2** for inconclusive local coverage of **1/2**. Removing the Title 28 excerpt gives 0/2. Corrupt input produces exit 3 with a failed scan and null coverage. To check the report with the pilot's separate locked GX environment, run:
+
+```sh
+uv sync --locked --project scripts/python/quality_gx
+PYTHONPATH=scripts/python scripts/python/quality_gx/.venv/bin/python -m quality_gx /tmp/ecfr-quality.json
+```
+
+The report identifies the original GPO XML, issuing agency, part-scoped note, raw text, original line/path, and separately pinned derived excerpt. A successful search verifies what the note says. Its projected association remains a candidate awaiting editorial review. The literal 18 U.S.C. 4002 resolves against OLRC PL 119-142. Specify another release with `--target-edition` to see an edition mismatch. The eCFR observation and U.S. Code edition have separate dates. Their association establishes neither contemporaneous applicability nor implementation by individual CFR sections. The subsection citation to § 4001(b) remains unresolved. The ordinary paragraph in § 26.22 mentions § 3599 and contributes zero authority matches.
+
+Replay reads the checked-in receipt, local excerpts and packaged adapters. It writes the report to stdout. [Fixture provenance and original-byte verification](../../scripts/python/ecfr_quality_fixtures/README.md)

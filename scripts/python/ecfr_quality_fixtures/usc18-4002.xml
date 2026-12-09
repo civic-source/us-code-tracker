@@ -1,0 +1,34 @@
+<uscDoc xsi:schemaLocation="http://xml.house.gov/schemas/uslm/1.0 USLM-1.0.15.xsd" xml:lang="en" identifier="/us/usc/t18" xmlns="http://xml.house.gov/schemas/uslm/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+<meta>
+  <dc:title>Title 18</dc:title>
+  <dc:type>USCTitle</dc:type>
+  <docNumber>18</docNumber>
+  <docPublicationName>Online@119-142</docPublicationName>
+  <property role="is-positive-law">yes</property>
+  <dc:publisher>OLRC</dc:publisher>
+  <dcterms:created>2026-09-21T09:10:27</dcterms:created>
+  <dc:creator>USCConverter 1.7.2</dc:creator>
+</meta>
+<main>
+<title id="idd319b64c-b5bd-11f1-a405-86f9ef1fd617" identifier="/us/usc/t18">
+<part style="-uslm-lc:I52" id="idd43efdc5-b5bd-11f1-a405-86f9ef1fd617" identifier="/us/usc/t18/ptIII">
+<chapter style="-uslm-lc:I81" id="idd43efdca-b5bd-11f1-a405-86f9ef1fd617" identifier="/us/usc/t18/ptIII/ch301">
+<section style="-uslm-lc:I80" id="idd4416de2-b5bd-11f1-a405-86f9ef1fd617" identifier="/us/usc/t18/s4002"><num value="4002">§ 4002.</num><heading> Federal prisoners in State institutions; employment</heading><content>
+<p style="-uslm-lc:I11" class="indent0">For the purpose of providing suitable quarters for the safekeeping, care, and subsistence of all persons held under authority of any enactment of Congress, the Attorney General may contract, for a period not exceeding three years, with the proper authorities of any State, Territory, or political subdivision thereof, for the imprisonment, subsistence, care, and proper employment of such persons.</p>
+<p style="-uslm-lc:I11" class="indent0">Such Federal prisoners shall be employed only in the manufacture of articles for, the production of supplies for, the construction of public works for, and the maintenance and care of the institutions of, the State or political subdivision in which they are imprisoned.</p>
+<p style="-uslm-lc:I11" class="indent0">The rates to be paid for the care and custody of said persons shall take into consideration the character of the quarters furnished, sanitary conditions, and quality of subsistence and may be such as will permit and encourage the proper authorities to provide reasonably decent, sanitary, and healthful quarters and subsistence for such persons.</p>
+</content><sourceCredit id="idd4416de3-b5bd-11f1-a405-86f9ef1fd617">(<ref href="/us/act/1948-06-25/ch645">June 25, 1948, ch. 645</ref>, <ref href="/us/stat/62/847">62 Stat. 847</ref>; <ref href="/us/pl/95/624/s8">Pub. L. 95–624, § 8</ref>, <date date="1978-11-09">Nov. 9, 1978</date>, <ref href="/us/stat/92/3463">92 Stat. 3463</ref>.)</sourceCredit>
+<notes type="uscNote" id="idd4416de4-b5bd-11f1-a405-86f9ef1fd617">
+<note style="-uslm-lc:I74" topic="historicalAndRevision" id="idd4416de5-b5bd-11f1-a405-86f9ef1fd617"><heading class="centered smallCaps">Historical and Revision Notes</heading><p style="-uslm-lc:I21" class="indent0">Based on title 18, U.S.C., 1940 ed., § 753b, (<ref href="/us/act/1930-05-14/ch274/s3">May 14, 1930, ch. 274, § 3</ref>, <ref href="/us/stat/46/325">46 Stat. 325</ref>).</p>
+<p style="-uslm-lc:I21" class="indent0">Changes were made in phraseology. The first sentence was incorporated in <ref href="/us/usc/t18/s4042">section 4042 of this title</ref>.</p>
+</note>
+<note style="-uslm-lc:I74" role="crossHeading" topic="editorialNotes" id="idd4416de6-b5bd-11f1-a405-86f9ef1fd617"><heading class="centered"><b>Editorial Notes</b></heading></note>
+<note style="-uslm-lc:I74" topic="amendments" id="idd4416de7-b5bd-11f1-a405-86f9ef1fd617"><heading class="centered smallCaps">Amendments</heading><p style="-uslm-lc:I21" class="indent0">1978—<ref href="/us/pl/95/624">Pub. L. 95–624</ref> substituted “Attorney General” for “Director of the Bureau of Prisons”.</p>
+</note>
+</notes>
+</section>
+</chapter>
+</part>
+</title>
+</main>
+</uscDoc>
