@@ -80,3 +80,9 @@ A complete selected set of GPO eCFR title XML blobs, identified by exact SHA-256
 ### eCFR authority projection
 
 Candidate, unreviewed matches from scoped XML authority notes onto an explicit U.S. Code section cohort. The product retains raw authority evidence, source identity, searched title coverage and unresolved syntax; it does not establish editorial approval or section-level implementation.
+
+### Quality finding and comparison coverage
+
+A **quality finding** records the disposition of one versioned rule for a provision in a bounded dataset, unit and edition. Expected and observed evidence identify what the rule compared. A finding about a rendered witness applies to that witness.
+
+**Comparison coverage** counts eligible source records with a conclusive comparison over all eligible records in the declared scope. A confirmed text defect counts as examined. A grouped source record with several citation assignments counts once. Recorded scope exclusions, unexamined records and the review disposition remain visible alongside the counts.

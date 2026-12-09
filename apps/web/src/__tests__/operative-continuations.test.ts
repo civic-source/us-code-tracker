@@ -67,6 +67,8 @@ describe('official operative continuations in the production Markdown renderer',
     const renderer = await configuredProcessor(astroConfig.markdown).createRenderer({});
     const { code } = await renderer.render(result.value.split('---').slice(2).join('---'));
     verifyIndependentGate(code, witness, true);
+    const credit = code.split('<h2 id="source-credit">Source Credit</h2>')[1]?.split('<h2')[0];
+    expect(credit).toContain('<a href="https://www.govinfo.gov/link/statute/101/1279">101 Stat. 1279</a>');
   });
 
   it('runs independent gate controls for provenance, semantic lanes, repeated text and unsupported structure', () => {

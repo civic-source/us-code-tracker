@@ -1,0 +1,61 @@
+{
+  "publisher": "Office of the Law Revision Counsel, U.S. House of Representatives",
+  "release": "PL 119-142",
+  "url": "https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_usc18@119-142.zip",
+  "archive": {
+    "bytes": 1972686,
+    "sha256": "14d9cf0ecaeb557246546fb837d2fa2e0871ae0d73e27ab8ea954d0f1de57836"
+  },
+  "member": {
+    "name": "usc18.xml",
+    "bytes": 12138748,
+    "sha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2"
+  },
+  "derived": {
+    "path": "sections.xml",
+    "sha256": "53986b1dfd1200aee0b5c30378d2c6f445e162d33811ef74db6efb48ad4ada61",
+    "method": "Concatenate the original member byte ranges in document order, separated by LF, inside a minimal USLM namespace wrapper.",
+    "ranges": [
+      {
+        "identifier": "/us/usc/t18/s1002",
+        "start_inclusive": 3857142,
+        "end_exclusive": 3859858,
+        "sha256": "3a8dc37213423576ab37a4e7e484a2d5a387373ed53c225c6aac746c1054b832"
+      },
+      {
+        "identifier": "/us/usc/t18/s1004",
+        "start_inclusive": 3863572,
+        "end_exclusive": 3869248,
+        "sha256": "2f41b8856aeb7df0f827a48e1950d81f865768509b542a618cd0f9eb3d779782"
+      },
+      {
+        "identifier": "/us/usc/t18/s1008 /us/usc/t18/s1009",
+        "start_inclusive": 3904428,
+        "end_exclusive": 3905841,
+        "sha256": "5953d8940771a51304e134a16dca25c0bcfb3cec49975e4b910f5c6e8a22f8b3"
+      }
+    ]
+  },
+  "dataset": "us-code",
+  "unit": "title-18",
+  "pages": [
+    {
+      "provision": "/us/usc/t18/s1002",
+      "sha256": "209b77bfa0bc9514fde69cdb10d244321cf62b7fcf07f82210f6d5262c5f4903",
+      "version": "PL 119-142",
+      "kind": "renderer_fragment",
+      "producer": "civic-source/us-code-tracker@f2e62a4a4f10e005ee4c40f695cab3e7e8344827:apps/web/src/lib/anchored-entry.ts",
+      "markdown_url": "https://raw.githubusercontent.com/civic-source/us-code/7297bf86fe00c0f850e1da9df5af5a03383fea70/statutes/title-18/chapter-47/section-1002.md",
+      "markdown_sha256": "968cff5c2aea242a9cb5cca370fdf057f54bd38475b2f280d2a73c38da0a75bb"
+    },
+    {
+      "provision": "/us/usc/t18/s1004",
+      "sha256": "b05f54e70b3e992e75252ff046eef554230c198c8fdca29ff4b43349e093b36d",
+      "version": "PL 119-142",
+      "kind": "renderer_fragment",
+      "producer": "civic-source/us-code-tracker@f2e62a4a4f10e005ee4c40f695cab3e7e8344827:apps/web/src/lib/anchored-entry.ts",
+      "markdown_url": "https://raw.githubusercontent.com/civic-source/us-code/7297bf86fe00c0f850e1da9df5af5a03383fea70/statutes/title-18/chapter-47/section-1004.md",
+      "markdown_sha256": "8d9561357c45a809dff652eb0d2061f0bd753eee5a6729663ab441c5283433e7"
+    }
+  ]
+}

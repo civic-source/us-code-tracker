@@ -1,0 +1,45 @@
+{
+  "dataset": "us-code",
+  "unit": "title-18",
+  "version": "PL 119-142",
+  "source": {
+    "path": "sections.xml",
+    "sha256": "53986b1dfd1200aee0b5c30378d2c6f445e162d33811ef74db6efb48ad4ada61"
+  },
+  "provisions": [
+    {
+      "id": "/us/usc/t18/s1002",
+      "aliases": [],
+      "page": {
+        "path": "s1002.html",
+        "sha256": "82c231e1892343505aa0e701f043d4bb0a455c3597dfed30db04f1bdf253b346",
+        "version": "PL 119-142"
+      }
+    },
+    {
+      "id": "/us/usc/t18/s1004",
+      "aliases": [],
+      "page": {
+        "path": "s1004.html",
+        "sha256": "1b918d66b368a6fab17996c82c008d350d34535637e06f4bfbdda7d82d00f399",
+        "version": "PL 119-142"
+      }
+    },
+    {
+      "id": "/us/usc/t18/s1008 /us/usc/t18/s1009",
+      "aliases": [
+        "/us/usc/t18/s1008",
+        "/us/usc/t18/s1009"
+      ],
+      "page": {
+        "path": "s1008-1009.html",
+        "sha256": "e1f228b448591f5897ae481e3900df032f8c1bd00152beffe3108d019be171ac",
+        "version": "PL 119-142"
+      }
+    }
+  ],
+  "provenance": {
+    "path": "provenance.json",
+    "sha256": "9b8e708d8b014a2a1858cc006980cb3e5b58318debc4202ca116f1de1793d39b"
+  }
+}

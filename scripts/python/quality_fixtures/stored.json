@@ -1,0 +1,35 @@
+{
+  "dataset": "us-code",
+  "unit": "title-18",
+  "version": "PL 119-142",
+  "source": {
+    "path": "sections.xml",
+    "sha256": "53986b1dfd1200aee0b5c30378d2c6f445e162d33811ef74db6efb48ad4ada61"
+  },
+  "provisions": [
+    {
+      "id": "/us/usc/t18/s1002",
+      "aliases": [],
+      "page": {
+        "path": "stored-1002.html",
+        "sha256": "209b77bfa0bc9514fde69cdb10d244321cf62b7fcf07f82210f6d5262c5f4903",
+        "version": "PL 119-142",
+        "kind": "renderer_fragment"
+      }
+    },
+    {
+      "id": "/us/usc/t18/s1004",
+      "aliases": [],
+      "page": {
+        "path": "stored-1004.html",
+        "sha256": "b05f54e70b3e992e75252ff046eef554230c198c8fdca29ff4b43349e093b36d",
+        "version": "PL 119-142",
+        "kind": "renderer_fragment"
+      }
+    }
+  ],
+  "provenance": {
+    "path": "stored-provenance.json",
+    "sha256": "d58a9a779a613d9e7c6fdd6aae016ea29f2e361bb737ec12d387e16b05b2344f"
+  }
+}
