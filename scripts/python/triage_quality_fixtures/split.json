@@ -1,0 +1,52 @@
+[
+  {
+    "id": "cal-a",
+    "group": "synthetic-order-example",
+    "split": "calibration"
+  },
+  {
+    "id": "cal-b",
+    "group": "synthetic-order-example",
+    "split": "calibration"
+  },
+  {
+    "id": "hold-a",
+    "group": "olrc-119-142-title18",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-b",
+    "group": "olrc-119-142-title18",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-c",
+    "group": "olrc-119-142-title18",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-d",
+    "group": "olrc-119-142-title18",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-e",
+    "group": "synthetic-filing-hierarchy",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-f",
+    "group": "synthetic-filing-hierarchy",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-g",
+    "group": "maryland-2025rs-general-provisions",
+    "split": "holdout"
+  },
+  {
+    "id": "hold-h",
+    "group": "maryland-2025rs-general-provisions",
+    "split": "holdout"
+  }
+]
