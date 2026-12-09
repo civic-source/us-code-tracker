@@ -1,0 +1,27 @@
+{
+  "publisher": "Maryland General Assembly",
+  "source_role": "Department of Legislative Services compilation",
+  "article": "General Provisions",
+  "edition": "2025RS",
+  "url": "https://mgaleg.maryland.gov/2025RS/Statute_Web/ggp/ggp.pdf",
+  "observed_at": "2026-12-09T16:57:18+00:00",
+  "pdf_created_at": "2025-01-03T03:24:19Z",
+  "sha256": "a426ba10961fb6df15223da580108372cf886832f2a21c9498e8f02b6cbedee0",
+  "bytes": 1506967,
+  "provisions": [
+    {
+      "provision": "1-101",
+      "sha256": "c267f39457836685cc6e035f4185a9af30fa2e7569f26e5b4b0e3bbc101bb4a8",
+      "bytes": 123,
+      "page": 1,
+      "effective_date": null
+    },
+    {
+      "provision": "1-102",
+      "sha256": "2e679cb167d382c4d241501117e5d56bd523535e6621ecc2866dd732eb206b34",
+      "bytes": 270,
+      "page": 1,
+      "effective_date": null
+    }
+  ]
+}
