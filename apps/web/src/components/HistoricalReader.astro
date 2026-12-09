@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+import { hasHistoricalSourceEvidence, historicalSourceEvidence } from '../../../../scripts/lib/historical-source-evidence';
 import { historicalSourcePins } from '../../../../scripts/lib/olrc-historical-sources';
 import type { ProvisionVersion } from '@civic-source/types';
 interface Props { version: ProvisionVersion; peers: ProvisionVersion[]; collectionId: string; activeAlias?: boolean }
@@ -7,6 +8,11 @@ const { version, peers, collectionId, activeAlias = false } = Astro.props;
 const proof = version.sourceQualification!;
 const source = historicalSourcePins.find(item => item.releaseId === proof.releaseId)!;
 const base = import.meta.env.BASE_URL;
+const evidence = !activeAlias && hasHistoricalSourceEvidence(version, collectionId)
+  ? historicalSourceEvidence(version, collectionId) : null;
+const acquisitionLabels = { succeeded: 'Succeeded', failed: 'Failed', partial: 'Partial', unknown: 'Unknown',
+  conflicting_evidence: 'Conflicting evidence' };
+const freshnessLabels = { stale: 'Stale', current: 'Current at observation', unknown: 'Unknown' };
 ---
 <BaseLayout title={`18 U.S.C. §${version.uscSection} — ${source.publisherEdition}`}>
   <section data-pagefind-ignore="all" aria-labelledby="historical-heading" class="space-y-5">
@@ -15,9 +21,24 @@ const base = import.meta.env.BASE_URL;
       <h1 id="historical-heading" class="text-3xl font-bold">18 U.S.C. §{version.uscSection} — {version.heading}</h1>
       <p>This is the selected OLRC source snapshot, including its source credits and editorial notes. It is not a statement of current law or of when a legal change took effect.</p>
       <p>{activeAlias ? "Publisher edition alias: the explicitly selected reviewed generation." : "Immutable retained compiler generation."}</p>
-      <p>Coverage: 3 of {source.canonicalProvisionCount} canonical Title 18 provisions independently checked for text, list placement and note lanes. Tables and footnotes are outside this qualification scope. Other historical records remain unavailable or explicitly legacy-derived.</p>
+      {!evidence && <p>Coverage: 3 of {source.canonicalProvisionCount} canonical Title 18 provisions independently checked for text, list placement and note lanes. Tables and footnotes are outside this qualification scope. Other historical records remain unavailable or explicitly legacy-derived.</p>}
       <a href={source.requestedUrl} class="underline">Original OLRC archive for this exact edition</a>
     </header>
+    {evidence && <section aria-label="Source health and coverage" class="space-y-2">
+      <h2 class="text-xl font-semibold">Source health and coverage</h2>
+      <dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+        <dt>Publisher</dt><dd>{evidence.publisher}</dd>
+        <dt>Acquisition</dt><dd>{acquisitionLabels[evidence.acquisition]}</dd>
+        <dt>Last successful acquisition</dt><dd><time datetime={evidence.lastSuccessfulObservation}>{evidence.lastSuccessfulObservation}</time></dd>
+        <dt>Latest recorded attempt</dt><dd>{evidence.lastAttemptedAt ?? 'Unknown'}</dd>
+        <dt>Freshness</dt><dd>{freshnessLabels[evidence.freshness]}</dd>
+        <dt>Source check</dt><dd>Complete with no findings for this section’s text, list placement and note lanes.</dd>
+        <dt>Coverage</dt><dd>{evidence.coverage.checked} of {evidence.coverage.total} {evidence.coverage.scope} independently checked.</dd>
+        <dt>Outside this check</dt><dd>{evidence.unqualified.join('; ')}</dd>
+      </dl>
+      <a href={`${base}history/collection/${collectionId}/${version.uscTitle}/${version.uscSection}/source-evidence.json`}
+        download="source-evidence.json" class="underline">Download source evidence (JSON)</a>
+    </section>}
     <nav aria-label="Independently checked provisions in this same edition" class="flex flex-wrap gap-4">
       {peers.map(peer => <a href={`${base}history/collection/${collectionId}/18/${peer.uscSection}/`} class="underline">18 U.S.C. §{peer.uscSection}</a>)}
     </nav>

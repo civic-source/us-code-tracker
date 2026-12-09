@@ -34,3 +34,15 @@ pnpm --filter @civic-source/web exec vitest run src/__tests__/operative-continua
 ```
 
 The browser-independent renderer regressions invoke the real CLI on pinned official sections 19, 111 and 1001. They also invoke it on ten corrupted page variants. Separate synthetic controls cover repeated text, provenance, semantic lanes, source encodings, parser limits and unqualified structures. Synthetic controls are test data and are never published as statutory sources.
+
+## Retained-edition reader and export
+
+The PL 119-142 historical reader for 18 U.S.C. § 1001 links its source evidence as JSON. Its collection count covers three independently checked provisions among 1,399 in that edition of Title 18. The selected checks cover text, list placement and note lanes. Tables and footnotes remain outside that qualification. The acquisition timestamp belongs to the pinned OLRC archive. Later source availability requires a separate observation.
+
+Build with the clean accepted content-data submodule. Serve the resulting `apps/web/dist` under `/us-code-tracker/` on loopback. With Chromium and Python Playwright installed, run the browser check against that server:
+
+```sh
+python scripts/browser/historical-source-health.py --base http://127.0.0.1:4327/us-code-tracker/ --executable /usr/bin/chromium
+```
+
+The browser check exercises the immutable collection route and its export at mobile and desktop sizes. These local checks establish what the built files contain. A deployed reader needs its own verification.
