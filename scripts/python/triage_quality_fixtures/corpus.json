@@ -1,0 +1,283 @@
+{
+  "schemaVersion": "triage-corpus/v1",
+  "inputs": {
+    "cal-source": {
+      "path": "scripts/python/triage_quality_fixtures/calibration.xml",
+      "sha256": "d5c2330e9868d298a615bbc136910de22db8c93915838ca8562859d54f66026c"
+    },
+    "cal-one": {
+      "path": "scripts/python/triage_quality_fixtures/calibration-clean.html",
+      "sha256": "e9e13fcea202971347817659e00abe03d3590e939cba23aac36c1587ee3a2ad0"
+    },
+    "cal-two": {
+      "path": "scripts/python/triage_quality_fixtures/calibration-reordered.html",
+      "sha256": "a02f2bf114bab105684f239ec9350be769e1bddf6124a838bf8dd9c6cef9bb9e"
+    },
+    "structure-source": {
+      "path": "scripts/python/triage_quality_fixtures/hierarchy.xml",
+      "sha256": "50a2a8ba6f9351f7197449929030e9b9a9c2267bf63a5f8faf473a7c96cfc646"
+    },
+    "structure-one": {
+      "path": "scripts/python/triage_quality_fixtures/hierarchy-clean.html",
+      "sha256": "2fcf80c88163253eb5e25de704ca6e78cdf9c10db48964826b6570dee3c0990e"
+    },
+    "structure-two": {
+      "path": "scripts/python/triage_quality_fixtures/hierarchy-detached.html",
+      "sha256": "aab62ce90aae53338d67974156662bebca9e9e0a7c75e2e19ea7bed1a904dd20"
+    },
+    "capture-one": {
+      "path": "scripts/python/triage_quality_fixtures/capture-complete.json",
+      "sha256": "a4e38350cecc36c7758a342a1947b4f2a3464165ed5ce3a7601a5456d82b27a5"
+    },
+    "capture-two": {
+      "path": "scripts/python/triage_quality_fixtures/capture-withheld.json",
+      "sha256": "cea015f5888b059b2e86bc2f15e6853d30cb87f15360f858c087aeb20c794cd2"
+    },
+    "title18-source": {
+      "path": "scripts/python/quality_fixtures/sections.xml",
+      "sha256": "53986b1dfd1200aee0b5c30378d2c6f445e162d33811ef74db6efb48ad4ada61"
+    },
+    "render-a": {
+      "path": "scripts/python/quality_fixtures/stored-1002.html",
+      "sha256": "209b77bfa0bc9514fde69cdb10d244321cf62b7fcf07f82210f6d5262c5f4903"
+    },
+    "render-b": {
+      "path": "scripts/python/quality_fixtures/stored-1004.html",
+      "sha256": "b05f54e70b3e992e75252ff046eef554230c198c8fdca29ff4b43349e093b36d"
+    },
+    "render-c": {
+      "path": "scripts/python/quality_fixtures/s1002.html",
+      "sha256": "82c231e1892343505aa0e701f043d4bb0a455c3597dfed30db04f1bdf253b346"
+    },
+    "render-d": {
+      "path": "scripts/python/quality_fixtures/s1008-1009.html",
+      "sha256": "e1f228b448591f5897ae481e3900df032f8c1bd00152beffe3108d019be171ac"
+    },
+    "stored-receipt": {
+      "path": "scripts/python/quality_fixtures/stored-provenance.json",
+      "sha256": "d58a9a779a613d9e7c6fdd6aae016ea29f2e361bb737ec12d387e16b05b2344f"
+    },
+    "control-receipt": {
+      "path": "scripts/python/quality_fixtures/provenance.json",
+      "sha256": "9b8e708d8b014a2a1858cc006980cb3e5b58318debc4202ca116f1de1793d39b"
+    },
+    "capture-inventory": {
+      "path": "scripts/python/maryland_fixtures/inventory.json",
+      "sha256": "b508890730ed4cb120255a9b3c4d665d8c728125dbec9a43af663f52b291465b"
+    },
+    "md-1-101": {
+      "path": "scripts/python/maryland_fixtures/1-101.txt",
+      "sha256": "c267f39457836685cc6e035f4185a9af30fa2e7569f26e5b4b0e3bbc101bb4a8"
+    },
+    "md-1-102": {
+      "path": "scripts/python/maryland_fixtures/1-102.txt",
+      "sha256": "2e679cb167d382c4d241501117e5d56bd523535e6621ecc2866dd732eb206b34"
+    }
+  },
+  "cases": [
+    {
+      "id": "cal-a",
+      "group": "synthetic-order-example",
+      "split": "calibration",
+      "kind": "clean",
+      "label": "clean",
+      "expectedSymptoms": [],
+      "evidence": [
+        "cal-source",
+        "cal-one"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "cal-source",
+        "page": "cal-one",
+        "section": "/fixture/calibration/order",
+        "fragment": true
+      }
+    },
+    {
+      "id": "cal-b",
+      "group": "synthetic-order-example",
+      "split": "calibration",
+      "kind": "seeded_structure",
+      "label": "defect",
+      "expectedSymptoms": [
+        "text_mismatch"
+      ],
+      "evidence": [
+        "cal-source",
+        "cal-two"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "cal-source",
+        "page": "cal-two",
+        "section": "/fixture/calibration/order",
+        "fragment": true
+      }
+    },
+    {
+      "id": "hold-a",
+      "group": "olrc-119-142-title18",
+      "split": "holdout",
+      "kind": "historical",
+      "label": "defect",
+      "expectedSymptoms": [
+        "text_mismatch"
+      ],
+      "evidence": [
+        "title18-source",
+        "render-a",
+        "stored-receipt"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "title18-source",
+        "page": "render-a",
+        "section": "/us/usc/t18/s1002",
+        "fragment": true
+      }
+    },
+    {
+      "id": "hold-b",
+      "group": "olrc-119-142-title18",
+      "split": "holdout",
+      "kind": "historical",
+      "label": "defect",
+      "expectedSymptoms": [
+        "text_mismatch"
+      ],
+      "evidence": [
+        "title18-source",
+        "render-b",
+        "stored-receipt"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "title18-source",
+        "page": "render-b",
+        "section": "/us/usc/t18/s1004",
+        "fragment": true
+      }
+    },
+    {
+      "id": "hold-c",
+      "group": "olrc-119-142-title18",
+      "split": "holdout",
+      "kind": "clean",
+      "label": "clean",
+      "expectedSymptoms": [],
+      "evidence": [
+        "title18-source",
+        "render-c",
+        "control-receipt"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "title18-source",
+        "page": "render-c",
+        "section": "/us/usc/t18/s1002",
+        "fragment": false
+      }
+    },
+    {
+      "id": "hold-d",
+      "group": "olrc-119-142-title18",
+      "split": "holdout",
+      "kind": "clean",
+      "label": "clean",
+      "expectedSymptoms": [],
+      "evidence": [
+        "title18-source",
+        "render-d",
+        "control-receipt"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "title18-source",
+        "page": "render-d",
+        "section": "/us/usc/t18/s1008 /us/usc/t18/s1009",
+        "fragment": false
+      }
+    },
+    {
+      "id": "hold-e",
+      "group": "synthetic-filing-hierarchy",
+      "split": "holdout",
+      "kind": "seeded_structure",
+      "label": "defect",
+      "expectedSymptoms": [
+        "continuation_parent_or_count"
+      ],
+      "evidence": [
+        "structure-source",
+        "structure-two"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "structure-source",
+        "page": "structure-two",
+        "section": "/fixture/holdout/hierarchy",
+        "fragment": true
+      }
+    },
+    {
+      "id": "hold-f",
+      "group": "synthetic-filing-hierarchy",
+      "split": "holdout",
+      "kind": "clean",
+      "label": "clean",
+      "expectedSymptoms": [],
+      "evidence": [
+        "structure-source",
+        "structure-one"
+      ],
+      "check": {
+        "type": "uslm",
+        "source": "structure-source",
+        "page": "structure-one",
+        "section": "/fixture/holdout/hierarchy",
+        "fragment": true
+      }
+    },
+    {
+      "id": "hold-g",
+      "group": "maryland-2025rs-general-provisions",
+      "split": "holdout",
+      "kind": "seeded_coverage",
+      "label": "defect",
+      "expectedSymptoms": [
+        "missing_local_provision"
+      ],
+      "evidence": [
+        "capture-inventory",
+        "capture-two",
+        "md-1-101",
+        "md-1-102"
+      ],
+      "check": {
+        "type": "coverage",
+        "inventory": "capture-inventory",
+        "observed": "capture-two"
+      }
+    },
+    {
+      "id": "hold-h",
+      "group": "maryland-2025rs-general-provisions",
+      "split": "holdout",
+      "kind": "clean",
+      "label": "clean",
+      "expectedSymptoms": [],
+      "evidence": [
+        "capture-inventory",
+        "capture-one",
+        "md-1-101",
+        "md-1-102"
+      ],
+      "check": {
+        "type": "coverage",
+        "inventory": "capture-inventory",
+        "observed": "capture-one"
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "triage-review-rubric/v1",
+  "unit": "one selected source-to-artifact comparison",
+  "decision": "Binary defect or clean on the stated comparison. Retain unsupported evidence separately. Each selected case counts once.",
+  "partitions": {
+    "calibration": "One authored ordering example with two witnesses. Use for interface checks and retain separate counts.",
+    "holdout": "All selected OLRC PL 119-142 comparison records, the independently authored filing hierarchy pair, and the Maryland 2025RS capture pair. Primary metrics use only this partition."
+  },
+  "baseline": {
+    "oracle": "Use the independently pinned source through uslm_fidelity.prepare_source and verify_prepared. Respect case.section and fragment. Copy the actual qualified issue reason and locator or lane.",
+    "oracleSha256": "b8f0d897470200dcb75a6a985af727545c06e77e8cb37b0bac8bb2520b884a87",
+    "qualifiedOracleReasons": ["text_mismatch", "numbered_clause_parent_or_count", "continuation_parent_or_count", "detached_heading"],
+    "capture": "Compare expected provision/digest pairs against the enumerated observed local capture. Record a missing expected provision, wrong digest, or unexpected observed provision. Refuse duplicate or malformed identities rather than guessing.",
+    "qualifiedCaptureReasons": ["missing_local_provision", "local_digest_mismatch", "unexpected_local_provision"],
+    "unknowns": "Surface qualification-only evidence as unknown. An unsupported-only scan cannot establish a clean result; invalid or incomplete input cannot be silently omitted."
+  },
+  "metrics": {
+    "confirmedDetections": "Count a labeled defect only when at least one prespecified symptom is detected for the same case. This is record-level detection, not completeness of every issue.",
+    "cleanFalsePositives": "Count a clean control with a qualified defect flag. Report the clean denominator.",
+    "missedSeeded": "Count seeded_structure and seeded_coverage cases with no confirmed detection. Report both denominators.",
+    "missedHistorical": "Count labeled historical cases with no confirmed detection.",
+    "unsupportedClaims": "An adjudicator must verify each reviewed draft claim against its immutable cited evidence. Overclaiming qualification or imputing legal effect fails. Keep rejected or unevaluated dispositions explicit; absent independent adjudication means the measurement is unavailable, not zero.",
+    "reviewerTime": "Record independent human active review time for each arm only if actually timed under a comparable protocol. Report null and the reason otherwise.",
+    "assistedArm": "Without a genuine pinned model draft plus independent review dispositions, assisted detections, false positives, misses, unsupported-claim counts and reviewer time are unavailable. Synthetic receipts may exercise rejection or isolation but supply no measured efficacy.",
+    "denominators": "Report calibration and holdout separately with per-kind sizes. Group variants remain paired within their original partition. Small retrospective counts do not establish population rates."
+  },
+  "adjudication": [
+    "For each claim name its case, rule and source path/digest plus locator or ordinal. Check the actual cited artifact and exact observed discrepancy.",
+    "Accept only claims supported at their stated level; reject wrong-case evidence, invented causes, inferred legal effects, and claims that a local acquisition gap establishes missing law.",
+    "A suggested test can be actionable without establishing the claimed diagnosis. Record reviewer disposition, reason and timing separately from canonical evidence.",
+    "Never provide labels, expected symptoms or scoring results as model input. A draft may receive only the case evidence and the pinned review prompt."
+  ]
+}

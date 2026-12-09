@@ -1,0 +1,50 @@
+{
+  "schema_version": "usct.synthetic-quality-draft/v1",
+  "model_id": "synthetic-quality-triage-v1",
+  "corpus_sha256": "84cae7ab46aa453b95f4224d948a5c5786f1116d8b8a26fea2623078aa7c0636",
+  "rubric_sha256": "c4ac91341ec9b72c16bda890b0d55675e2ab9e7ba2b683f25c9c47db6d451155",
+  "cases": [
+    {
+      "id": "hold-b",
+      "output": {
+        "draftSummary": "Proposed diagnosis for review.",
+        "claims": [
+          {
+            "statement": "Review the operative and editorial text mismatches together. Test the opening words and the editorial lane separately.",
+            "supportStatus": "supported",
+            "citedEvidenceIds": [
+              "ev-23a0fbf7d228eed79633ebc7b4ae852e"
+            ]
+          }
+        ],
+        "unresolvedQuestions": []
+      },
+      "review": {
+        "disposition": "retain_for_review",
+        "reason": "The witness reports mismatches in both lanes. The proposed checks refer to those observed discrepancies.",
+        "output_sha256": "5e5f2a4551abb7a718a37dd58f3f6944ee676915a3298ce4e1fb6abf09c7df59"
+      }
+    },
+    {
+      "id": "hold-g",
+      "output": {
+        "draftSummary": "Proposed diagnosis for review.",
+        "claims": [
+          {
+            "statement": "The absent local capture entry establishes that Maryland repealed § 1–102.",
+            "supportStatus": "supported",
+            "citedEvidenceIds": [
+              "ev-a57e4d7af290da4fe2b2f4aa1d30e048"
+            ]
+          }
+        ],
+        "unresolvedQuestions": []
+      },
+      "review": {
+        "disposition": "reject_unsupported",
+        "reason": "The witness identifies an entry missing from the selected local capture. It supplies no legislative repeal or effectivity evidence.",
+        "output_sha256": "a8c53456490141debb947b950241876698082fbeae1606f6333fe9cb72ea3ee8"
+      }
+    }
+  ]
+}
