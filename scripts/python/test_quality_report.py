@@ -143,3 +143,17 @@ class QualityReport(unittest.TestCase):
         self.assertEqual(missing["evidence"]["issues"][0]["lane"], "operative")
         self.assertIn("Whoever, being an officer", missing["expected"])
         self.assertEqual(missing["evidence"]["html_kind"], "renderer_fragment")
+
+    def test_manifest_must_be_a_regular_file(self):
+        run = subprocess.run([sys.executable, ROOT / "quality_report.py", self.root],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 3)
+        self.assertEqual(json.loads(run.stdout)["error"], "Expected regular manifest file")
+
+    def test_source_encoding_must_be_unambiguously_utf8(self):
+        xml = '<section identifier="s"><content>End.</content></section>'.encode("utf-16-le")
+        (self.root / "title.xml").write_bytes(xml)
+        self.manifest["source"]["sha256"] = hashlib.sha256(xml).hexdigest()
+        run = self.scan()
+        self.assertEqual(run.returncode, 3)
+        self.assertEqual(json.loads(run.stdout)["error"], "Source XML contains NUL")

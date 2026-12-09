@@ -165,7 +165,18 @@ def bind_provenance(manifest, root):
     return digest
 
 
+def check_source_encoding(path, digest):
+    # Bind the preflight to the same bytes that the independent oracle checks and parses.
+    raw = oracle.read_bounded(path, 128 * 1024 * 1024)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Pinned source XML digest mismatch")
+    if b"\x00" in raw:
+        raise ValueError("Source XML contains NUL")
+
+
 def scan(path, report):
+    if not path.is_file():
+        raise ValueError("Expected regular manifest file")
     raw = oracle.read_bounded(path, 256 * 1024)
     report["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
     manifest = json.loads(raw)
@@ -174,6 +185,7 @@ def scan(path, report):
         report["provenance_sha256"] = bind_provenance(manifest, root)
     source_path, digest = artifact(root, manifest["source"])
     try:
+        check_source_encoding(source_path, digest)
         source = oracle.prepare_source(source_path, digest)
     except FileNotFoundError:
         source = None
