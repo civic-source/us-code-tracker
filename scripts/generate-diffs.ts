@@ -204,12 +204,11 @@ function recentWindowStart(recent: string | undefined, tagCount: number): number
 }
 
 async function planPairs(
-  options: GenerateDiffsOptions, tags: ReleaseTag[], stagingDir: string
+  options: GenerateDiffsOptions, tags: ReleaseTag[], stagingDir: string, existing: DiffManifest | null
 ): Promise<{ planned: PlannedPair[]; computed: string[]; reused: string[]; dropped: string[] }> {
   const { repo, output, full = false, recent, maxSectionDiffBytes = DEFAULT_MAX_SECTION_DIFF_BYTES } = options;
-  const existing = full ? null : await loadExistingManifest(output);
   const cachedPairs = new Map<string, DiffManifestPair>();
-  if (existing?.producerVersion === DIFF_PRODUCER_VERSION) {
+  if (!full && existing?.producerVersion === DIFF_PRODUCER_VERSION) {
     for (const p of existing.pairs) cachedPairs.set(`${p.from}_${p.to}`, p);
   }
   const windowStart = recentWindowStart(recent, tags.length);
@@ -248,6 +247,17 @@ async function planPairs(
     computed.push(key);
   }
   return { planned, computed, reused, dropped };
+}
+
+/**
+ * `generatedAt` records when the current content was first produced. A rerun that
+ * yields the same content keeps it, so manifest.json bytes change only when the
+ * diffs do and the file can key the web build cache.
+ */
+function stableGeneratedAt(manifest: DiffManifest, previous: DiffManifest | null): DiffManifest {
+  if (!previous || typeof previous.generatedAt !== 'string') return manifest;
+  const candidate = { ...manifest, generatedAt: previous.generatedAt };
+  return JSON.stringify(candidate) === JSON.stringify(previous) ? candidate : manifest;
 }
 
 function buildOutputs(planned: PlannedPair[], incompleteReleases: string[]): {
@@ -340,8 +350,11 @@ export async function runGenerateDiffs(options: GenerateDiffsOptions): Promise<G
   await removeStaleStaging(output);
   const stagingDir = await mkdtemp(join(output, STAGING_PREFIX));
   try {
-    const { planned, computed, reused, dropped } = await planPairs(options, tags, stagingDir);
-    const { manifest, sectionChanges } = buildOutputs(planned, incompleteReleases);
+    const existing = await loadExistingManifest(output);
+    const { planned, computed, reused, dropped } = await planPairs(options, tags, stagingDir, existing);
+    const built = buildOutputs(planned, incompleteReleases);
+    const manifest = stableGeneratedAt(built.manifest, existing);
+    const { sectionChanges } = built;
     await commitOutputs(output, stagingDir, { planned, keep: dropped, manifest, index: sectionChanges });
     console.log(
       `Done. ${computed.length} pairs computed, ${reused.length} reused after verification, ${dropped.length} dropped. ` +

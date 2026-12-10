@@ -309,6 +309,23 @@ describe('generate-diffs binds reused pairs to verified inputs', () => {
     expect(await readFile(join(out, 'pl-119-1_pl-119-2', PAIR_FILE), 'utf8')).toContain('V2');
   });
 
+  it('leaves manifest.json byte-identical when a rerun changes nothing, so it can serve as a build cache input', async () => {
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2') });
+    await runGenerateDiffs({ repo, output: out });
+    const first = await readFile(join(out, 'manifest.json'), 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await runGenerateDiffs({ repo, output: out });
+    expect(await readFile(join(out, 'manifest.json'), 'utf8')).toBe(first);
+    await runGenerateDiffs({ repo, output: out, full: true });
+    expect(await readFile(join(out, 'manifest.json'), 'utf8')).toBe(first);
+
+    await commitRelease(repo, 'pl-119-3', { [SECTION]: section('V3') });
+    await runGenerateDiffs({ repo, output: out });
+    expect(await readFile(join(out, 'manifest.json'), 'utf8')).not.toBe(first);
+  });
+
   it('produces byte-identical canonical output from a clean run and a warm incremental run', async () => {
     await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
     await commitRelease(repo, 'pl-119-2', {
