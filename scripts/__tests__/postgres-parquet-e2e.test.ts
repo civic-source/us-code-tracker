@@ -41,7 +41,7 @@ const PG_AVAILABLE = isPostgresAvailable(DEFAULT_POSTGRES_URL);
 
 async function assertQualifiedGenerationQueries(catalog: CanonicalWorkbenchCatalog): Promise<void> {
   const sourceCollections = catalog.getSnapshot().releases.filter(item => item.publisherReleaseId === 'pl-119-73');
-  expect(sourceCollections).toHaveLength(2);
+  expect(sourceCollections).toHaveLength(3);
   const generationHits: string[] = [];
   for (const release of sourceCollections) {
     const hit = await queryPostgresLexical({ query: '18 U.S.C. 1001', releaseId: release.releaseId }, DEFAULT_POSTGRES_URL);
@@ -52,7 +52,7 @@ async function assertQualifiedGenerationQueries(catalog: CanonicalWorkbenchCatal
     expect(hit.value[0]!.provisionVersionId).toBe(member.provisionVersionId);
     generationHits.push(hit.value[0]!.provisionVersionId);
   }
-  expect(new Set(generationHits).size).toBe(2);
+  expect(new Set(generationHits).size).toBe(3);
 }
 
 describe.runIf(PG_AVAILABLE)('PostgreSQL 16 + Apache Parquet + DuckDB E2E Integration (AUD-010 / USCT-009 / USCT-022 / USCT-023 / USCT-028 / USCT-035)', () => {

@@ -8,11 +8,11 @@ import { requireHistoricalQualification } from '../lib/historical-qualification.
 import type { HistoricalSearchShard } from '../lib/workbench-catalog.js';
 
 describe('tracked historical publication bundle', () => {
-  it('publishes only the complete selected closure, retaining legacy6x2 and twelve retained/new exact reviewed source rows', async () => {
+  it('publishes only the complete selected closure, retaining legacy6x2 and eighteen retained/new exact reviewed source rows', async () => {
     const root = 'apps/web/public/search-shards';
     const selected = ['manifest.json', ...Object.values(manifest.shards).map(item => item.shardPath.split('/').at(-1)!)].sort();
     expect((await readdir(root)).filter(name => name.endsWith('.json')).sort()).toEqual(selected);
-    expect(manifest.availableReleases).toHaveLength(6);
+    expect(manifest.availableReleases).toHaveLength(8);
     let legacy = 0; let genuine = 0;
     for (const shardMeta of Object.values(manifest.shards)) {
       const shard = JSON.parse(await readFile(join('apps/web/public', shardMeta.shardPath), 'utf8')) as HistoricalSearchShard;
@@ -33,6 +33,6 @@ describe('tracked historical publication bundle', () => {
         genuine++;
       }
     }
-    expect([legacy, genuine]).toEqual([12, 12]);
+    expect([legacy, genuine]).toEqual([12, 18]);
   });
 });
