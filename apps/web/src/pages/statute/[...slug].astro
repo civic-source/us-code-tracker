@@ -1,4 +1,6 @@
 ---
+import { resolve } from 'node:path';
+import { acceptedRoutePublication } from '../../lib/accepted-route-publication';
 import { getCollection, render } from 'astro:content';
 import { routeCoordinates } from '../../lib/citation-routes';
 import { sectionNavigation, sectionSourcePath } from '../../lib/section-navigation';
@@ -37,6 +39,10 @@ export async function getStaticPaths() {
     regulationsMap.set(reg.id, reg);
   }
 
+  const publication = acceptedRoutePublication({
+    dataDirectory: resolve('content-data'), receiptPath: resolve('public/publication-receipt.json'),
+  });
+  const comparisonCommit = publication.ok ? publication.value.acceptedDataCommitSha : null;
   const navigation = sectionNavigation(entries);
   if (!navigation.ok) throw navigation.error;
   return entries.map((entry) => {
@@ -85,6 +91,7 @@ export async function getStaticPaths() {
     return {
       params: { slug: entry.id },
       props: {
+        comparisonCommit,
         entry,
         chapterSiblings,
         prevChapterLast,
@@ -99,6 +106,7 @@ export async function getStaticPaths() {
 }
 
 const {
+  comparisonCommit,
   entry,
   chapterSiblings,
   prevChapterLast,
@@ -375,7 +383,7 @@ const readingTimeMin = Math.max(1, Math.round(wordCount / 200));
             <p>Prior Git objects and publication records remain retained; this notice does not assert that the law was unchanged.</p>
             <a href={`${base}publication-history.json`}>Retained publication records</a>
           </section>
-        ) : <DiffViewer client:idle sectionPath={sectionPath} />}
+        ) : <DiffViewer client:idle sectionPath={sectionPath} acceptedCommit={comparisonCommit} />}
       </div>
 
       <!-- Case law references (USCT-004: distinguish retrieval excerpts from reviewed propositions) -->

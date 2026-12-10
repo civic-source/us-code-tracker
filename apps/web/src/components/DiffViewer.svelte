@@ -1,29 +1,23 @@
 <script lang="ts">
   import {
-    getPaginatedFileHistory, getPaginatedReleaseTags, getFileDiff, getFileAtRef,
-    isRateLimited, formatTagName, extractYear,
+    getPaginatedFileHistory, getFileAtRef,
+    isRateLimited, formatTagName,
     type CommitInfo, type DiffLine, type ReleaseTag, type CatalogCompletenessState,
   } from "../lib/github";
   import { computeWordDiff, type WordToken } from "../lib/word-diff";
 
-  interface SectionDiff {
-    from: string;
-    to: string;
-    lines: { type: "add" | "del" | "context"; content: string }[];
-  }
+  import { inspectComparison, validCatalog, type ReaderPair } from "../lib/reader-comparison";
 
-  interface DiffManifestPair {
-    from: string;
-    to: string;
-    changedSections: number;
+  interface DiffManifestPair extends ReaderPair {
     spansIncompleteGap?: boolean;
     missingReleasesBetween?: string[];
   }
 
   interface DiffManifest {
+    producerVersion?: string;
     pairs: DiffManifestPair[];
     incompleteReleases?: string[];
-    generatedAt: string;
+
   }
 
   interface CongressGroup {
@@ -44,6 +38,7 @@
 
   interface Props {
     sectionPath: string;
+    acceptedCommit: string | null;
     repoOwner?: string;
     repoName?: string;
     githubToken?: string;
@@ -51,6 +46,7 @@
 
   let {
     sectionPath,
+    acceptedCommit,
     repoOwner = "civic-source",
     repoName = "us-code",
     githubToken,
@@ -60,7 +56,7 @@
   let activeTab = $state<"compare" | "timeline" | "audit">("compare");
   let diffMode = $state<"redline" | "split" | "raw">("redline");
   let selectedCongressFilter = $state<number | null>(null);
-  let onlyShowChanges = $state(true);
+  let onlyShowChanges = $state(false);
   let showAllHistory = $state(false);
   const HISTORY_PREVIEW_COUNT = 8;
 
@@ -82,7 +78,9 @@
   let compareTo = $state("");
   let selectedTagContent = $state("");
   let selectedTag = $state("");
-  let hasCompared = $state(false);
+  let compared = $state<{ from: string; to: string; state: string } | null>(null);
+  let hasCompared = $derived(compared?.from === compareFrom && compared?.to === compareTo);
+  let comparisonRequest = 0;
   let usingStaticDiffs = $state(false);
   let manifest = $state<DiffManifest | null>(null);
   let sectionChangePairs = $state<Set<string>>(new Set());
@@ -151,62 +149,13 @@
 
   /** Check if a tag changed this section */
   function tagChangedThisSection(tagName: string): boolean {
-    if (sectionChangePairs.size === 0) return true;
     return sectionChangePairs.has(tagName);
-  }
-
-  function sectionPathToParts(path: string): { title: string; section: string } | null {
-    const m = /statutes\/(title-[^/]+)\/[^/]+\/(section-[^/]+)\.md$/.exec(path);
-    if (!m) return null;
-    return { title: m[1] ?? "", section: m[2] ?? "" };
-  }
-
-  function pairKey(from: string, to: string): string {
-    return `${from}_${to}`;
   }
 
   function getBaseUrl(): string {
     return typeof document !== "undefined"
       ? document.querySelector('meta[name="base-url"]')?.getAttribute("content") ?? "/us-code-tracker/"
       : "/us-code-tracker/";
-  }
-
-  async function buildSectionChangePairs(): Promise<void> {
-    const parts = sectionPathToParts(sectionPath);
-    if (!parts) return;
-    const baseUrl = getBaseUrl();
-
-    // 1. Instant single-fetch lookup via precomputed changed-sections.json
-    try {
-      const res = await fetch(`${baseUrl}diffs/changed-sections.json`);
-      if (res.ok) {
-        const index = (await res.json()) as Record<string, string[]>;
-        const key = `${parts.title}/${parts.section}`;
-        const changedList = index[key];
-        const set = new Set(Array.isArray(changedList) ? changedList : []);
-        if (tags.length > 0 && tags[0]) set.add(tags[0].name);
-        sectionChangePairs = set;
-        return;
-      }
-    } catch {
-      // Fall through to manifest probe
-    }
-
-    // 2. Fallback: probe manifest pairs if index is missing
-    if (!manifest) return;
-    const changed = new Set<string>();
-    if (tags.length > 0 && tags[0]) changed.add(tags[0].name);
-
-    for (const pair of manifest.pairs.slice(0, 10)) {
-      try {
-        const url = `${baseUrl}diffs/${pair.from}_${pair.to}/${parts.title}/${parts.section}.json`;
-        const res = await fetch(url, { method: "HEAD" });
-        if (res.ok) changed.add(pair.to);
-      } catch {
-        // Skip
-      }
-    }
-    sectionChangePairs = changed;
   }
 
   function groupByCongress(allTags: ReleaseTag[]): CongressGroup[] {
@@ -242,22 +191,10 @@
 
   async function fetchManifest(): Promise<DiffManifest | null> {
     try {
-      const res = await fetch(`${getBaseUrl()}diffs/manifest.json`);
+      const res = await fetch(`${getBaseUrl()}diffs/manifest.json`, { redirect: "error" });
       if (!res.ok) return null;
-      return (await res.json()) as DiffManifest;
-    } catch {
-      return null;
-    }
-  }
-
-  async function fetchStaticDiff(from: string, to: string): Promise<SectionDiff | null> {
-    const parts = sectionPathToParts(sectionPath);
-    if (!parts) return null;
-    try {
-      const url = `${getBaseUrl()}diffs/${pairKey(from, to)}/${parts.title}/${parts.section}.json`;
-      const res = await fetch(url);
-      if (!res.ok) return null;
-      return (await res.json()) as SectionDiff;
+      const catalog: unknown = await res.json();
+      return validCatalog(catalog) ? catalog : null;
     } catch {
       return null;
     }
@@ -309,34 +246,12 @@
           if (secondLast) compareFrom = secondLast.name;
         }
 
-        await buildSectionChangePairs();
+
         // Do not auto-fetch external GitHub API commits when static diffs are active (keeps offline/blocked-API browsing zero-network); users can opt in via loadLiveCommitLedger()
         return;
       }
 
-      const [commitResult, tagResult] = await Promise.all([
-        getPaginatedFileHistory(repoOwner, repoName, sectionPath, { token: githubToken }),
-        getPaginatedReleaseTags(repoOwner, repoName, { token: githubToken }),
-      ]);
-      commitHistoryCompleteness = commitResult.completeness;
-      tagCatalogCompleteness = tagResult.completeness;
-      if (tagResult.completeness === "failed" && commitResult.completeness === "failed") {
-        throw new Error(
-          tagResult.errorMessage ?? commitResult.errorMessage ?? "Failed to load statutory history"
-        );
-      }
-      if (tagResult.errorMessage || commitResult.errorMessage) {
-        catalogWarning = [tagResult.errorMessage, commitResult.errorMessage]
-          .filter(Boolean)
-          .join(" • ");
-      }
-      const seen = new Set<string>();
-      commits = commitResult.items.filter((c) => !seen.has(c.sha) && seen.add(c.sha));
-      tags = tagResult.items;
-      if (tags.length > 0) {
-        compareTo = tags[tags.length - 1]?.name ?? "";
-        if (tags.length > 1) compareFrom = tags[tags.length - 2]?.name ?? "";
-      }
+      error = "Comparison unavailable. This publication has no local release comparison catalog.";
     } catch (e: unknown) {
       error = isRateLimited(e)
         ? "GitHub API rate limit reached. Try again later or provide a token."
@@ -350,44 +265,20 @@
 
   async function compareVersions() {
     if (!compareFrom || !compareTo) return;
+    const request = ++comparisonRequest;
+    const from = compareFrom;
+    const to = compareTo;
     diffLoading = true;
-    error = "";
-    try {
-      if (usingStaticDiffs) {
-        if (
-          sectionChangePairs.size > 0 &&
-          !sectionChangePairs.has(compareFrom) &&
-          !sectionChangePairs.has(compareTo)
-        ) {
-          diffLines = [];
-          hasCompared = true;
-          return;
-        }
-        const staticDiff = await fetchStaticDiff(compareFrom, compareTo);
-        diffLines = staticDiff ? staticDiff.lines : [];
-        hasCompared = true;
-        return;
-      }
-
-      const result = await getFileDiff({
-        owner: repoOwner,
-        repo: repoName,
-        base: compareFrom,
-        head: compareTo,
-        path: sectionPath,
-        token: githubToken,
-      });
-      diffLines = result ?? [];
-      hasCompared = true;
-    } catch (e: unknown) {
-      error = isRateLimited(e)
-        ? "GitHub API rate limit reached. Try again later or provide a token."
-        : e instanceof Error
-          ? e.message
-          : "Failed to load diff";
-    } finally {
-      diffLoading = false;
+    compared = null;
+    diffLines = [];
+    const result = await inspectComparison(manifest, from, to, sectionPath, acceptedCommit, getBaseUrl() + "diffs/");
+    if (request !== comparisonRequest) return;
+    if (result.state === "changed") {
+      diffLines = result.lines;
+      sectionChangePairs = new Set([...sectionChangePairs, to]);
     }
+    compared = { from, to, state: result.state };
+    diffLoading = false;
   }
 
   function swapVersions() {
@@ -431,9 +322,9 @@
     error = "";
     try {
       const content = await getFileAtRef(repoOwner, repoName, sectionPath, tag.name, githubToken);
-      selectedTagContent = content ? cleanMarkdownForDisplay(content) : "File not found at this version.";
+      if (selectedTag === tag.name) selectedTagContent = content ? cleanMarkdownForDisplay(content) : "Snapshot unavailable.";
     } finally {
-      tagLoading = false;
+      if (selectedTag === tag.name) tagLoading = false;
     }
   }
 
@@ -592,7 +483,7 @@
               onclick={() => applyPreset("latest")}
               class="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] shadow-2xs hover:bg-[var(--surface-canvas)] hover:border-[var(--civic-action)] transition-colors"
             >
-              ⚡ Latest Revision
+              Latest release pair
             </button>
             <button
               onclick={() => applyPreset("congress")}
@@ -604,11 +495,11 @@
               onclick={() => applyPreset("all")}
               class="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] shadow-2xs hover:bg-[var(--surface-canvas)] hover:border-[var(--civic-action)] transition-colors"
             >
-              📜 All Enacted Changes
+              📜 Earliest to latest
             </button>
           </div>
           <span class="text-[11px] text-[var(--text-muted)] font-mono">
-            {tags.length} official releases tracked
+            {tags.length} release tags listed
           </span>
         </div>
 
@@ -618,7 +509,7 @@
             <!-- Base Version -->
             <div class="md:col-span-5">
               <label for="base-version" class="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-                Base Release (Pre-Amendment)
+                Base release
               </label>
               <select
                 id="base-version"
@@ -629,7 +520,7 @@
                   <optgroup label="{group.label} ({group.years})">
                     {#each group.tags as tag (tag.name)}
                       <option value={tag.name}>
-                        {formatTagName(tag.name)} {tagChangedThisSection(tag.name) ? "• (Amended)" : ""}
+                        {formatTagName(tag.name)} {tagChangedThisSection(tag.name) ? "• (representation changed)" : ""}
                       </option>
                     {/each}
                   </optgroup>
@@ -654,7 +545,7 @@
             <!-- Target Version -->
             <div class="md:col-span-5">
               <label for="compare-version" class="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-                Compare Target (Post-Amendment)
+                Target release
               </label>
               <div class="flex gap-2">
                 <select
@@ -666,7 +557,7 @@
                     <optgroup label="{group.label} ({group.years})">
                       {#each group.tags as tag (tag.name)}
                         <option value={tag.name}>
-                          {formatTagName(tag.name)} {tagChangedThisSection(tag.name) ? "• (Amended)" : ""}
+                          {formatTagName(tag.name)} {tagChangedThisSection(tag.name) ? "• (representation changed)" : ""}
                         </option>
                       {/each}
                     </optgroup>
@@ -686,7 +577,10 @@
         </div>
 
         <!-- Diff Results Display -->
-        {#if diffLines.length > 0}
+        {#if hasCompared && manifest?.pairs.some(pair => pair.from === compareFrom && pair.to === compareTo && pair.spansIncompleteGap)}
+          <p role="note">One or more intervening releases are missing from this comparison.</p>
+        {/if}
+        {#if hasCompared && diffLines.length > 0}
           <div class="rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)] overflow-hidden shadow-2xs">
             <!-- Format Switcher & Metrics Header -->
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-4 py-3">
@@ -698,7 +592,7 @@
                   role="radio"
                   aria-checked={diffMode === 'redline'}
                 >
-                  Legal Redline
+                  Text redline
                 </button>
                 <button
                   onclick={() => (diffMode = "split")}
@@ -816,10 +710,16 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <p class="font-bold text-sm text-[var(--text-primary)]">
-              Identical Statutory Text Between Releases
+              {compared?.state === "identical" ? "Identical Git representation" : "Comparison unavailable"}
             </p>
             <p class="mt-1 max-w-lg mx-auto text-[var(--text-secondary)]">
-              This statutory section remained unchanged between <strong>{formatTagName(compareFrom)}</strong> and <strong>{formatTagName(compareTo)}</strong>. While the enacted public law modified other provisions in the Code, the operative language of this section was not amended.
+              {#if compared?.state === "identical"}
+                Both releases identify the same Git commit and source file.
+              {:else if compared?.state === "withheld"}
+                Several source paths share this section number. The comparison was withheld.
+              {:else}
+                A verified comparison for this source path and release pair is unavailable.
+              {/if}
             </p>
           </div>
         {/if}
@@ -849,7 +749,7 @@
 
           <label class="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
             <input type="checkbox" bind:checked={onlyShowChanges} class="rounded border-[var(--border-default)] accent-[var(--civic-action)]" />
-            <span>Only show modifying releases</span>
+            <span>Only show changes verified in this session</span>
           </label>
         </div>
 
@@ -861,16 +761,16 @@
 
           <div class="flex items-center justify-between">
             <h4 class="text-sm font-bold text-[var(--text-primary)]">
-              {activeCongressGroup.label} ({activeCongressGroup.years}) &mdash; {activeCongressGroup.tags.length} Official Releases
+              {activeCongressGroup.label} ({activeCongressGroup.years}) &mdash; {activeCongressGroup.tags.length} release tags
             </h4>
             <span class="text-xs text-[var(--text-muted)]">
-              {activeCongressGroup.changedCount} legislative modifications
+              {activeCongressGroup.changedCount} verified representation changes
             </span>
           </div>
 
           {#if displayTags.length === 0}
             <div class="rounded-xl border border-[var(--border-default)] bg-[var(--surface-sunken)] p-6 text-center text-xs text-[var(--text-muted)]">
-              No statutory modifications were made to this section in the {activeCongressGroup.label}.
+              No representation changes have been verified in this session for the {activeCongressGroup.label}.
             </div>
           {:else}
             <!-- Chronological Milestone Rail -->
@@ -889,17 +789,17 @@
                       </span>
                       {#if isCurrent}
                         <span class="rounded bg-[var(--civic-navy)]/10 px-1.5 py-0.5 text-[10px] font-bold text-[var(--civic-navy)] dark:text-[var(--text-primary)]">
-                          Current Law
+                          Latest listed release
                         </span>
                       {/if}
                       {#if isModified}
                         <span class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                          Amended
+                          Representation changed
                         </span>
                       {/if}
                     </div>
                     <p class="text-xs text-[var(--text-muted)] mt-0.5">
-                      Enacted in {extractYear(tag.date, tag.name)} &bull; {activeCongressGroup.label}
+                      {activeCongressGroup.label}
                     </p>
                   </div>
 
@@ -939,7 +839,7 @@
                   Historical Snapshot: {formatTagName(selectedTag)}
                 </span>
                 <p class="text-xs text-[var(--text-muted)] mt-1">
-                  Historical text as codified under {formatTagName(selectedTag)} (Superseded &mdash; not current law).
+                  File from {formatTagName(selectedTag)}.
                 </p>
               </div>
               <div class="flex items-center gap-2">
@@ -947,7 +847,7 @@
                   onclick={() => compareWithCurrent(selectedTag)}
                   class="rounded-lg bg-[var(--civic-action)] px-3 py-1 text-xs font-bold text-white shadow-2xs hover:opacity-90 transition-opacity"
                 >
-                  Diff vs Current Law &rarr;
+                  Compare with latest release &rarr;
                 </button>
                 <button
                   onclick={() => { selectedTagContent = ""; selectedTag = ""; }}
