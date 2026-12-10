@@ -12,6 +12,8 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { err, ok, type Result } from '@civic-source/types';
 
+import { gitEnv } from './diff-release-tags.js';
+
 export interface DiffLine {
   type: 'add' | 'del' | 'context';
   content: string;
@@ -25,8 +27,12 @@ export interface SectionDiff {
 
 export interface StreamSectionDiffsOptions {
   repo: string;
+  /** Release labels recorded in each section diff. */
   from: string;
   to: string;
+  /** Exact commits compared; tags are resolved once by the caller so the pair cannot drift. */
+  fromCommit: string;
+  toCommit: string;
   /** Upper bound on the content bytes buffered for one file's diff. */
   maxSectionDiffBytes: number;
   /** Called once per file with meaningful body changes, in Git output order. */
@@ -46,13 +52,14 @@ const STDERR_TAIL_BYTES = 4096;
  * Pin every `git diff` option that user or system config could otherwise
  * change, so identical commits always yield identical output.
  */
-export function gitDiffArgs(from: string, to: string): string[] {
+export function gitDiffArgs(fromCommit: string, toCommit: string): string[] {
   return [
     '-c', 'core.quotePath=false',
     '-c', 'diff.suppressBlankEmpty=false',
-    'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-relative',
+    '-c', 'diff.interHunkContext=0',
+    'diff', '-O/dev/null', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-relative',
     '--diff-algorithm=myers', '--indent-heuristic', '--src-prefix=a/', '--dst-prefix=b/',
-    '--unified=3', `${from}..${to}`, '--', 'statutes/',
+    '--unified=3', fromCommit, toCommit, '--', 'statutes/',
   ];
 }
 
@@ -128,7 +135,9 @@ class SectionDiffParser {
 /** Stream `git diff from..to -- statutes/`, emitting one parsed diff per meaningfully changed file. */
 export async function streamSectionDiffs(opts: StreamSectionDiffsOptions): Promise<Result<StreamSummary, Error>> {
   const label = `git diff ${opts.from}..${opts.to}`;
-  const child = spawn('git', gitDiffArgs(opts.from, opts.to), { cwd: opts.repo, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('git', gitDiffArgs(opts.fromCommit, opts.toCommit), {
+    cwd: opts.repo, stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv(),
+  });
   let stderr = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL_BYTES); });
@@ -158,7 +167,7 @@ export async function streamSectionDiffs(opts: StreamSectionDiffsOptions): Promi
   } catch (error: unknown) {
     child.kill('SIGTERM');
     await exited;
-    return err(new Error(`${label} failed: ${error instanceof Error ? error.message : String(error)}`));
+    return err(new Error(`${label} aborted: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   const { code, signal, spawnError } = await exited;
@@ -170,7 +179,7 @@ export async function streamSectionDiffs(opts: StreamSectionDiffsOptions): Promi
   try {
     await parser.flush();
   } catch (error: unknown) {
-    return err(new Error(`${label} failed: ${error instanceof Error ? error.message : String(error)}`));
+    return err(new Error(`${label} aborted: ${error instanceof Error ? error.message : String(error)}`));
   }
   return ok({ changedFiles: parser.changedFiles });
 }

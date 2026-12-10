@@ -7,25 +7,27 @@
  * Incremental mode reuses a cached pair only when its inventory proves it was
  * produced by this generator version from the exact commits both tags resolve
  * to now, and every listed section file still has its recorded bytes. Output is
- * staged and committed only after every pair succeeds, so a failed run leaves
- * the previous manifest, index and pair directories untouched.
+ * staged and committed only after every pair succeeds, so a failure while
+ * diffing leaves the previous manifest, index and pair directories untouched.
+ * A crash during the final renames can leave pair directories that no longer
+ * match the manifest; the next run detects the mismatch and recomputes them.
  *
  * Usage:
  *   npx tsx scripts/generate-diffs.ts --repo /path/to/us-code --output apps/web/public/diffs/
  *   npx tsx scripts/generate-diffs.ts --repo /path/to/us-code --output apps/web/public/diffs/ --full
  */
 
-import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import {
   INVENTORY_FILE, serializeInventory, sha256Hex, verifyPairDirectory,
   type InventoryEntry, type PairBinding, type PairInventory,
 } from './lib/diff-inventory.js';
+import { OutputPathAmbiguity, outputPathFor, resolveReleaseTags, type ReleaseTag } from './lib/diff-release-tags.js';
 import { streamSectionDiffs } from './lib/diff-stream.js';
-import { isPlTag, parsePlTag, sortPlTags } from './lib/pl-tags.js';
+import { isPlTag, parsePlTag } from './lib/pl-tags.js';
 
 interface DiffManifestPair {
   from: string;
@@ -58,7 +60,7 @@ export interface GenerateDiffsResult {
   computed: string[];
   /** Pair keys reused after full inventory verification. */
   reused: string[];
-  /** Adjacent pair keys outside the `--recent` window with no verifiable cache. */
+  /** Adjacent pairs outside the `--recent` window with no verifiable cache: unlisted, files kept. */
   dropped: string[];
 }
 
@@ -75,53 +77,7 @@ export const DIFF_PRODUCER_VERSION = 'usct.diff-generator/v3';
 const DEFAULT_MAX_SECTION_DIFF_BYTES = 64 * 1024 * 1024;
 const STAGING_PREFIX = '.staging-';
 
-interface ReleaseTag { name: string; commit: string }
 interface PairResult { inventory: PairInventory; inventorySha256: string }
-
-/** Resolve every well-formed `pl-*` tag to the commit it peels to, in release order. */
-function resolveReleaseTags(repo: string): ReleaseTag[] {
-  // execFileSync (no shell) + isPlTag/sortPlTags (anchored validation) keep tag
-  // names carrying shell metacharacters out of every later Git argument.
-  const out = execFileSync('git', [
-    'for-each-ref', '--format=%(refname:lstrip=2)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)',
-    'refs/tags/',
-  ], { cwd: repo, encoding: 'utf8' });
-  const commits = new Map<string, string>();
-  for (const line of out.split('\n')) {
-    const [name, type, oid, peeledType, peeledOid] = line.split('\0');
-    if (!name || !isPlTag(name)) continue;
-    const commit = type === 'commit' ? oid : peeledType === 'commit' ? peeledOid : undefined;
-    if (!commit) throw new Error(`release tag ${name} does not resolve to a commit`);
-    commits.set(name, commit);
-  }
-  return sortPlTags([...commits.keys()]).map((name) => ({ name, commit: commits.get(name) as string }));
-}
-
-function pathToOutputParts(filePath: string): { title: string; section: string } | null {
-  const m = /^statutes\/(title-[^/]+)\/[^/]+\/(section-[^/]+)\.md$/.exec(filePath);
-  return m ? { title: m[1] ?? '', section: m[2] ?? '' } : null;
-}
-
-/**
- * Output paths (`title-<n>/section-<id>.json`) that more than one statute file maps
- * to in `commit`. The web addresses diffs by title and section only, so a diff
- * written at such a path would be shown for every chapter's same-numbered section.
- */
-function ambiguousOutputPaths(repo: string, commit: string): Set<string> {
-  const out = execFileSync('git', ['ls-tree', '-r', '-z', '--name-only', commit, '--', 'statutes/'], {
-    cwd: repo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  const seen = new Set<string>();
-  const ambiguous = new Set<string>();
-  for (const filePath of out.split('\0')) {
-    const parts = pathToOutputParts(filePath);
-    if (!parts) continue;
-    const key = `${parts.title}/${parts.section}.json`;
-    if (seen.has(key)) ambiguous.add(key);
-    seen.add(key);
-  }
-  return ambiguous;
-}
 
 async function loadExistingManifest(outputDir: string): Promise<DiffManifest | null> {
   let raw: string;
@@ -130,12 +86,21 @@ async function loadExistingManifest(outputDir: string): Promise<DiffManifest | n
   } catch {
     return null;
   }
-  try {
-    return JSON.parse(raw) as DiffManifest;
-  } catch {
-    console.warn('  Warning: existing diff manifest is unparseable; recomputing every pair.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { parsed = null; }
+  if (!isCacheableManifest(parsed)) {
+    console.warn('  Warning: existing diff manifest is malformed; recomputing every pair.');
     return null;
   }
+  return parsed;
+}
+
+function isCacheableManifest(value: unknown): value is DiffManifest {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v['producerVersion'] === 'string' && Array.isArray(v['pairs']) &&
+    (v['pairs'] as unknown[]).every((p) => typeof p === 'object' && p !== null &&
+      typeof (p as Record<string, unknown>)['from'] === 'string' && typeof (p as Record<string, unknown>)['to'] === 'string');
 }
 
 /**
@@ -185,27 +150,25 @@ export function findGapsBetweenTags(
   });
 }
 
-async function computePair(
-  repo: string, binding: PairBinding, pairDir: string, maxSectionDiffBytes: number
-): Promise<PairResult> {
+interface ComputeContext { repo: string; ambiguity: OutputPathAmbiguity; maxSectionDiffBytes: number }
+
+async function computePair(ctx: ComputeContext, binding: PairBinding, pairDir: string): Promise<PairResult> {
   await mkdir(pairDir, { recursive: true });
-  const ambiguous = new Set([
-    ...ambiguousOutputPaths(repo, binding.fromCommit), ...ambiguousOutputPaths(repo, binding.toCommit),
-  ]);
+  const ambiguous = ctx.ambiguity.ambiguousPaths(binding.fromCommit, binding.toCommit);
   const files: InventoryEntry[] = [];
   const ambiguousSections: string[] = [];
   const seen = new Set<string>();
   const streamed = await streamSectionDiffs({
-    repo, from: binding.from, to: binding.to, maxSectionDiffBytes,
+    repo: ctx.repo, maxSectionDiffBytes: ctx.maxSectionDiffBytes,
+    from: binding.from, to: binding.to, fromCommit: binding.fromCommit, toCommit: binding.toCommit,
     onSection: async (filePath, diff) => {
-      const parts = pathToOutputParts(filePath);
-      if (!parts) return;
-      const path = `${parts.title}/${parts.section}.json`;
+      const path = outputPathFor(filePath);
+      if (!path) return;
       if (ambiguous.has(path)) { ambiguousSections.push(filePath); return; }
       if (seen.has(path)) throw new Error(`two statute files map to ${path}`);
       seen.add(path);
       const body = JSON.stringify(diff);
-      await mkdir(join(pairDir, parts.title), { recursive: true });
+      await mkdir(join(pairDir, dirname(path)), { recursive: true });
       await writeFile(join(pairDir, path), body);
       files.push({ path, bytes: Buffer.byteLength(body), sha256: sha256Hex(body) });
     },
@@ -230,6 +193,16 @@ async function reuseCachedPair(
 
 interface PlannedPair { key: string; result: PairResult; staged: boolean }
 
+/** Index of the first tag whose outgoing pair may be recomputed; earlier pairs are reuse-only. */
+function recentWindowStart(recent: string | undefined, tagCount: number): number {
+  if (recent === undefined) return 0;
+  if (!/^\d+$/.test(recent) || parseInt(recent, 10) < 2) {
+    throw new Error(`--recent must be an integer of at least 2, got ${JSON.stringify(recent)}`);
+  }
+  const n = parseInt(recent, 10);
+  return tagCount > n ? tagCount - n : 0;
+}
+
 async function planPairs(
   options: GenerateDiffsOptions, tags: ReleaseTag[], stagingDir: string
 ): Promise<{ planned: PlannedPair[]; computed: string[]; reused: string[]; dropped: string[] }> {
@@ -239,8 +212,8 @@ async function planPairs(
   if (existing?.producerVersion === DIFF_PRODUCER_VERSION) {
     for (const p of existing.pairs) cachedPairs.set(`${p.from}_${p.to}`, p);
   }
-  const n = recent ? parseInt(recent, 10) : NaN;
-  const windowStart = !Number.isNaN(n) && n >= 2 && tags.length > n ? tags.length - n : 0;
+  const windowStart = recentWindowStart(recent, tags.length);
+  const ctx: ComputeContext = { repo, ambiguity: new OutputPathAmbiguity(repo), maxSectionDiffBytes };
 
   const planned: PlannedPair[] = [];
   const computed: string[] = [];
@@ -260,12 +233,12 @@ async function planPairs(
       continue;
     }
     if (i < windowStart) {
-      console.warn(`  Dropping ${key}: outside --recent window and cache unusable (${cached}).`);
+      console.warn(`  Not listing ${key}: outside --recent window and cache unverifiable (${cached}); files kept.`);
       dropped.push(key);
       continue;
     }
     console.log(`  Diffing ${from.name} → ${to.name} (${cached})…`);
-    const result = await computePair(repo, binding, join(stagingDir, key), maxSectionDiffBytes);
+    const result = await computePair(ctx, binding, join(stagingDir, key));
     const withheld = result.inventory.ambiguousSections.length;
     console.log(
       `    ${result.inventory.files.length} sections with body changes (excluded frontmatter-only)` +
@@ -313,9 +286,16 @@ function isPairKey(name: string): boolean {
 }
 
 /** Move staged pairs into place, then replace the index and manifest, then prune unlisted pair dirs. */
-async function commitOutputs(
-  output: string, stagingDir: string, planned: PlannedPair[], manifest: DiffManifest, index: Record<string, string[]>
-): Promise<void> {
+interface CommitPlan {
+  planned: PlannedPair[];
+  /** Unlisted pair directories to keep: unverifiable history outside a --recent window. */
+  keep: string[];
+  manifest: DiffManifest;
+  index: Record<string, string[]>;
+}
+
+async function commitOutputs(output: string, stagingDir: string, plan: CommitPlan): Promise<void> {
+  const { planned, manifest, index } = plan;
   const retired = join(stagingDir, '.retired');
   await mkdir(retired, { recursive: true });
   for (const { key, staged } of planned) {
@@ -330,7 +310,7 @@ async function commitOutputs(
   await writeFile(join(stagingDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
   await rename(join(stagingDir, 'manifest.json'), join(output, 'manifest.json'));
 
-  const listed = new Set(planned.map((p) => p.key));
+  const listed = new Set([...planned.map((p) => p.key), ...plan.keep]);
   for (const entry of await readdir(output, { withFileTypes: true })) {
     if (entry.isDirectory() && isPairKey(entry.name) && !listed.has(entry.name)) {
       await rm(join(output, entry.name), { recursive: true, force: true });
@@ -361,7 +341,7 @@ export async function runGenerateDiffs(options: GenerateDiffsOptions): Promise<G
   try {
     const { planned, computed, reused, dropped } = await planPairs(options, tags, stagingDir);
     const { manifest, sectionChanges } = buildOutputs(planned, incompleteReleases);
-    await commitOutputs(output, stagingDir, planned, manifest, sectionChanges);
+    await commitOutputs(output, stagingDir, { planned, keep: dropped, manifest, index: sectionChanges });
     console.log(
       `Done. ${computed.length} pairs computed, ${reused.length} reused after verification, ${dropped.length} dropped. ` +
       `${Object.keys(sectionChanges).length} sections with changes tracked. Manifest: ${output}/manifest.json`

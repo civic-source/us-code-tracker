@@ -240,6 +240,58 @@ describe('generate-diffs binds reused pairs to verified inputs', () => {
     expect(Object.keys(index)).toEqual(['title-18/section-1001']);
   });
 
+  it('withholds a section that moves between chapters instead of failing every run', async () => {
+    const oldHome = 'statutes/title-10/chapter-1/section-5.md';
+    const newHome = 'statutes/title-10/chapter-2/section-5.md';
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1'), [oldHome]: section('Moved') });
+    await rm(join(repo, oldHome));
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2'), [newHome]: section('Moved') });
+
+    await runGenerateDiffs({ repo, output: out });
+
+    const inventory = JSON.parse(
+      await readFile(join(out, 'pl-119-1_pl-119-2', 'inventory.json'), 'utf8')
+    ) as Record<string, unknown>;
+    expect(inventory['ambiguousSections']).toEqual([oldHome, newHome]);
+    expect((await readManifest(out)).pairs[0]).toMatchObject({ changedSections: 1, ambiguousSections: 2 });
+  });
+
+  it('keeps out-of-window history it cannot verify when --recent limits recomputation', async () => {
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2') });
+    await commitRelease(repo, 'pl-119-3', { [SECTION]: section('V3') });
+    await runGenerateDiffs({ repo, output: out });
+    const manifestPath = join(out, 'manifest.json');
+    const stale = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+    stale['producerVersion'] = 'usct.diff-generator/v2';
+    await writeFile(manifestPath, JSON.stringify(stale));
+
+    const recent = await runGenerateDiffs({ repo, output: out, recent: '2' });
+
+    expect(recent.computed).toEqual(['pl-119-2_pl-119-3']);
+    expect(recent.dropped).toEqual(['pl-119-1_pl-119-2']);
+    expect(await readFile(join(out, 'pl-119-1_pl-119-2', PAIR_FILE), 'utf8')).toContain('V2');
+  });
+
+  it('rejects a --recent value that is not an integer of at least 2', async () => {
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2') });
+
+    await expect(runGenerateDiffs({ repo, output: out, recent: 'abc' })).rejects.toThrow(/--recent/);
+    await expect(runGenerateDiffs({ repo, output: out, recent: '1' })).rejects.toThrow(/--recent/);
+    await expect(stat(join(out, 'manifest.json'))).rejects.toThrow();
+  });
+
+  it('treats a structurally malformed manifest as no cache instead of failing every run', async () => {
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2') });
+    await runGenerateDiffs({ repo, output: out });
+    await writeFile(join(out, 'manifest.json'), JSON.stringify({ producerVersion: 'usct.diff-generator/v3', pairs: 7 }));
+
+    const rerun = await runGenerateDiffs({ repo, output: out });
+    expect(rerun.computed).toEqual(['pl-119-1_pl-119-2']);
+  });
+
   it('produces byte-identical canonical output from a clean run and a warm incremental run', async () => {
     await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
     await commitRelease(repo, 'pl-119-2', {
