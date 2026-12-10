@@ -73,7 +73,7 @@ async function activeReaderWitness(directory: string, version: HistoricalVersion
 }
 
 describe('actual static historical reader templates', () => {
-  it('builds twelve immutable generation pages and six explicit active aliases with source witnesses', async () => {
+  it('builds eighteen immutable generation pages and six explicit active aliases with source witnesses', async () => {
     await mkdir(join(process.cwd(), '.workbench'), { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), '.workbench/historical-reader-'));
     try {
@@ -83,9 +83,9 @@ describe('actual static historical reader templates', () => {
       expect(indexed.stdout).toMatch(/Indexed 1 page/);
       const versions = await readReviewedHistoricalVersions();
       const active = await readActiveHistoricalVersions();
-      expect(versions).toHaveLength(12); expect(active).toHaveLength(6);
+      expect(versions).toHaveLength(18); expect(active).toHaveLength(6);
       const files = await readdir(join(directory, 'dist/history'), { recursive: true });
-      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(18);
+      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(24);
       for (const version of versions) await immutableReaderWitness(directory, version);
       for (const version of active) await activeReaderWitness(directory, version);
       await expect(readFile(join(directory, 'dist/history/collection', `olrc-pilot-${'f'.repeat(64)}`, '18/111/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });

@@ -16,14 +16,14 @@ describe('source-qualified historical catalog and exports', () => {
     expect(catalog.ingestBundle(bundle.value).ok).toBe(true);
     expect(catalog.getSnapshot().releases.find(item => item.releaseId === legacy.releaseId)).toEqual(acceptedLegacy);
   });
-  it('exports twelve retained/new real, independently qualified rows at immutable cold-reader routes with partial inventory coverage', async () => {
+  it('exports eighteen retained/new real, independently qualified rows at immutable cold-reader routes with partial inventory coverage', async () => {
     const catalog = new CanonicalWorkbenchCatalog();
     const bundle = await withGenuineHistoricalSources(catalog.getSnapshot());
     expect(bundle.ok).toBe(true); if (!bundle.ok) return;
     expect(catalog.ingestBundle(bundle.value).ok).toBe(true);
     const { manifest, shards } = buildHistoricalSearchShards(catalog, 'publication-test');
-    expect(manifest.availableReleases.map((release) => release.coverageState)).toEqual(['partial', 'partial', 'partial', 'partial']);
-    expect([...shards.values()].flatMap((shard) => shard.entries)).toHaveLength(12);
+    expect(manifest.availableReleases.map((release) => release.coverageState)).toEqual(Array(6).fill('partial'));
+    expect([...shards.values()].flatMap((shard) => shard.entries)).toHaveLength(18);
     for (const shard of shards.values()) for (const entry of shard.entries) {
       expect(entry.legacyDerived).toBe(false);
       expect(entry.sourceQualification?.releaseId).toBe(entry.publisherReleaseId);
