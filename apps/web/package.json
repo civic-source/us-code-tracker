@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev",
+    "clean-diff-output": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist/diffs', { recursive: true, force: true })\"",
     "build": "NODE_OPTIONS='--max-old-space-size=16384' astro build && pagefind --site dist",
     "preview": "astro preview",
     "typecheck": "astro check",
