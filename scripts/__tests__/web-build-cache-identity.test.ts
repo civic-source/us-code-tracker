@@ -1,59 +1,73 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /**
  * The derived diffs under apps/web/public/diffs are gitignored, so Turbo leaves
  * them out of the web build hash unless they are named as inputs. Without that,
- * a cache hit can restore a dist built against different (or no) diffs.
+ * a root `pnpm build` cache hit can restore a dist built against other diffs.
+ *
+ * The plan is computed in a throwaway git workspace holding copies of the real
+ * workspace config (turbo.json, manifests, lockfile), so the developer's own
+ * apps/web/public/diffs is never touched.
  */
 
 const ROOT = join(import.meta.dirname, '..', '..');
-const DIFFS = join(ROOT, 'apps', 'web', 'public', 'diffs');
-const ASIDE = `${DIFFS}.web-cache-identity-test-aside`;
+const TURBO = join(ROOT, 'node_modules', '.bin', 'turbo');
+
+let workspace: string;
 
 function webBuildHash(): string {
-  const out = execFileSync(
-    'pnpm',
-    ['exec', 'turbo', 'run', 'build', '--filter=@civic-source/web', '--dry=json'],
-    { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }
-  );
+  const out = execFileSync(TURBO, ['run', 'build', '--filter=@civic-source/web', '--dry=json'], {
+    cwd: workspace, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, TURBO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+  });
   const plan = JSON.parse(out) as { tasks: Array<{ taskId: string; hash: string }> };
   const task = plan.tasks.find((t) => t.taskId === '@civic-source/web#build');
   if (!task) throw new Error('turbo dry run did not plan @civic-source/web#build');
   return task.hash;
 }
 
-async function writeDiffs(manifest: string, index: string, pairFile?: string): Promise<void> {
-  await rm(DIFFS, { recursive: true, force: true });
-  await mkdir(join(DIFFS, 'pl-119-1_pl-119-2', 'title-18'), { recursive: true });
-  await writeFile(join(DIFFS, 'manifest.json'), manifest);
-  await writeFile(join(DIFFS, 'changed-sections.json'), index);
-  await writeFile(join(DIFFS, 'pl-119-1_pl-119-2', 'title-18', 'section-1.json'), pairFile ?? '{"lines":[]}');
+async function copyWorkspaceConfig(): Promise<void> {
+  for (const file of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'turbo.json', '.gitignore']) {
+    await copyFile(join(ROOT, file), join(workspace, file));
+  }
+  const packageDirs = ['apps/web', ...(await readdir(join(ROOT, 'packages'))).map((p) => `packages/${p}`)];
+  for (const dir of packageDirs) {
+    await mkdir(join(workspace, dir), { recursive: true });
+    await copyFile(join(ROOT, dir, 'package.json'), join(workspace, dir, 'package.json'));
+  }
+  const git = (...args: string[]): void => {
+    execFileSync('git', args, { cwd: workspace, stdio: 'ignore' });
+  };
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=cache-test', '-c', 'user.email=cache-test@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '-q', '-m', 'workspace config');
+}
+
+async function writeDiffs(manifest: string, index: string): Promise<void> {
+  const diffs = join(workspace, 'apps', 'web', 'public', 'diffs');
+  await rm(diffs, { recursive: true, force: true });
+  await mkdir(join(diffs, 'pl-119-1_pl-119-2', 'title-18'), { recursive: true });
+  await writeFile(join(diffs, 'manifest.json'), manifest);
+  await writeFile(join(diffs, 'changed-sections.json'), index);
+  await writeFile(join(diffs, 'pl-119-1_pl-119-2', 'title-18', 'section-1.json'), '{"lines":[]}');
 }
 
 describe('web build cache identity covers derived diffs', () => {
-  let movedAside = false;
-
   beforeAll(async () => {
-    // Preserve a developer's real generated diffs; rename is instant and restored below.
-    try {
-      await stat(DIFFS);
-      await rename(DIFFS, ASIDE);
-      movedAside = true;
-    } catch {
-      movedAside = false;
-    }
+    workspace = await mkdtemp(join(tmpdir(), 'usct-web-cache-'));
+    await copyWorkspaceConfig();
   });
 
   afterAll(async () => {
-    await rm(DIFFS, { recursive: true, force: true });
-    if (movedAside) await rename(ASIDE, DIFFS);
+    await rm(workspace, { recursive: true, force: true });
   });
 
   it('changes the web build hash when the diff manifest or index changes, and only then', async () => {
-    await rm(DIFFS, { recursive: true, force: true });
     const absent = webBuildHash();
 
     await writeDiffs('{"producerVersion":"v","pairs":[1]}', '{"a":["x"]}');
