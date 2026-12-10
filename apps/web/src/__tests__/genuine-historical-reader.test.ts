@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { compileHistoricalSection } from '../../../../scripts/lib/olrc-history-materialize.js';
 import { readReviewedHistoricalVersions, readActiveHistoricalVersions } from '../../../../scripts/lib/genuine-history-catalog.js';
+import { historicalRecipeDigest } from '../../../../scripts/lib/olrc-history-materialize.js';
+import { verifyEquivalentReader } from '../../../../scripts/lib/historical-reuse.js';
 import { historicalMembership } from '../../../../scripts/lib/historical-qualification.js';
 import provenance from '../../../../scripts/__tests__/fixtures/genuine-olrc/provenance.json' with { type: 'json' };
 
@@ -23,7 +25,8 @@ async function prepareReader(directory: string): Promise<void> {
   const component = sourceImports(await readFile('src/components/HistoricalReader.astro', 'utf8'))
     .replace("'../layouts/BaseLayout.astro'", JSON.stringify(join(directory, 'layout.astro')));
   await writeFile(join(directory, 'reader.astro'), component);
-  for (const route of ['history/[release]/[title]/[section].astro', 'history/collection/[collection]/[title]/[section].astro']) {
+  for (const route of ['history/[release]/[title]/[section].astro', 'history/collection/[collection]/[title]/[section].astro',
+    'history/collection/[collection]/[title]/[section]/source-evidence.json.ts']) {
     const destination = join(directory, 'src/pages', route);
     await mkdir(join(destination, '..'), { recursive: true });
     const code = sourceImports(await readFile(join('src/pages', route), 'utf8'))
@@ -78,12 +81,14 @@ describe('actual static historical reader templates', () => {
     const directory = await mkdtemp(join(process.cwd(), '.workbench/historical-reader-'));
     try {
       await prepareReader(directory);
-      await execute('pnpm', ['exec', 'astro', 'build', '--root', directory], { timeout: 60_000, maxBuffer: 2 * 1024 ** 2 });
+      await execute('pnpm', ['exec', 'astro', 'build', '--root', directory], { timeout: 60_000, maxBuffer: 2 * 1024 ** 2, env: { ...process.env, BASE_URL: '/us-code-tracker/' } });
       const indexed = await execute('pnpm', ['exec', 'pagefind', '--site', join(directory, 'dist')], { timeout: 30_000, maxBuffer: 2 * 1024 ** 2 });
       expect(indexed.stdout).toMatch(/Indexed 1 page/);
       const versions = await readReviewedHistoricalVersions();
       const active = await readActiveHistoricalVersions();
       expect(versions).toHaveLength(12); expect(active).toHaveLength(6);
+      const recipe = await historicalRecipeDigest();
+      if (active.some(version => version.sourceQualification!.recipeSha256 !== recipe)) verifyEquivalentReader(join(directory, 'dist'));
       const files = await readdir(join(directory, 'dist/history'), { recursive: true });
       expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(18);
       for (const version of versions) await immutableReaderWitness(directory, version);

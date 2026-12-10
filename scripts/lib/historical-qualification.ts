@@ -126,7 +126,7 @@ export function readHistoricalGenerations(): Registry {
   return parseHistoricalGenerations(JSON.parse(read('generations.json')), read);
 }
 
-function readGenerationFile(path: string): string {
+export function readGenerationFile(path: string): string {
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(descriptor);

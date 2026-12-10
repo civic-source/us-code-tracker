@@ -3,6 +3,7 @@ import { SourceArtifactSchema, SourceSnapshotSchema, SourceReleaseSchema,
   err, ok, type Result } from '@civic-source/types';
 import type { CatalogStateSnapshot } from './workbench-catalog.js';
 import { historicalSourcePins, type HistoricalSourcePin } from './olrc-historical-sources.js';
+import { verifyReviewedReplay } from './historical-reuse.js';
 import { historicalRecipeDigest } from './olrc-history-materialize.js';
 import { historicalCollectionIdentity, historicalMembership, readHistoricalGenerations, originalHistoricalRecipe } from './historical-qualification.js';
 
@@ -10,7 +11,7 @@ import { historicalCollectionIdentity, historicalMembership, readHistoricalGener
 export async function readReviewedHistoricalVersions() {
   const recipe = await historicalRecipeDigest();
   const registry = readHistoricalGenerations();
-  if (Object.values(registry.active).some(active => active !== recipe)) throw new Error('Historical compiler/renderer recipe changed; requalification required');
+  if (Object.values(registry.active).some(active => active !== recipe)) verifyReviewedReplay(recipe);
   return registry.generations.flatMap(generation => generation.versions);
 }
 

@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "usct.historical-equivalent-replay/v1",
+  "recipeSha256": "ac430c051d0847f4d6160fe20ec2d2f710988ec0cbfa0c86788823a9e5d27633",
+  "readerFixtureSha256": "59c3f2676ae352c73b666531b316dcaaf762b58831af415dfc5180484458d19d",
+  "lockfileSha256": "cb576bbcb66c19abe641db18faa16a24175a2fe050f2ccfa9ec68ed1ad2e2bbc",
+  "historicalInputsSha256": "2bda700b572d269d823b106d3ad761d7ccab3e5d34b949821a06dd0949fc8f09",
+  "publishedIndexesSha256": "4934eda3c4c75c97f03a96bc23b3360b997cba5b2b4a3a5d693466ebb155d3ae",
+  "records": [
+    {
+      "releaseId": "pl-119-73",
+      "sectionIdentifier": "/us/usc/t18/s1001",
+      "approvedRecordSha256": "e08694f2ce257608165f0fab3abd0c68353cab4e750cffbc53fa0eb5e99c47b2",
+      "witnessSha256": "c622e37fcb24960dadb8e807ccd4118559e0632097ac0cf962a1aa9ece948d13",
+      "productAndSourceSha256": "e3e0bbe5c1d28fee638cf45677c881c8378089af0c275bbb497a124597f2fcb1"
+    },
+    {
+      "releaseId": "pl-119-73",
+      "sectionIdentifier": "/us/usc/t18/s111",
+      "approvedRecordSha256": "97619841d1ae3d65bcb893cce3128662d860040bd30375322521d62dbe57d9be",
+      "witnessSha256": "cece15179d7066e14127926d58395fbdc7e4369ff48a167676ed8f5591301dfa",
+      "productAndSourceSha256": "462e92d1aefec12a7099e98df8459af2ddf9534174bf3a84201c9ee0ffe4f4d9"
+    },
+    {
+      "releaseId": "pl-119-73",
+      "sectionIdentifier": "/us/usc/t18/s1114",
+      "approvedRecordSha256": "149bcfef704582e391cdd67ca6faedfb707f7bfd59640585a8a0fabc1adaa772",
+      "witnessSha256": "05c3d09eeb782ef5dca75b922975819a242fd12204a06f02177e646da05ea851",
+      "productAndSourceSha256": "9da8d8284530d27723996b3b1305b06abe1544f70a37ddfb6344b6063c586cd5"
+    },
+    {
+      "releaseId": "pl-119-142",
+      "sectionIdentifier": "/us/usc/t18/s1001",
+      "approvedRecordSha256": "f604eb14724d4c47f11f80034154eef64f833c04562b8848f0805001d87bd340",
+      "witnessSha256": "ba5552bac38e20ab28e78d1ed56924dee75fd71f59d842fa3c40479634ff53fd",
+      "productAndSourceSha256": "5b18f12f618568c41a06456f435407145cb6c064e75a884908089e912df21668"
+    },
+    {
+      "releaseId": "pl-119-142",
+      "sectionIdentifier": "/us/usc/t18/s111",
+      "approvedRecordSha256": "d8a12f4157044b748a4ea016e10d8bba1e5bb4d2a7c2bd0e61ff912ee1d8eee4",
+      "witnessSha256": "c9ebeb910c4b5dcd5d26412a3205a592139a622895c14eb5cf23ab007d5b9512",
+      "productAndSourceSha256": "232abe7c754eeaf573e00f08672fd5f2ca138580c26b8b80aa07ade1551fc03d"
+    },
+    {
+      "releaseId": "pl-119-142",
+      "sectionIdentifier": "/us/usc/t18/s1114",
+      "approvedRecordSha256": "95f45f568ee1f905a163c018b94677af7b3c0871b6eb92f6ba84b3a5b47dc5ad",
+      "witnessSha256": "220f7bdbb6f5569010ad3a0adfce39fa3c69bb59c3c5d1aea19a4998610e7b42",
+      "productAndSourceSha256": "35e8fc5dd7df6b51590e7deffc1f9d0a501f24a1efff63a40c7aff776c3346dd"
+    }
+  ]
+}
