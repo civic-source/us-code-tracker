@@ -19,10 +19,14 @@ const TURBO = join(ROOT, 'node_modules', '.bin', 'turbo');
 
 let workspace: string;
 
+function hermeticEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('TURBO_')));
+}
+
 function webBuildHash(): string {
   const out = execFileSync(TURBO, ['run', 'build', '--filter=@civic-source/web', '--dry=json'], {
     cwd: workspace, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
-    env: { ...process.env, TURBO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+    env: { ...hermeticEnv(), TURBO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
   });
   const plan = JSON.parse(out) as { tasks: Array<{ taskId: string; hash: string }> };
   const task = plan.tasks.find((t) => t.taskId === '@civic-source/web#build');
@@ -48,13 +52,18 @@ async function copyWorkspaceConfig(): Promise<void> {
     'commit', '-q', '-m', 'workspace config');
 }
 
-async function writeDiffs(manifest: string, index: string): Promise<void> {
+async function writeDiffs(manifest: string, index: string, pairFile = '{"lines":[]}'): Promise<void> {
   const diffs = join(workspace, 'apps', 'web', 'public', 'diffs');
   await rm(diffs, { recursive: true, force: true });
   await mkdir(join(diffs, 'pl-119-1_pl-119-2', 'title-18'), { recursive: true });
   await writeFile(join(diffs, 'manifest.json'), manifest);
   await writeFile(join(diffs, 'changed-sections.json'), index);
-  await writeFile(join(diffs, 'pl-119-1_pl-119-2', 'title-18', 'section-1.json'), '{"lines":[]}');
+  await writeFile(join(diffs, 'pl-119-1_pl-119-2', 'title-18', 'section-1.json'), pairFile);
+}
+
+/** The regression only means something while the diffs are gitignored; otherwise $TURBO_DEFAULT$ hashes them. */
+function assertDiffsIgnored(): void {
+  execFileSync('git', ['check-ignore', '-q', 'apps/web/public/diffs/manifest.json'], { cwd: workspace, stdio: 'ignore' });
 }
 
 describe('web build cache identity covers derived diffs', () => {
@@ -71,8 +80,13 @@ describe('web build cache identity covers derived diffs', () => {
     const absent = webBuildHash();
 
     await writeDiffs('{"producerVersion":"v","pairs":[1]}', '{"a":["x"]}');
+    assertDiffsIgnored();
     const v1 = webBuildHash();
     expect(v1).not.toBe(absent);
+    expect(webBuildHash()).toBe(v1);
+
+    // Pair files are bound through the manifest's per-pair inventory hash, not hashed directly.
+    await writeDiffs('{"producerVersion":"v","pairs":[1]}', '{"a":["x"]}', '{"lines":[{"type":"add"}]}');
     expect(webBuildHash()).toBe(v1);
 
     await writeDiffs('{"producerVersion":"v","pairs":[2]}', '{"a":["x"]}');
