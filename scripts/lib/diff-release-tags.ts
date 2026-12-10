@@ -10,12 +10,15 @@ export interface ReleaseTag { name: string; commit: string }
 
 /**
  * Environment for Git subprocesses: drops variables that would redirect the
- * repository or inject configuration, so `cwd` alone selects the repo.
+ * repository or inject configuration, so `cwd` alone selects the repo, and
+ * ignores `refs/replace/*` so output depends only on the bound commit OIDs.
+ * System and global config stay readable (e.g. container `safe.directory`);
+ * every option that affects diff bytes is pinned on the command line instead.
  */
 export function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
   for (const key of Object.keys(env)) {
-    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|EXTERNAL_DIFF|DIFF_OPTS)$/.test(key)) {
+    if (/^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|EXTERNAL_DIFF|DIFF_OPTS)$/.test(key)) {
       delete env[key];
     }
   }

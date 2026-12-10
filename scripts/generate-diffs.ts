@@ -331,6 +331,7 @@ async function removeStaleStaging(output: string): Promise<void> {
 export async function runGenerateDiffs(options: GenerateDiffsOptions): Promise<GenerateDiffsResult> {
   const { repo, output } = options;
   const tags = resolveReleaseTags(repo);
+  recentWindowStart(options.recent, tags.length);
   console.log(`Found ${tags.length} pl-* tags: ${tags[0]?.name} … ${tags[tags.length - 1]?.name}`);
   if (tags.length < 2) throw new Error('Need at least 2 tags to generate diffs.');
   const incompleteReleases = await loadRepoIncompleteReleases(repo);
@@ -346,6 +347,9 @@ export async function runGenerateDiffs(options: GenerateDiffsOptions): Promise<G
       `Done. ${computed.length} pairs computed, ${reused.length} reused after verification, ${dropped.length} dropped. ` +
       `${Object.keys(sectionChanges).length} sections with changes tracked. Manifest: ${output}/manifest.json`
     );
+    if (dropped.length > 0) {
+      console.warn(`  Unlisted, unverified pair directories kept on disk (rerun without --recent to rebuild): ${dropped.join(', ')}`);
+    }
     return { manifest, computed, reused, dropped };
   } finally {
     await rm(stagingDir, { recursive: true, force: true });

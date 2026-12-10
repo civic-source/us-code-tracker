@@ -292,6 +292,23 @@ describe('generate-diffs binds reused pairs to verified inputs', () => {
     expect(rerun.computed).toEqual(['pl-119-1_pl-119-2']);
   });
 
+  it('diffs the --repo repository even when GIT_DIR points at a different one', async () => {
+    await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
+    await commitRelease(repo, 'pl-119-2', { [SECTION]: section('V2') });
+    const decoy = await mkdtemp(join(tmpdir(), 'usct-385-decoy-'));
+    const saved = process.env['GIT_DIR'];
+    try {
+      git(decoy, 'init', '-q');
+      process.env['GIT_DIR'] = join(decoy, '.git');
+      await runGenerateDiffs({ repo, output: out });
+    } finally {
+      if (saved === undefined) delete process.env['GIT_DIR'];
+      else process.env['GIT_DIR'] = saved;
+      await rm(decoy, { recursive: true, force: true });
+    }
+    expect(await readFile(join(out, 'pl-119-1_pl-119-2', PAIR_FILE), 'utf8')).toContain('V2');
+  });
+
   it('produces byte-identical canonical output from a clean run and a warm incremental run', async () => {
     await commitRelease(repo, 'pl-119-1', { [SECTION]: section('V1') });
     await commitRelease(repo, 'pl-119-2', {
