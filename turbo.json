@@ -23,7 +23,8 @@
     "@civic-source/web#build": {
       "dependsOn": [
         "^build",
-        "@civic-source/transformer#build"
+        "@civic-source/transformer#build",
+        "clean-diff-output"
       ],
       "outputs": [
         "dist/**"
@@ -45,6 +46,9 @@
         "^build",
         "@civic-source/transformer#build"
       ]
+    },
+    "@civic-source/web#clean-diff-output": {
+      "cache": false
     }
   },
   "globalDependencies": [

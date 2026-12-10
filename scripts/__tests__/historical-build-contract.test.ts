@@ -33,8 +33,12 @@ describe('historical web build contract', () => {
   it('orders all web consumers after the existing transformer workspace build', async () => {
     const directory = await isolatedWorkspace();
     try {
-      const tasks = await webPlan(directory); expect(tasks).toHaveLength(3);
-      for (const task of tasks) expect(task.dependencies).toContain('@civic-source/transformer#build');
+      const tasks = await webPlan(directory);
+      const consumers = tasks.filter(task => task.taskId !== '@civic-source/web#clean-diff-output');
+      expect(consumers.map(task => task.taskId).sort()).toEqual([
+        '@civic-source/web#build', '@civic-source/web#test', '@civic-source/web#typecheck',
+      ]);
+      for (const task of consumers) expect(task.dependencies).toContain('@civic-source/transformer#build');
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 30_000);
   it('invalidates every web consumer without replacing tracked source materializations', async () => {
