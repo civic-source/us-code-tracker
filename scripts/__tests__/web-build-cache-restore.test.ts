@@ -33,14 +33,23 @@ it('removes stale release-pair assets when restoring a cached site into an exist
     execFileSync('git', ['init', '-q'], { cwd: dir });
     execFileSync('git', ['add', '.'], { cwd: dir });
     writeFileSync(join(dir, 'pnpm-workspace.yaml'), '\nverifyDepsBeforeRun: false\n', { flag: 'a' });
+    const summaries = join(dir, '.turbo/runs');
+    mkdirSync(summaries, { recursive: true });
     function build(): string {
-      const run = spawnSync('pnpm', ['build', '--env-mode=loose', '--cache=local:rw'], {
+      const previous = new Set(readdirSync(summaries));
+      const run = spawnSync('pnpm', ['build', '--env-mode=loose', '--cache=local:rw', '--summarize'], {
         cwd: dir, encoding: 'utf8', timeout: 30_000,
         env: { ...process.env, TURBO_TELEMETRY_DISABLED: '1', ASTRO_TELEMETRY_DISABLED: '1' },
       });
       if (run.error) throw run.error;
       expect(run.status, run.stdout + run.stderr).toBe(0);
-      return run.stdout;
+      const created = readdirSync(summaries).filter(name => name.endsWith('.json') && !previous.has(name));
+      expect(created).toHaveLength(1);
+      const summary: { tasks: { taskId: string; cache: { status: string } }[] } =
+        JSON.parse(readFileSync(join(summaries, created[0]!), 'utf8'));
+      const task = summary.tasks.find(task => task.taskId === '@civic-source/web#build');
+      if (!task) throw new Error('Missing web build in Turbo run summary');
+      return task.cache.status;
     }
     const repo = join(dir, 'synthetic-releases');
     const sectionDirectory = join(repo, 'statutes/title-18/chapter-47');
@@ -76,7 +85,7 @@ it('removes stale release-pair assets when restoring a cached site into an exist
 
     rmSync(assets, { recursive: true });
     cpSync(saved, assets, { recursive: true });
-    expect(build()).toContain('@civic-source/web:build: cache hit');
+    expect(build()).toBe('HIT');
     expect(inventory(output)).toEqual(first);
   } finally {
     rmSync(dir, { recursive: true, force: true });
