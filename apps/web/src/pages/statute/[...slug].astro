@@ -18,6 +18,7 @@ import SummaryBox from '../../components/SummaryBox.astro';
 import ReadingToolbar from '../../components/ReadingToolbar.svelte';
 import HistoricalReleaseViewer from '../../components/HistoricalReleaseViewer.svelte';
 import { requiresCurrentSourceFallback } from '../../lib/source-withdrawal';
+import { serializeStatuteStructuredData } from '../../lib/statute-structured-data';
 import publicationReceipt from '../../../public/publication-receipt.json';
 
 export async function getStaticPaths() {
@@ -173,19 +174,11 @@ const readingTimeMin = Math.max(1, Math.round(wordCount / 200));
   wide={true}
 >
   <!-- Schema.org Legislation structured data -->
-  <script type="application/ld+json" set:html={JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "Legislation",
-    "name": classification,
-    "headline": entry.data.title.replace(/^Section \S+ - /, ''),
-    "legislationIdentifier": classification,
-    "legislationJurisdiction": "US",
-    "legislationLegalForce": status === 'repealed' ? 'NotInForce' : 'InForce',
-    "isPartOf": { "@type": "Legislation", "name": "United States Code", "legislationIdentifier": "USC" },
-    "url": `https://civic-source.github.io${base}statute/${entry.id}/`,
-    "dateModified": generated_at?.split('T')[0] ?? "2026-03-30",
-    "publisher": { "@type": "Organization", "name": "Office of the Law Revision Counsel", "url": "https://uscode.house.gov/" }
-  }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')} />
+  <script type="application/ld+json" set:html={serializeStatuteStructuredData({
+    classification,
+    title: entry.data.title,
+    canonicalUrl: `https://civic-source.github.io${base}statute/${entry.id}/`,
+  })} />
 
   <!-- Breadcrumbs -->
   <Breadcrumbs items={[
