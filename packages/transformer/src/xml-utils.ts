@@ -23,11 +23,14 @@ import { USLM_ELEMENTS } from './constants.js';
  * element identifiers, not this text.
  */
 export function extractTextFromNodes(nodes: unknown[]): string {
-  return collectSourceText(nodes)
-    .replace(/\s+/g, ' ')
-    .trim()
+  return normalizedSourceText(nodes)
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+/** Plain source text for callers that apply their own output-context escaping. */
+export function normalizedSourceText(nodes: unknown[]): string {
+  return collectSourceText(nodes).replace(/\s+/g, ' ').trim();
 }
 
 const TEXT_BLOCKS = new Set([

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0">
+  <main><title><num value="99">99</num><chapter><num value="7">7</num>
+  <section identifier="/us/usc/t99/s81428" id="fixture-unseen"><num value="81428">§ 81428.</num><heading>Numbered items</heading>
+    <subsection><num>(a)</num><chapeau>First rule—</chapeau>
+      <subclause><num>(I)</num><chapeau>First condition—</chapeau>
+        <item id="new-a"><num>(aa)</num><content>Use <i>the</i> separate record; and</content></item>
+        <item id="new-A"><num>(AA)</num><content>Keep each copy.</content></item>
+        <item id="literal"><num>(aa1)</num><content>A micro<i>scope</i> in *words* [record](/not-a-link) &amp;copy; &lt;literal&gt;.</content></item>
+      </subclause>
+      <subclause><num>(II)</num><content>Use the separate record; and</content></subclause>
+    </subsection>
+    <sourceCredit>Fixture source credit.</sourceCredit>
+    <notes><note>Use the separate record; and</note></notes>
+  </section>
+  </chapter></title></main>
+</uscDoc>

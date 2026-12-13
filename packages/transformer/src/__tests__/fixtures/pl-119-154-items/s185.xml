@@ -1,0 +1,47 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+  <main>
+    <title>
+      <num value="2">2</num>
+      <chapter>
+        <num value="1">1</num>
+        <section style="-uslm-lc:I80" id="iddc91ebcc-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185">
+          <num value="185">§ 185.</num>
+          <heading> Inspector General of the Library of Congress</heading>
+          <subsection style="-uslm-lc:I19" class="indent2 firstIndent-2" id="iddc91ebe6-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d">
+            <num value="d" class="bold">(d)</num>
+            <heading class="bold"> Duties, responsibilities, authority, and reports</heading>
+            <paragraph style="-uslm-lc:I79" class="indent3 firstIndent-2" id="iddc91ebee-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3">
+              <num value="3" class="bold">(3)</num>
+              <heading class="bold"> Law enforcement authority</heading>
+              <subparagraph style="-uslm-lc:I18" class="indent4 firstIndent-2" id="iddc91ebf3-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B">
+                <num value="B" class="bold">(B)</num>
+                <heading class="bold"> Requirements to exercise authority</heading>
+                <clause style="-uslm-lc:I77" class="indent5 firstIndent-2" id="iddc91ebf4-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/i">
+                  <num value="i" class="bold">(i)</num>
+                  <heading class="bold"> Required certification</heading>
+                  <subclause style="-uslm-lc:I72" class="indent6 firstIndent-2" id="iddc91ebf5-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/i/I"><num value="I" class="bold">(I)</num><heading class="bold"> In general</heading><chapeau style="-uslm-lc:I16" class="indent4">In order to exercise the authority under subparagraph (A), a supervisory special agent or a special agent supervised by such a supervisory special agent shall certify that he or she—</chapeau><item style="-uslm-lc:I580434" class="indent5" id="iddc91ebf6-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/i/I/aa"><num value="aa">(aa)</num><content> is a citizen of the United States;</content>
+</item>
+<item style="-uslm-lc:I580434" class="indent5" id="iddc91ebf7-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/i/I/bb"><num value="bb">(bb)</num><content> has successfully completed a basic law enforcement training program or military or other equivalent; and</content>
+</item>
+<item style="-uslm-lc:I580434" class="indent5" id="iddc91ebf8-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/i/I/cc"><num value="cc">(cc)</num><content> is not prohibited from receiving a firearm under Federal law, including under <ref href="/us/usc/t18/s922/g/9">section 922(g)(9) of title 18</ref>, because of a conviction of a misdemeanor crime of domestic violence.</content>
+</item>
+</subclause>
+                </clause>
+                <clause style="-uslm-lc:I77" class="indent5 firstIndent-2" id="iddc91ebfb-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/iii">
+                  <num value="iii" class="bold">(iii)</num>
+                  <heading class="bold"> Eligibility determination</heading>
+                  <subclause style="-uslm-lc:I72" class="indent6 firstIndent-2" id="iddc91ebfc-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/iii/I"><num value="I" class="bold">(I)</num><heading class="bold"> In general</heading><chapeau style="-uslm-lc:I16" class="indent4">The Inspector General shall—</chapeau><item style="-uslm-lc:I580434" class="indent5" id="iddc91ebfd-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/iii/I/aa"><num value="aa">(aa)</num><content> determine whether an individual meets the requirements under this paragraph; and</content>
+</item>
+<item style="-uslm-lc:I580434" class="indent5" id="iddc91ebfe-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s185/d/3/B/iii/I/bb"><num value="bb">(bb)</num><content> revoke any authority granted to an individual under subparagraph (A) if the individual is not in compliance with the requirements of this paragraph.</content>
+</item>
+</subclause>
+                </clause>
+              </subparagraph>
+            </paragraph>
+          </subsection>
+        </section>
+      </chapter>
+    </title>
+  </main>
+</uscDoc>

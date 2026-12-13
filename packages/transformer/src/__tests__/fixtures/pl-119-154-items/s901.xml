@@ -1,0 +1,40 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+  <main>
+    <title>
+      <num value="2">2</num>
+      <chapter>
+        <num value="1">1</num>
+        <section style="-uslm-lc:I80" id="iddcbccbc3-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901">
+          <num value="901">§ 901.</num>
+          <heading> Enforcing discretionary spending limits</heading>
+          <subsection style="-uslm-lc:I19" class="indent2 firstIndent-2" id="iddcbccbd2-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b">
+            <num value="b" class="bold">(b)</num>
+            <heading class="bold"> Adjustments to discretionary spending limits</heading>
+            <paragraph style="-uslm-lc:I79" class="indent3 firstIndent-2" id="iddcbccbd4-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2">
+              <num value="2" class="bold">(2)</num>
+              <heading class="bold"> Sequestration reports</heading>
+
+              <subparagraph style="-uslm-lc:I18" class="indent4 firstIndent-2" id="iddcbf15fa-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F">
+                <num value="F" class="bold">(F)</num>
+                <heading class="bold"> Wildfire suppression</heading>
+                <clause style="-uslm-lc:I77" class="indent5 firstIndent-2" id="iddcbf1604-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F/ii">
+                  <num value="ii" class="bold">(ii)</num>
+                  <heading class="bold"> Definitions</heading>
+                  <chapeau style="-uslm-lc:I14" class="indent3">In this subparagraph:</chapeau>
+                  <subclause style="-uslm-lc:I72" class="indent6 firstIndent-2" id="iddcbf1606-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F/ii/II"><num value="II" class="bold">(II)</num><heading class="bold"> Wildfire suppression operations</heading><chapeau style="-uslm-lc:I16" class="indent4">The term “wildfire suppression operations” means the emergency and unpredictable aspects of wildland firefighting, including—</chapeau><item style="-uslm-lc:I580434" class="indent5" id="iddcbf1607-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F/ii/II/aa"><num value="aa">(aa)</num><content> support, response, and emergency stabilization activities;</content>
+</item>
+<item style="-uslm-lc:I580434" class="indent5" id="iddcbf1608-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F/ii/II/bb"><num value="bb">(bb)</num><content> other emergency management activities; and</content>
+</item>
+<item style="-uslm-lc:I580434" class="indent5" id="iddcbf1609-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s901/b/2/F/ii/II/cc"><num value="cc">(cc)</num><content> the funds necessary to repay any transfers needed for the costs of wildfire suppression operations.</content>
+</item>
+</subclause>
+                </clause>
+              </subparagraph>
+            </paragraph>
+          </subsection>
+        </section>
+      </chapter>
+    </title>
+  </main>
+</uscDoc>

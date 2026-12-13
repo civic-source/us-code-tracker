@@ -221,7 +221,7 @@ export function formatTableMarkdown(table: StructuredTable): string {
 }
 
 const KNOWN_SECTION_TAGS: ReadonlySet<string> = new Set([
-  ...Object.values(USLM_ELEMENTS),
+  ...Object.values(USLM_ELEMENTS).filter(tag => tag !== USLM_ELEMENTS.item),
   'notes',
   'editorialNote',
   'statutoryNote',
@@ -248,11 +248,13 @@ const KNOWN_SECTION_TAGS: ReadonlySet<string> = new Set([
 /** Detect unsupported USLM structures inside a section and produce faithful text fallbacks (USCT-010) */
 export function detectUnsupportedStructures(
   sectionChildren: unknown[],
-  baseLocator = '/section'
+  baseLocator = '/section',
+  renderedItems: ReadonlySet<unknown> = new Set(),
+  reportInlineSemantics = false,
 ): Array<{ elementName: string; locator: string; fallbackText: string; reason: string }> {
   const findings: Array<{ elementName: string; locator: string; fallbackText: string; reason: string }> = [];
 
-  function walk(nodes: unknown[], prefix: string): void {
+  function walk(nodes: unknown[], prefix: string, withinItem = false): void {
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
@@ -262,7 +264,7 @@ export function detectUnsupportedStructures(
       const children = Array.isArray(obj[tag]) ? (obj[tag] as unknown[]) : [];
       const locator = `${prefix}/${tag}[${i + 1}]`;
 
-      if (!KNOWN_SECTION_TAGS.has(tag)) {
+      if (!KNOWN_SECTION_TAGS.has(tag) && !renderedItems.has(node)) {
         const fallbackText = extractTextFromNodes(children).trim();
         findings.push({
           elementName: tag,
@@ -271,7 +273,13 @@ export function detectUnsupportedStructures(
           reason: `Unrecognized USLM element <${tag}> preserved via plain-text fallback`,
         });
       } else {
-        walk(children, locator);
+        if (reportInlineSemantics && withinItem && tag !== USLM_ELEMENTS.num && tag !== USLM_ELEMENTS.content) {
+          const href = tag === USLM_ELEMENTS.ref ? getAttributes(node)['@_href'] : undefined;
+          const target = href && /^\/us\/usc\/t[0-9A-Za-z-]+(?:\/[0-9A-Za-z-]+)+$/.test(href) ? `: ${href}` : '';
+          findings.push({ elementName: tag, locator, fallbackText: extractTextFromNodes(children),
+            reason: `Inline semantics not resolved; visible source text retained in its item${target}` });
+        }
+        walk(children, locator, withinItem || renderedItems.has(node));
       }
     }
   }
