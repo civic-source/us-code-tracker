@@ -1,5 +1,6 @@
 ---
 import { getCollection, render } from 'astro:content';
+import { indexAuthorityOwners, ownedAuthorityKey } from '../../lib/authority-owner';
 import { routeCoordinates } from '../../lib/citation-routes';
 import { sectionNavigation, sectionSourcePath } from '../../lib/section-navigation';
 import { withSubsectionAnchors } from '../../lib/anchored-entry';
@@ -32,11 +33,7 @@ export async function getStaticPaths() {
     regulationsMap.set(reg.id, reg);
   }
 
-  const ownerCounts = new Map<string, number>();
-  for (const { data } of entries) {
-    const key = `${data.usc_title}/${data.usc_section}`.toLowerCase();
-    ownerCounts.set(key, (ownerCounts.get(key) ?? 0) + 1);
-  }
+  const authorityOwners = indexAuthorityOwners(entries);
 
   const navigation = sectionNavigation(entries);
   if (!navigation.ok) throw navigation.error;
@@ -45,9 +42,9 @@ export async function getStaticPaths() {
     if (!neighbors) throw new Error('Missing collected section navigation');
     const { chapterSiblings, prevChapterLast, nextChapterFirst } = neighbors;
 
-    const sidecarId = `title-${entry.data.usc_title}/section-${entry.data.usc_section}`;
-    const annotation = annotationsMap.get(sidecarId);
-    const regulationSidecar = regulationsMap.get(sidecarId);
+    const sidecarId = ownedAuthorityKey(authorityOwners, entry);
+    const annotation = sidecarId ? annotationsMap.get(sidecarId) : undefined;
+    const regulationSidecar = sidecarId ? regulationsMap.get(sidecarId) : undefined;
     let precedentCases: CaseAnnotation[] = [];
 
     if (annotation) {
@@ -94,7 +91,7 @@ export async function getStaticPaths() {
         annotationRefreshStatus,
         sectionRegulations,
         regulationRefreshStatus,
-        uniqueRelationshipOwner: ownerCounts.get(`${entry.data.usc_title}/${entry.data.usc_section}`.toLowerCase()) === 1,
+        uniqueRelationshipOwner: sidecarId !== null,
       },
     };
   });
@@ -162,7 +159,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'self'; object-src 'none'; form-action 'self';">
   <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site).href}>
   <link rel="icon" href={`${base}favicon.svg`}>
-  <title>{entry.data.title} | US Code Tracker</title>
+  <title>{classification} | US Code Tracker</title>
   <script is:inline>
     if (new URLSearchParams(location.search).get('release')?.trim()) document.documentElement.dataset.historicalRequest = '1';
   </script>
