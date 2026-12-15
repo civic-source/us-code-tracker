@@ -124,6 +124,7 @@ export async function stageOwnedTitle(options: StageOwnedTitleOptions) {
   const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const result = compileOwnedTitle(decode.decode(source), {
     title: options.title, release: options.release, generatedAt: options.generatedAt, sourceSha256: options.sourceSha256,
+    ...(options.bodyProfile === undefined ? {} : { bodyProfile: options.bodyProfile }),
   });
   if (!result.ok) throw result.error;
   const records = compileRecords(result.value);

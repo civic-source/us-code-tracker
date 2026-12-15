@@ -1,0 +1,118 @@
+[
+  {
+    "edition": "PL 119-142",
+    "title": "2",
+    "section": "4575",
+    "owner": "/us/usc/t2/s4575/d/1/A",
+    "sourceSha256": "69f83ed2ed02fe66755420157f20db3b47fe31c40ba87fa5d618a4884d48a046",
+    "fixture": "pl-119-142-and-154-t2-s4575.xml",
+    "fixtureSha256": "f191021cd430d7325585ae6e8e035f77ba500c786818020c140a0a5669cea326",
+    "paragraphs": [
+      "Except as is otherwise provided in subparagraphs (B) and (C), the aggregate of gross compensation paid employees in the office of a Senator shall not exceed during each fiscal year the following: 1",
+      "$1,518,333 if the population of the State is less than 5,000,000;",
+      "$1,573,297 if such population is 5,000,000 but less than 6,000,000;",
+      "$1,628,265 if such population is 6,000,000 but less than 7,000,000;",
+      "$1,683,230 if such population is 7,000,000 but less than 8,000,000;",
+      "$1,738,197 if such population is 8,000,000 but less than 9,000,000;",
+      "$1,793,161 if such population is 9,000,000 but less than 10,000,000;",
+      "$1,848,130 if such population is 10,000,000 but less than 11,000,000;",
+      "$1,903,096 if such population is 11,000,000 but less than 12,000,000;",
+      "$1,958,061 if such population is 12,000,000 but less than 13,000,000;",
+      "$2,013,027 if such population is 13,000,000 but less than 14,000,000;",
+      "$2,067,994 if such population is 14,000,000 but less than 15,000,000;",
+      "$2,122,960 if such population is 15,000,000 but less than 16,000,000;",
+      "$2,177,928 if such population is 16,000,000 but less than 17,000,000;",
+      "$2,232,894 if such population is 17,000,000 but less than 18,000,000;",
+      "$2,268,057 if such population is 18,000,000 but less than 19,000,000;",
+      "$2,303,224 if such population is 19,000,000 but less than 20,000,000;",
+      "$2,338,391 if such population is 20,000,000 but less than 21,000,000;",
+      "$2,373,558 if such population is 21,000,000 but less than 22,000,000;",
+      "$2,408,725 if such population is 22,000,000 but less than 23,000,000;",
+      "$2,443,891 if such population is 23,000,000 but less than 24,000,000;",
+      "$2,479,054 if such population is 24,000,000 but less than 25,000,000;",
+      "$2,514,218 if such population is 25,000,000 but less than 26,000,000;",
+      "$2,549,387 if such population is 26,000,000 but less than 27,000,000;",
+      "$2,584,552 if such population is 27,000,000 but less than 28,000,000; and",
+      "$2,619,720 if such population is 28,000,000 or more."
+    ],
+    "footnotes": [
+      {
+        "id": "fn002098",
+        "marker": "1",
+        "text": "See Codification note below."
+      }
+    ]
+  },
+  {
+    "edition": "PL 119-154",
+    "title": "2",
+    "section": "4575",
+    "owner": "/us/usc/t2/s4575/d/1/A",
+    "sourceSha256": "9597fbec3ad28092b7ed17ff237857589db1dd1e2bc2f38ace99403d44ce09eb",
+    "fixture": "pl-119-142-and-154-t2-s4575.xml",
+    "fixtureSha256": "f191021cd430d7325585ae6e8e035f77ba500c786818020c140a0a5669cea326",
+    "paragraphs": [
+      "Except as is otherwise provided in subparagraphs (B) and (C), the aggregate of gross compensation paid employees in the office of a Senator shall not exceed during each fiscal year the following: 1",
+      "$1,518,333 if the population of the State is less than 5,000,000;",
+      "$1,573,297 if such population is 5,000,000 but less than 6,000,000;",
+      "$1,628,265 if such population is 6,000,000 but less than 7,000,000;",
+      "$1,683,230 if such population is 7,000,000 but less than 8,000,000;",
+      "$1,738,197 if such population is 8,000,000 but less than 9,000,000;",
+      "$1,793,161 if such population is 9,000,000 but less than 10,000,000;",
+      "$1,848,130 if such population is 10,000,000 but less than 11,000,000;",
+      "$1,903,096 if such population is 11,000,000 but less than 12,000,000;",
+      "$1,958,061 if such population is 12,000,000 but less than 13,000,000;",
+      "$2,013,027 if such population is 13,000,000 but less than 14,000,000;",
+      "$2,067,994 if such population is 14,000,000 but less than 15,000,000;",
+      "$2,122,960 if such population is 15,000,000 but less than 16,000,000;",
+      "$2,177,928 if such population is 16,000,000 but less than 17,000,000;",
+      "$2,232,894 if such population is 17,000,000 but less than 18,000,000;",
+      "$2,268,057 if such population is 18,000,000 but less than 19,000,000;",
+      "$2,303,224 if such population is 19,000,000 but less than 20,000,000;",
+      "$2,338,391 if such population is 20,000,000 but less than 21,000,000;",
+      "$2,373,558 if such population is 21,000,000 but less than 22,000,000;",
+      "$2,408,725 if such population is 22,000,000 but less than 23,000,000;",
+      "$2,443,891 if such population is 23,000,000 but less than 24,000,000;",
+      "$2,479,054 if such population is 24,000,000 but less than 25,000,000;",
+      "$2,514,218 if such population is 25,000,000 but less than 26,000,000;",
+      "$2,549,387 if such population is 26,000,000 but less than 27,000,000;",
+      "$2,584,552 if such population is 27,000,000 but less than 28,000,000; and",
+      "$2,619,720 if such population is 28,000,000 or more."
+    ],
+    "footnotes": [
+      {
+        "id": "fn002098",
+        "marker": "1",
+        "text": "See Codification note below."
+      }
+    ]
+  },
+  {
+    "edition": "PL 119-142",
+    "title": "18",
+    "section": "521",
+    "owner": "/us/usc/t18/s521/a",
+    "sourceSha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2",
+    "fixture": "pl-119-142-and-154-t18-s521.xml",
+    "fixtureSha256": "cbc002abed12b9c5a7404d5b1e08c277a4c4349b9cdac871dae4404e8e5e9e4e",
+    "paragraphs": [
+      "“conviction” includes a finding, under State or Federal law, that a person has committed an act of juvenile delinquency involving a violent or controlled substances felony.",
+      "“criminal street gang” means an ongoing group, club, organization, or association of 5 or more persons—"
+    ],
+    "footnotes": []
+  },
+  {
+    "edition": "PL 119-154",
+    "title": "18",
+    "section": "521",
+    "owner": "/us/usc/t18/s521/a",
+    "sourceSha256": "1ce4a9e0431b93302168b3d6146c5862e09ce95a70e9e1b529fd26ffbc41b7c2",
+    "fixture": "pl-119-142-and-154-t18-s521.xml",
+    "fixtureSha256": "cbc002abed12b9c5a7404d5b1e08c277a4c4349b9cdac871dae4404e8e5e9e4e",
+    "paragraphs": [
+      "“conviction” includes a finding, under State or Federal law, that a person has committed an act of juvenile delinquency involving a violent or controlled substances felony.",
+      "“criminal street gang” means an ongoing group, club, organization, or association of 5 or more persons—"
+    ],
+    "footnotes": []
+  }
+]
