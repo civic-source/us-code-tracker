@@ -6,12 +6,15 @@ const IDENTITY_ATTRIBUTES = new Set(['identifier', 'id', 'value', 'status']);
 export const OWNED_CONTAINERS: ReadonlySet<string> = new Set([
   'chapter', 'division', 'level', 'part', 'subchapter', 'subdivision', 'subpart', 'subtitle',
 ]);
+export const OWNED_EDITORIAL: ReadonlySet<string> = new Set([
+  'num', 'heading', 'subheading', 'note', 'notes', 'sourceCredit', 'toc',
+]);
 const DOCUMENT = new Set(['uscDoc']);
 const DOC_CHILDREN = new Set(['meta', 'main']);
 const PUBLICATION = new Set(['docPublicationName']);
 const TITLES = new Set(['title']);
 const NUMBER = new Set(['num']);
-const OWNERS = new Set([...OWNED_CONTAINERS, 'section', 'num']);
+const OWNERS = new Set([...OWNED_CONTAINERS, ...OWNED_EDITORIAL, 'section']);
 
 type Scope = ReadonlyMap<string, string>;
 type Element = ReturnType<typeof findElements>[number];
@@ -49,14 +52,30 @@ function expectedChildren(role: string): ReadonlySet<string> | null {
   return null;
 }
 
+function hasPublisherShapedSection(nodes: unknown[]): boolean {
+  for (const node of nodes) {
+    const name = getElementName(node);
+    if (!name) continue;
+    if (splitQName(name)[1] === 'section') return true;
+    const element = findElements([node], name)[0];
+    if (element && hasPublisherShapedSection(element.children)) return true;
+  }
+  return false;
+}
+
 function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>): void {
   for (const node of nodes) {
     const name = getElementName(node);
     if (!name) continue;
     const [prefix, local] = splitQName(name);
-    if (!accepted.has(local)) continue;
     const element = findElements([node], name)[0];
-    if (!element) throw new Error(`Invalid publisher element: ${name}`);
+    if (!element) continue;
+    if (!accepted.has(local)) {
+      if (accepted !== NUMBER && (local === 'section' || hasPublisherShapedSection(element.children))) {
+        throw new Error(`Unsupported section container: ${name}`);
+      }
+      continue;
+    }
     const scope = elementScope(parent, element.attrs);
     if (scope.get(prefix) !== USLM) throw new Error(`Expected USLM namespace for ${local}`);
     checkAttributes(element.attrs);

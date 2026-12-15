@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { parseUslmXml } from './parser.js';
-import { assertOwnerNamespaces, OWNED_CONTAINERS } from './owned-namespace.js';
+import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
 type Element = ReturnType<typeof findElements>[number];
@@ -28,7 +28,6 @@ export type OwnedTitleOptions = { title: string; release: string; generatedAt: s
 const TOKEN = '[0-9][A-Za-z0-9]*(?:[-–][A-Za-z0-9]+)*';
 const COORDINATE = new RegExp(`^${TOKEN}$`);
 const RANGE = new RegExp(`^(${TOKEN})\\.\\.\\.(${TOKEN})$`);
-const NON_STRUCTURAL = new Set(['num', 'heading', 'subheading', 'note', 'notes', 'sourceCredit', 'toc']);
 const ANCESTRY = new Map([
   ['subtitle', 'st'], ['part', 'pt'], ['subpart', 'spt'], ['subchapter', 'sch'], ['division', 'div'],
 ]);
@@ -108,27 +107,14 @@ function containerContext(kind: string, element: Element, ctx: Context): Context
   return { ...ctx, parent: identifier };
 }
 
-function containsSection(nodes: unknown[]): boolean {
-  return nodes.some((node) => {
-    const name = getElementName(node);
-    return name === 'section' || (name !== null && containsSection(childrenFor(node, name)));
-  });
-}
-
-function childrenFor(node: unknown, kind: string): unknown[] {
-  const candidate = (node as Record<string, unknown>)[kind];
-  return Array.isArray(candidate) ? candidate : [];
-}
-
 function* sections(nodes: unknown[], ctx: Context): Generator<SourceEntry> {
   for (const node of nodes) {
     const kind = getElementName(node);
-    if (!kind || NON_STRUCTURAL.has(kind)) continue;
+    if (!kind || OWNED_EDITORIAL.has(kind)) continue;
     const el = findElements([node], kind)[0];
     if (!el) continue;
     if (kind === 'section') yield { element: el, chapter: ctx.chapter };
     else if (OWNED_CONTAINERS.has(kind)) yield* sections(el.children, containerContext(kind, el, ctx));
-    else if (containsSection(el.children)) throw new Error(`Unsupported section container: ${kind}`);
   }
 }
 

@@ -97,3 +97,25 @@ describe('admission preserves source identity and reader route uniqueness', () =
     expect(result.value.sections.map(x => x.owner.statusEvidence)).toEqual(['unmarked', 'publisher-attribute']);
   });
 });
+
+describe('ownership exclusions use expanded XML names', () => {
+  it.each(['notes', 'note', 'toc'])('rejects a foreign %s wrapper that would hide a section', (wrapper) => {
+    const hidden = `<foreign:${wrapper} xmlns:foreign="urn:test:foreign">${compound}</foreign:${wrapper}>`;
+    const result = compile(title(singleton + hidden));
+    if (result.ok) throw new Error('Unexpected partial candidate');
+    expect(result.error.message).toMatch(/Expected USLM namespace/);
+  });
+
+  it('does not assign a candidate path to an editorial quote inside genuine USLM notes', () => {
+    const result = compile(title(singleton + `<editorial:notes xmlns:editorial="http://xml.house.gov/schemas/uslm/1.0">${compound}</editorial:notes>`));
+    if (!result.ok) throw result.error;
+    expect(result.value.sections.map(x => x.owner.identifier)).toEqual(['/us/usc/t26/s3']);
+  });
+
+  it('cannot ignore an unowned section alongside the expected main title', () => {
+    const xml = title(singleton).replace('</main>', `<opaque>${compound}</opaque></main>`);
+    const result = compile(xml);
+    if (result.ok) throw new Error('Unexpected partial candidate');
+    expect(result.error.message).toMatch(/unsupported section container: opaque/i);
+  });
+});
