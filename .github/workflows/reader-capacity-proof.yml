@@ -102,6 +102,29 @@ jobs:
             exit 1
           fi
 
+      - name: Exercise the isolated output in headless Chrome
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          google-chrome --version
+          testroot="$(mktemp -d)"
+          ln -s "$PWD/apps/web/dist" "$testroot/us-code-tracker"
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$testroot" > "$RUNNER_TEMP/reader-server.log" 2>&1 &
+          server=$!
+          google-chrome --headless --disable-background-networking --disable-extensions --no-first-run \
+            --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE localhost' \
+            --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+            --user-data-dir="$RUNNER_TEMP/reader-chrome" about:blank > "$RUNNER_TEMP/reader-chrome.log" 2>&1 &
+          browser=$!
+          trap 'kill "$server" "$browser" 2>/dev/null || true' EXIT
+          result=0
+          node .github/reader-qualification-chrome.mjs || result=$?
+          if (( result != 0 )); then
+            tail -n 30 "$RUNNER_TEMP/reader-chrome.log"
+            tail -n 25 "$RUNNER_TEMP/reader-server.log"
+          fi
+          exit "$result"
+
       - name: Record final runner capacity
         if: always()
         run: |

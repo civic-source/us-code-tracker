@@ -180,6 +180,13 @@ const releaseDisplay = getCurrentReleaseDisplay();
   <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site).href}>
   <link rel="icon" href={`${base}favicon.svg`}>
   <title>{entry.data.title} | US Code Tracker</title>
+  <script is:inline>
+    if (new URLSearchParams(location.search).get('release')?.trim()) document.documentElement.dataset.historicalRequest = '1';
+  </script>
+  <script>
+    import { enhanceRequestedEdition } from '../../lib/slim-reader-history';
+    enhanceRequestedEdition();
+  </script>
 </head>
 <body class="bg-[var(--surface-canvas)]">
   <a class="sr-only focus:not-sr-only" href="#main-content">Skip to content</a>
@@ -271,6 +278,11 @@ const releaseDisplay = getCurrentReleaseDisplay();
           <noscript><p>Selecting a release query requires JavaScript. A query in this URL does not load a historical edition; the retained snapshot links above work without JavaScript.</p></noscript>
         </aside>
       )}
+      <noscript><p data-pagefind-ignore>Without JavaScript, the release query cannot select an edition. The text below is from {current_through}, not a substitute for another edition. <a href="https://uscode.house.gov/download.html">Official editions</a>.</p></noscript>
+      <div data-pagefind-ignore data-historical-slot data-usc-title={usc_title} data-usc-section={usc_section} data-current-release={current_through} data-accepted-data-tag={publicationReceipt.acceptedDataTag}>
+        <p data-history-pending role="status">Opening the requested historical edition…</p>
+        <p data-history-fallback><a href="https://uscode.house.gov/download.html">Official editions</a> · <a href={`${base}statute/${entry.id}/`}>Return to this reader's current edition</a></p>
+      </div>
       <div
         id="current-statute-body"
         data-base={base}
@@ -385,3 +397,8 @@ const releaseDisplay = getCurrentReleaseDisplay();
   </main>
 </body>
 </html>
+
+<style is:global>
+  html:not([data-historical-request]) [data-historical-slot] { display: none; }
+  html[data-historical-request] #current-statute-body { display: none; }
+</style>
