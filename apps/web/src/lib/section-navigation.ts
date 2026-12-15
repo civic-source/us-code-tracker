@@ -1,5 +1,5 @@
 import { compareSectionNumbers } from '@civic-source/shared';
-import { ok, err } from '@civic-source/types';
+import { ok, err, uscSectionRouteToken } from '@civic-source/types';
 import type { Result } from '@civic-source/types';
 import { routeCoordinates } from './citation-routes';
 
@@ -16,9 +16,10 @@ export function sectionNavigation<T extends SectionEntry>(entries: readonly T[])
   const seen = new Set<string>();
   for (const entry of entries) {
     const coordinates = routeCoordinates(entry.id);
-    if (!coordinates.ok || coordinates.value.title !== entry.data.usc_title || coordinates.value.section.toLowerCase() !== entry.data.usc_section.toLowerCase()) return err(new Error('Conflicting section route'));
-    if (seen.has(entry.id)) return err(new Error('Duplicate section route'));
-    seen.add(entry.id);
+    if (!coordinates.ok || coordinates.value.title !== entry.data.usc_title || coordinates.value.section.toLowerCase() !== uscSectionRouteToken(entry.data.usc_section)) return err(new Error('Conflicting section route'));
+    const routeKey = entry.id.toLowerCase();
+    if (seen.has(routeKey)) return err(new Error('Duplicate section route'));
+    seen.add(routeKey);
     const key = entry.id.slice(0, entry.id.lastIndexOf('/'));
     const group = groups.get(key) ?? [];
     group.push(entry);
