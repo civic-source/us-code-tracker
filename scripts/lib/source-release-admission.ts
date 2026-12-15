@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { ok, err, type Result, type PublicationReceipt } from '@civic-source/types';
 import { trackedBuildGit } from '../../apps/web/src/lib/tracked-build-git.js';
 
-import { trustedActivePublication, trustedTrackerHead } from './trusted-publication-state.js';
+import { requireExactDataCheckout, trustedActivePublication, trustedTrackerHead } from './trusted-publication-state.js';
 
 type Candidate = { commitSha: string; treeSha: string; tagName: string };
 type TitlePolicy = { title: string; memberSha256: string; inventorySha256: string; owners: number };
@@ -102,10 +102,11 @@ export function checkedSourceRelease(tracker: string, data: string, candidate: C
       throw new Error('Source admission requires the exact resolved release commit and tree');
     }
     if (candidate.commitSha === LEGACY.commitSha && candidate.treeSha === LEGACY.treeSha && candidate.tagName === LEGACY.tagName) {
-      const { receipt } = trustedActivePublication(tracker, receiptPath);
+      const { root, receipt } = trustedActivePublication(tracker, receiptPath);
       if (receipt.acceptedDataCommitSha !== LEGACY.commitSha || receipt.acceptedDataTag !== LEGACY.tagName) {
         throw new Error('Legacy exception only allows the same currently published edition');
       }
+      requireExactDataCheckout(root, LEGACY.commitSha);
       return ok({ kind: 'unchanged-legacy', receipt });
     }
     return ok(checkRecordedEvidence(tracker, data, candidate));

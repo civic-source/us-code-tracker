@@ -221,6 +221,28 @@ describe('USCT-033: Validated data-to-site publication handoff, pin update, and 
     await writeFile(historyPath, validHistory);
     await trackerGit('add', 'apps/web/public');
     await trackerGit('commit', '-qm', 'Record accepted receipt and exact predecessor');
+    // A checkout failure must not leave the predecessor receipt active.
+    const sectionPath = join(submoduleDir, 'statutes', 'title-18', 'chapter-7', 'section-111.md');
+    await writeFile(sectionPath, 'Locally edited statute fixture');
+    const dirtyRollback = await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo });
+    expect(dirtyRollback.ok).toBe(false);
+    expect(await readFile(sectionPath, 'utf-8')).toBe('Locally edited statute fixture');
+    expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+    expect(await readFile(receiptPath)).toEqual(currentBytes);
+    await execFileAsync('git', ['restore', 'statutes/title-18/chapter-7/section-111.md'], { cwd: submoduleDir });
+
+    const lock = join(trackerRepo, '.git/index.lock');
+    await writeFile(lock, '', { flag: 'wx' });
+    try {
+      const lockedRollback = await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo });
+      expect(lockedRollback.ok).toBe(false);
+      expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+      expect(await getCheckedOutSubmoduleHead(trackerRepo)).toBe(sha2);
+      expect(await readFile(receiptPath)).toEqual(currentBytes);
+    } finally {
+      await rm(lock);
+    }
+
     const rollbackRes = await rollbackToPredecessorPublication({
       trackerRepoPath: trackerRepo,
     });

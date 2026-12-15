@@ -69,11 +69,23 @@ describe('independently pinned source release coverage', () => {
     fixtures((tracker, data, newer) => {
       const legacy = { tagName: 'pl-119-142', commitSha: '7297bf86fe00c0f850e1da9df5af5a03383fea70',
         treeSha: '62bd969eefa501b0bb324f37e23e284603488ff8' };
+      const checkout = join(tracker, 'apps/web/content-data');
+      mkdirSync(checkout, { recursive: true });
+      git(checkout, 'init', '-q');
+      writeFileSync(join(checkout, 'README'), 'Old edition');
+      git(checkout, 'add', '.');
+      commit(checkout);
+      const oldCheckout = git(checkout, 'rev-parse', 'HEAD');
       const actualGit = buildGit.trackedBuildGit;
-      // Only stand in for the large pinned data object; the Tracker receipt, gitlinks and index are real Git objects.
-      const mock = vi.spyOn(buildGit, 'trackedBuildGit').mockImplementation((directory, args, maximum) =>
-        directory === data && args.join(' ') === `rev-parse --verify ${legacy.commitSha}^{tree}`
-          ? legacy.treeSha + '\n' : actualGit(directory, args, maximum));
+      // Stand in for the large pinned data objects; the checkout transitions and Tracker gitlinks are real.
+      const mock = vi.spyOn(buildGit, 'trackedBuildGit').mockImplementation((directory, args, maximum) => {
+        if (directory === data && args.join(' ') === `rev-parse --verify ${legacy.commitSha}^{tree}`) {
+          return legacy.treeSha + '\n';
+        }
+        const actual = actualGit(directory, args, maximum);
+        return directory === checkout && args.join(' ') === 'rev-parse --verify HEAD^{commit}'
+          && actual.trim() === oldCheckout ? legacy.commitSha + '\n' : actual;
+      });
       const dir = join(tracker, 'apps/web/public');
       mkdirSync(dir, { recursive: true });
       const writeState = (active: typeof newer) => {
@@ -91,6 +103,12 @@ describe('independently pinned source release coverage', () => {
       try {
         writeState(legacy);
         expect(checkedSourceRelease(tracker, data, legacy)).toMatchObject({ ok: true, value: { kind: 'unchanged-legacy' } });
+        writeFileSync(join(checkout, 'README'), 'Different checked-out edition');
+        git(checkout, 'add', '.');
+        commit(checkout);
+        expect(checkedSourceRelease(tracker, data, legacy).ok).toBe(false);
+        expect(readFileSync(join(checkout, 'README'), 'utf8')).toBe('Different checked-out edition');
+        git(checkout, 'checkout', '--detach', oldCheckout);
         git(tracker, 'update-index', '--cacheinfo', `160000,${newer.commitSha},apps/web/content-data`);
         expect(checkedSourceRelease(tracker, data, legacy).ok).toBe(false);
         writeState(newer);

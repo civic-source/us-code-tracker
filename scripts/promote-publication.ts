@@ -697,26 +697,34 @@ export async function rollbackToPredecessorPublication(options: {
 }): Promise<Result<PublicationReceipt>> {
   const receiptPath =
     options.receiptPath ?? join(options.trackerRepoPath, 'apps/web/public/publication-receipt.json');
-  let predecessor: PublicationReceipt;
+  let selection: ReturnType<typeof trustedPredecessor>;
   try {
-    predecessor = trustedPredecessor(options.trackerRepoPath, options.receiptPath, options.historyPath);
+    selection = trustedPredecessor(options.trackerRepoPath, options.receiptPath, options.historyPath);
   } catch (error: unknown) {
     return err(new Error('Rollback requires the exact committed active publication and predecessor', { cause: error }));
   }
-
-  await syncSubmoduleWorkingTree(
-    options.trackerRepoPath,
-    predecessor.trackerSubmodulePinSha
-  );
+  const { predecessor, checkout, current } = selection;
+  const target = predecessor.acceptedDataCommitSha;
+  try {
+    if (await gitExec(checkout, ['rev-parse', '--verify', `${target}^{commit}`]) !== target) {
+      throw new Error('Exact predecessor commit is not present in the reader checkout');
+    }
+    await gitExec(checkout, ['checkout', '--detach', target]);
+  } catch (error: unknown) {
+    return err(new Error('Rollback could not switch to the exact predecessor; receipt was not changed', { cause: error }));
+  }
   try {
     await gitExec(options.trackerRepoPath, [
-      'update-index',
-      '--add',
-      '--cacheinfo',
-      `160000,${predecessor.trackerSubmodulePinSha},apps/web/content-data`,
+      'update-index', '--cacheinfo', `160000,${target},apps/web/content-data`,
     ]);
-  } catch {
-    // Ignore if running in non-git fixture dir
+  } catch (error: unknown) {
+    try {
+      await gitExec(checkout, ['checkout', '--detach', current.acceptedDataCommitSha]);
+    } catch (restoreError: unknown) {
+      return err(new AggregateError([error, restoreError],
+        'Rollback left the checkout out of sync; receipt was not changed'));
+    }
+    return err(new Error('Rollback could not stage the exact predecessor; receipt was not changed', { cause: error }));
   }
 
   await writeFile(receiptPath, JSON.stringify(predecessor, null, 2) + '\n', 'utf-8');

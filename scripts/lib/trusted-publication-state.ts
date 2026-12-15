@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { PublicationReceiptSchema, type PublicationReceipt } from '@civic-source/types';
+import { PublicationReceiptSchema } from '@civic-source/types';
 import { trackedBuildGit } from '../../apps/web/src/lib/tracked-build-git.js';
 
 const RECEIPT = 'apps/web/public/publication-receipt.json';
@@ -41,7 +41,18 @@ export function trustedActivePublication(tracker: string, receiptOverride?: stri
   return { root, head, receipt };
 }
 
-export function trustedPredecessor(tracker: string, receiptOverride?: string, historyOverride?: string): PublicationReceipt {
+export function requireExactDataCheckout(root: string, expected: string): string {
+  const checkout = join(root, GITLINK);
+  if (realpathSync(checkout) !== checkout
+      || trackedBuildGit(checkout, ['rev-parse', '--show-toplevel']).trim() !== checkout
+      || trackedBuildGit(checkout, ['rev-parse', '--verify', 'HEAD^{commit}']).trim() !== expected
+      || trackedBuildGit(checkout, ['status', '--porcelain=v1', '--untracked-files=normal']).trim()) {
+    throw new Error('Reader data checkout is missing, modified, or differs from the active edition');
+  }
+  return checkout;
+}
+
+export function trustedPredecessor(tracker: string, receiptOverride?: string, historyOverride?: string) {
   const { root, head, receipt } = trustedActivePublication(tracker, receiptOverride);
   const raw = trackedBuildGit(root, ['cat-file', 'blob', `${head}:${HISTORY}`]);
   if (checkedWorkingFile(root, HISTORY, historyOverride) !== raw) {
@@ -59,5 +70,6 @@ export function trustedPredecessor(tracker: string, receiptOverride?: string, hi
       || predecessor.trackerSubmodulePinSha !== sha || !predecessor.validationPassed || !predecessor.requiredScopesComplete) {
     throw new Error('Committed history has no unique accepted predecessor with the exact recorded id, SHA and gitlink');
   }
-  return predecessor;
+  const checkout = requireExactDataCheckout(root, receipt.acceptedDataCommitSha);
+  return { predecessor, checkout, current: receipt };
 }
