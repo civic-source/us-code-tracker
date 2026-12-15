@@ -54,59 +54,119 @@ def expectation(manifest):
     return rows
 
 
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr"}
+INERT = {"template", "script", "style", "noscript"}
+NOTE_ID = re.compile(r"civic-fn-([A-Za-z][A-Za-z0-9_-]{0,95})")
+NOTE_LABEL = re.compile(r"[0-9]{1,6}")
+HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\b", re.I)
+
+
+def hidden(tag, attrs):
+    return ("hidden" in attrs or "inert" in attrs or attrs.get("aria-hidden") == "true"
+            or bool(HIDDEN_STYLE.search(attrs.get("style") or ""))
+            or (tag == "details" and "open" not in attrs) or tag in INERT)
+
+
 class StatuteHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.release = []
         self.canonical = []
         self.identity = []
-        self.divs = 0
-        self.backlink = False
+        self.stack = []
+        self.owner_depth = None
+        self.backlink = None
+        self.note_returns = {}
         self.headings = 0
         self.text = []
 
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
-        if tag == "meta" and attr.get("name") == "accepted-release":
-            self.release.append(attr.get("content"))
-        if tag == "link" and "canonical" in (attr.get("rel") or "").split():
-            self.canonical.append(attr.get("href"))
-        if tag == "div" and attr.get("id") == "current-statute-body":
-            if self.divs:
-                raise ValueError("nested current statute body")
+        if not any(node in INERT for node, *_ in self.stack) and any(node == "head" for node, *_ in self.stack):
+            if tag == "meta" and attr.get("name") == "accepted-release":
+                self.release.append(attr.get("content"))
+            if tag == "link" and "canonical" in (attr.get("rel") or "").split():
+                self.canonical.append(attr.get("href"))
+        blocked = hidden(tag, attr)
+        if attr.get("id") == "current-statute-body":
+            contexts = [(node, node_attrs) for node, node_attrs, _ in self.stack]
+            reader = next((i for i, (node, values) in enumerate(contexts)
+                           if node == "main" and values.get("id") == "main-content"), None)
+            if (tag != "div" or self.identity or blocked or any(flag for _, _, flag in self.stack)
+                    or reader is None or not any(node == "article" and "data-pagefind-body" in values
+                                                for node, values in contexts[reader + 1:])):
+                raise ValueError("statute owner is hidden, duplicated, or outside the main reader")
             self.identity.append((attr.get("data-statute-route"), attr.get("data-statute-edition"),
                                   attr.get("data-statute-status")))
-            self.divs = 1
-            return
-        if not self.divs:
-            return
-        if "hidden" in attr or "data-current-source-fallback" in attr or tag in {"script", "style", "template"}:
-            raise ValueError("current statute body contains unavailable or non-reading content")
-        if tag == "div":
-            self.divs += 1
-        if tag == "h1":
-            self.headings += 1
-        if tag in BOUNDARY:
-            self.text.append(" ")
-        if tag == "a":
-            self.backlink = attr.get("role") == "doc-backlink"
+            self.owner_depth = len(self.stack)
+        if self.owner_depth is not None:
+            if blocked or "data-current-source-fallback" in attr:
+                raise ValueError("current statute body contains unavailable or non-reading content")
+            if self.backlink is not None:
+                raise ValueError("footnote backlink must contain plain text only")
+            if tag == "h1":
+                self.headings += 1
+            if tag in BOUNDARY:
+                self.text.append(" ")
+            if tag == "a" and attr.get("role") == "doc-backlink":
+                self.start_backlink(attr)
+        if tag not in VOID:
+            self.stack.append((tag, attr, blocked))
+
+    def start_backlink(self, attrs):
+        parent, parent_attrs, _ = self.stack[-1]
+        match = NOTE_ID.fullmatch(parent_attrs.get("id") or "")
+        if parent != "p" or parent_attrs.get("role") != "doc-footnote" or not match:
+            raise ValueError("footnote backlink outside a source note paragraph")
+        note = match[1]
+        occurrence, marker = self.note_returns.get(note, (1, None))
+        suffix = "" if occurrence == 1 else f"--occ-{occurrence}"
+        if attrs.get("href") != f"#civic-fnref-{note}{suffix}":
+            raise ValueError("footnote backlink has incorrect occurrence or note target")
+        self.backlink = (note, occurrence, marker, attrs.get("aria-label"), [])
+
+    def finish_backlink(self):
+        note, occurrence, marker, label, parts = self.backlink
+        text = "".join(parts)
+        if occurrence == 1:
+            marker = text
+            if not NOTE_LABEL.fullmatch(marker) or label not in {
+                f"Back to reference {marker}", f"Back to reference 1 of note {marker}",
+            }:
+                raise ValueError("footnote backlink has unexpected source marker")
+            self.text.append(text)
+        elif text != f"↩ {occurrence}" or label != f"Back to reference {occurrence} of note {marker}":
+            raise ValueError("footnote backlink has unexpected visible text")
+        self.note_returns[note] = (occurrence + 1, marker)
+        self.backlink = None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
+        if tag not in VOID:
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if not self.divs:
+        index = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i][0] == tag), None)
+        if index is None:
             return
-        if tag in BOUNDARY:
-            self.text.append(" ")
-        if tag == "a":
-            self.backlink = False
-        if tag == "div":
-            self.divs -= 1
+        if self.owner_depth is not None:
+            if self.backlink is not None:
+                if tag != "a":
+                    raise ValueError("unterminated footnote backlink")
+                self.finish_backlink()
+            if tag in BOUNDARY:
+                self.text.append(" ")
+            if index <= self.owner_depth:
+                if index != self.owner_depth:
+                    raise ValueError("unterminated statute owner")
+                self.owner_depth = None
+        del self.stack[index:]
 
     def handle_data(self, data):
-        if self.divs and not self.backlink:
+        if self.backlink is not None:
+            self.backlink[-1].append(data)
+        elif self.owner_depth is not None:
             self.text.append(data)
 
 
@@ -119,7 +179,7 @@ def check_page(data, row, release):
         raise ValueError(f"{slug}: incorrect accepted release marker")
     if page.canonical != [f"{SITE}/statute/{slug}/"]:
         raise ValueError(f"{slug}: canonical URL does not bind to the expected route")
-    if page.divs or page.identity != [(slug, row["edition"], row["status"])] or page.headings != 1:
+    if page.owner_depth is not None or page.identity != [(slug, row["edition"], row["status"])] or page.headings != 1:
         raise ValueError(f"{slug}: statute identity, status, or primary heading does not match")
     normalized = " ".join("".join(page.text).split())
     if sha256(normalized.encode("utf-8")) != row["textSha256"]:
@@ -162,6 +222,8 @@ class HashingStream:
 
 def inspect_archive(stream, expected, rows):
     seen = set()
+    files = set()
+    implied_directories = set()
     routes = set()
     receipt_verified = False
     with tarfile.open(fileobj=stream, mode="r|") as tar:
@@ -169,6 +231,12 @@ def inspect_archive(stream, expected, rows):
             path = archive_path(member.name)
             if path in seen or not (member.isdir() or member.isreg()) or (not path and not member.isdir()):
                 raise ValueError(f"duplicate or unsupported archive entry: {member.name!r}")
+            parents = tuple(parent.as_posix() for parent in PurePosixPath(path).parents)
+            if any(parent in files for parent in parents) or (member.isreg() and path in implied_directories):
+                raise ValueError(f"archive path type conflict: {member.name!r}")
+            implied_directories.update(parents)
+            if member.isreg():
+                files.add(path)
             seen.add(path)
             is_route = path.startswith("statute/") and path.endswith(".html")
             if path != "publication-receipt.json" and not is_route:

@@ -21,9 +21,9 @@ TAG = "pl-119-154"
 DATA = "a" * 40
 HTML = f"""<!doctype html><html><head><meta name="accepted-release" content="{TAG}">
 <link rel="canonical" href="https://civic-source.github.io/us-code-tracker/statute/{SLUG}/">
-</head><body><div id="current-statute-body" data-statute-route="{SLUG}"
+</head><body><main id="main-content"><article data-pagefind-body><div id="current-statute-body" data-statute-route="{SLUG}"
 data-statute-edition="PL 119-154" data-statute-status="active"><h1>18 U.S.C. § 1002</h1>
-<p>First <strong>operative</strong> sentence.</p><p id="subsec-a">Second sentence.</p></div></body></html>"""
+<p>First <strong>operative</strong> sentence.</p><p id="subsec-a">Second sentence.</p></div></article></main></body></html>"""
 RECEIPT = json.dumps({"acceptedDataTag": TAG, "acceptedDataCommitSha": DATA, "trackerSubmodulePinSha": DATA,
                      "validationPassed": True, "requiredScopesComplete": True}).encode()
 DIGEST = lambda b: hashlib.sha256(b).hexdigest()
@@ -69,6 +69,33 @@ class ArchiveTests(unittest.TestCase):
             self.run_archive(pages=((f"statute/{SLUG}/index.html", HTML.replace(TAG, "pl-119-142")),))
         with self.assertRaisesRegex(ValueError, "receipt"):
             self.run_archive(receipt=RECEIPT.replace(b"154", b"142"))
+
+    def test_requires_one_visible_statute_owner(self):
+        for changed in (HTML.replace('id="current-statute-body"', 'hidden id="current-statute-body"'),
+                        HTML.replace("<article data-pagefind-body>", "<article data-pagefind-body><template>")
+                            .replace("</article>", "</template></article>"),
+                        HTML.replace("</article>", '<span id="current-statute-body">False owner</span></article>')):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "statute owner"):
+                self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),))
+
+    def test_keeps_source_note_marker_and_excludes_only_generated_return_glyph(self):
+        note = ('<p id="civic-fn-noteref" role="doc-footnote">'
+                '<a href="#civic-fnref-noteref" role="doc-backlink" aria-label="Back to reference 1 of note 2">2</a>'
+                ' Note text. <a href="#civic-fnref-noteref--occ-2" role="doc-backlink"'
+                ' aria-label="Back to reference 2 of note 2">↩ 2</a></p>')
+        changed = HTML.replace("</div>", note + "</div>")
+        row = {**EXPECT["pages"][0], "textSha256": DIGEST(
+            "18 U.S.C. § 1002 First operative sentence. Second sentence. 2 Note text.".encode())}
+        self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),), expected={**EXPECT, "pages": [row]})
+        with self.assertRaisesRegex(ValueError, "backlink"):
+            self.run_archive(pages=((f"statute/{SLUG}/index.html", changed.replace("↩ 2", "Hidden extra sentence.")),),
+                             expected={**EXPECT, "pages": [row]})
+
+    def test_rejects_archive_file_directory_conflicts_in_both_orders(self):
+        statute = (f"statute/{SLUG}/index.html", HTML)
+        for paths in ((("statute", "file"), statute), (statute, ("statute", "file"))):
+            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "archive path type conflict"):
+                self.run_archive(pages=paths)
 
     def test_rejects_a_second_archive_after_the_end_marker(self):
         with self.assertRaisesRegex(ValueError, "after the TAR terminator"):
