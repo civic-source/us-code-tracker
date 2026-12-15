@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -82,8 +82,11 @@ describe('tracker-owned footnote input readback', () => {
       mkdirSync(data, { recursive: true });
       mkdirSync(join(web, 'public'));
       mkdirSync(inputs, { recursive: true });
-      expect(loadPublicationFootnotes({ trackerRoot: root, entries: bodyByRoute }).ok).toBe(true);
       git(root, 'init', '-q');
+      writeFileSync(join(root, 'README.md'), 'No-pin release fixture');
+      git(root, 'add', 'README.md');
+      commit(root);
+      expect(loadPublicationFootnotes({ trackerRoot: root, entries: bodyByRoute }).ok).toBe(true);
       git(data, 'init', '-q');
       writeFileSync(join(data, 'owner.md'), body);
       git(data, 'add', 'owner.md');
@@ -104,6 +107,30 @@ describe('tracker-owned footnote input readback', () => {
       const result = loadPublicationFootnotes({ trackerRoot: root, entries: bodyByRoute });
       if (!result.ok) throw result.error;
       expect(result.value.get(route)?.proof).toEqual(proof);
+      // A commit names the original pin even when a replacement ref changes ordinary Git lookup.
+      const head = git(root, 'rev-parse', 'HEAD');
+      const oldBlob = git(root, 'rev-parse', 'HEAD:apps/web/build-inputs/source-footnotes/pin.json');
+      const substitutedBundle = content + '\n';
+      const substitutedPin = JSON.stringify({ ...pins(substitutedBundle), acceptedDataCommitSha: dataSha });
+      writeFileSync(trackPin, substitutedPin);
+      writeFileSync(join(inputs, 'bundle.json'), substitutedBundle);
+      const otherBlob = git(root, 'hash-object', '-w', 'apps/web/build-inputs/source-footnotes/pin.json');
+      git(root, 'replace', oldBlob, otherBlob);
+      expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
+      expect(loadPublicationFootnotes({ trackerRoot: root, entries: bodyByRoute }).ok).toBe(false);
+      git(root, 'replace', '-d', oldBlob);
+      writeFileSync(trackPin, committed);
+      writeFileSync(join(inputs, 'bundle.json'), content);
+
+      // Removing both files must not turn a committed evidence-bearing release into a legacy one.
+      unlinkSync(trackPin);
+      unlinkSync(join(inputs, 'bundle.json'));
+      expect(loadPublicationFootnotes({
+        trackerRoot: root, entries: [{ ...bodyByRoute[0]!, body: '# 3. Clean-looking replacement' }],
+      }).ok).toBe(false);
+      writeFileSync(trackPin, committed);
+      writeFileSync(join(inputs, 'bundle.json'), content);
+
       writeFileSync(trackPin, committed + '\n');
       expect(loadPublicationFootnotes({ trackerRoot: root, entries: bodyByRoute }).ok).toBe(false);
       writeFileSync(trackPin, committed);

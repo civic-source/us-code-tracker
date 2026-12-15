@@ -1,8 +1,8 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { err, ok, type Result } from '@civic-source/types';
 import { acceptedRoutePublication } from './accepted-route-publication.js';
+import { trackedBuildGit } from './tracked-build-git.js';
 import { MAX_PUBLICATION_FOOTNOTE_BYTES, verifyFootnotePublication } from './publication-footnotes.js';
 import type { FootnotePublicationEntry, PublicationFootnoteBinding } from './publication-footnotes.js';
 
@@ -48,13 +48,15 @@ export function loadPublicationFootnotes(input: {
     const root = realpathSync(input.trackerRoot);
     const pin = resolve(root, PIN);
     const bundle = resolve(root, BUNDLE);
+    const git = (args: string[]) => trackedBuildGit(root, args, MAX_PIN);
+    if (git(['rev-parse', '--show-toplevel']).trim() !== root) throw new Error('Publication footnote pin is not in the tracker checkout');
+    const pinEntry = git(['ls-tree', 'HEAD', '--', PIN]).trim();
     const hasPin = present(pin);
     const hasBundle = present(bundle);
-    if (!hasPin && !hasBundle) return ok(new Map());
-    if (!hasPin || !hasBundle) throw new Error('Both a committed footnote pin and a proof bundle are required');
-    const git = (args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: MAX_PIN });
-    if (git(['rev-parse', '--show-toplevel']).trim() !== root) throw new Error('Publication footnote pin is not in the tracker checkout');
-    const trusted = git(['cat-file', 'blob', `HEAD:${PIN}`]);
+    if (!pinEntry && !hasPin && !hasBundle) return ok(new Map());
+    const pinnedBlob = /^100644 blob ([a-f0-9]{40})\t/.exec(pinEntry)?.[1];
+    if (!pinnedBlob || !hasPin || !hasBundle) throw new Error('Both a committed footnote pin and a proof bundle are required');
+    const trusted = git(['cat-file', 'blob', pinnedBlob]);
     if (trusted !== readLocalInput(pin, MAX_PIN)) throw new Error('Footnote pin is not the committed tracker pin');
     const receipt = acceptedRoutePublication({
       dataDirectory: resolve(root, 'apps/web/content-data'),
