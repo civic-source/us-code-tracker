@@ -22,21 +22,22 @@ describe('owned title compile', () => {
   it('converts ordinary owners and preserves grouped notices without ordinary destinations', () => {
     const result = compile(title(singleton + range + compound + list));
     if (!result.ok) throw result.error;
-    expect(result.value.files.map(({ file, owner }) => [file.path, owner.publisherId, owner.chapterIdentifier])).toEqual([
+    expect(result.value.sections.map(({ path, owner }) => [path, owner.publisherId, owner.chapterIdentifier])).toEqual([
       ['statutes/title-26/chapter-1/section-3.md', 's3', '/us/usc/t26/ch1'],
       ['statutes/title-26/chapter-1/section-1400Z-1.md', 'compound', '/us/usc/t26/ch1'],
     ]);
     expect(result.value.notices.map(({ owner }) => [owner.kind, owner.label, owner.status])).toEqual([
       ['range', '1400L to 1400U–3', 'repealed'], ['list', '50A, 50B', 'repealed'],
     ]);
-    expect(result.value.notices[0]?.markdown).toContain('Retained note.');
+    expect(result.value.notices[0]?.bodyMarkdown).toContain('Retained note.');
   });
 
   it('uses publisher status, not words in an active section heading', () => {
     const result = compile(title(record('/us/usc/t26/s6901', '6901', 'Transferred assets', 'id="assets"')));
     if (!result.ok) throw result.error;
-    expect(result.value.files[0]?.file.content).toContain('status: "active"');
-    expect(result.value.files[0]?.file.content).toContain('generated_at: "2026-12-15T00:00:00.000Z"');
+    expect(result.value.sections[0]?.owner.status).toBe('active');
+    expect(result.value.provenance.generatedAt).toBe('2026-12-15T00:00:00.000Z');
+    expect(result.value.sections[0]?.bodyMarkdown).toContain('Transferred assets');
   });
 
   it('refuses different bytes even when the release is unchanged', () => {

@@ -4,7 +4,7 @@ import { USLM_ELEMENTS, INDENT_PER_LEVEL, MAX_NESTING_DEPTH } from './constants.
 import { extractTextFromNodes, findElements, getElementName, extractHeading } from './xml-utils.js';
 import {
   FrontmatterSchema, detectSectionStatus, generateFrontmatter, buildSectionPath,
-  formatListItem, type SectionStatus,
+  formatListItem,
 } from './markdown-format.js';
 import {
   extractStructuredNotes, extractStructuredTables, formatTableMarkdown,
@@ -230,8 +230,6 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
   return lines.join('\n');
 }
 
-type OwnedMetadata = { identifier: string; status: SectionStatus; generatedAt: string };
-
 /**
  * Generate a complete markdown file for a section.
  * sectionChildren is the children array of the section element in preserveOrder format.
@@ -243,16 +241,15 @@ export function generateMarkdownForSection(
   chapterNum: string,
   sectionNum: string,
   currentThrough: string,
-  source?: string | OwnedMetadata
+  uslmIdentifier?: string
 ): MarkdownFile {
   const heading = extractHeading(sectionChildren);
-  const owned = typeof source === 'object' ? source : undefined;
-  const generatedAt = owned?.generatedAt ?? new Date().toISOString();
+  const now = new Date().toISOString();
 
   const chapterInt = parseInt(chapterNum, 10) || 0;
 
   const sectionTitle = `Section ${sectionNum}${heading ? ' - ' + heading : ''}`;
-  const status = owned?.status ?? detectSectionStatus(sectionTitle);
+  const status = detectSectionStatus(sectionTitle);
   const frontmatter = FrontmatterSchema.parse({
     title: sectionTitle,
     usc_title: String(titleNum).trim() || '1',
@@ -260,13 +257,13 @@ export function generateMarkdownForSection(
     chapter: chapterInt,
     current_through: currentThrough || 'Unknown',
     classification: `${titleNum} U.S.C. \u00A7 ${sectionNum}`,
-    generated_at: generatedAt,
+    generated_at: now,
     status,
   });
 
   const body = generateSectionBody(sectionChildren);
 
-  const baseLocator = (typeof source === 'string' ? source : owned?.identifier) ?? `/us/usc/t${titleNum}/s${sectionNum}`;
+  const baseLocator = uslmIdentifier ?? `/us/usc/t${titleNum}/s${sectionNum}`;
   const notes = extractStructuredNotes(sectionChildren, baseLocator);
   const tables = extractStructuredTables(sectionChildren, baseLocator);
   const unsupportedStructures = detectUnsupportedStructures(sectionChildren, baseLocator);
@@ -281,9 +278,7 @@ export function generateMarkdownForSection(
     .digest('hex');
 
   const content = generateFrontmatter(frontmatter) + '\n' + body + '\n';
-  const path = owned
-    ? buildSectionPath(titleNum, chapterNum.replaceAll('–', '-'), sectionNum.replaceAll('–', '-'))
-    : buildSectionPath(titleNum, chapterNum, sectionNum);
+  const path = buildSectionPath(titleNum, chapterNum, sectionNum);
 
   return {
     path,

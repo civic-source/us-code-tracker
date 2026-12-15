@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { err, ok, type Result } from '@civic-source/types';
-import { generateMarkdownForSection, generateSectionBody, SectionStatusSchema, type MarkdownFile, type SectionStatus } from './markdown-generator.js';
+import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { parseUslmXml } from './parser.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
@@ -14,8 +14,9 @@ type SourceOwner = {
 };
 type NoticeOwner = SourceOwner & { kind: 'range' | 'list'; members: string[] };
 export type OwnedTitle = {
-  files: Array<{ owner: SourceOwner; file: MarkdownFile }>;
-  notices: Array<{ owner: NoticeOwner; markdown: string }>;
+  provenance: OwnedTitleOptions;
+  sections: Array<{ owner: SourceOwner; path: string; bodyMarkdown: string }>;
+  notices: Array<{ owner: NoticeOwner; bodyMarkdown: string }>;
 };
 export type OwnedTitleOptions = { title: string; release: string; generatedAt: string; sourceSha256: string };
 
@@ -47,7 +48,9 @@ function sourceTitle(xml: string, options: OwnedTitleOptions): Element {
   const publication = one(one(doc.children, 'meta').children, 'docPublicationName');
   if (extractTextFromNodes(publication.children) !== `Online@${options.release.slice(3)}`) throw new Error('Publisher release mismatch');
   const title = one(one(doc.children, 'main').children, 'title');
-  if (title.attrs['@_identifier'] !== `/us/usc/t${options.title}`) throw new Error('Publisher title mismatch');
+  if (title.attrs['@_identifier'] !== `/us/usc/t${options.title}` || one(title.children, 'num').attrs['@_value'] !== options.title) {
+    throw new Error('Publisher title mismatch');
+  }
   return title;
 }
 
@@ -81,7 +84,7 @@ function group(owner: SourceOwner, prefix: string): NoticeOwner {
 type Chapter = { identifier: string; number: string };
 type Context = { parent: string; chapter: Chapter | null };
 type SourceEntry = { element: Element; chapter: Chapter | null };
-type TitleState = OwnedTitle & { ids: Set<string>; destinations: Set<string>; noticesSeen: Set<string> };
+type TitleState = Omit<OwnedTitle, 'provenance'> & { ids: Set<string>; destinations: Set<string>; noticesSeen: Set<string> };
 
 function containerContext(kind: string, element: Element, ctx: Context): Context {
   const identifier = element.attrs['@_identifier'] ?? '';
@@ -133,15 +136,14 @@ function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOpt
     const noticeKey = JSON.stringify([grouped.chapterIdentifier, grouped.identifier]);
     if (state.noticesSeen.has(noticeKey)) throw new Error(`Duplicate notice identity: ${grouped.identifier}`);
     state.noticesSeen.add(noticeKey);
-    state.notices.push({ owner: grouped, markdown: generateSectionBody(entry.element.children) });
+    state.notices.push({ owner: grouped, bodyMarkdown: generateSectionBody(entry.element.children) });
     return;
   }
-  const file = generateMarkdownForSection(entry.element.children, options.title, entry.chapter?.number ?? '0', label, options.release, {
-    identifier: owner.identifier, status: owner.status, generatedAt: options.generatedAt,
-  });
-  if (state.destinations.has(file.path)) throw new Error(`Duplicate statute destination: ${file.path}`);
-  state.destinations.add(file.path);
-  state.files.push({ owner, file });
+  const chapter = (entry.chapter?.number ?? '0').replaceAll('–', '-');
+  const path = buildSectionPath(options.title, chapter, label.replaceAll('–', '-'));
+  if (state.destinations.has(path)) throw new Error(`Duplicate statute destination: ${path}`);
+  state.destinations.add(path);
+  state.sections.push({ owner, path, bodyMarkdown: generateSectionBody(entry.element.children) });
 }
 
 /** Compile admitted owners separately from editorial groups. Does not publish data. */
@@ -149,10 +151,10 @@ export function compileOwnedTitle(xml: string, options: OwnedTitleOptions): Resu
   try {
     const title = sourceTitle(xml, options);
     const identifier = `/us/usc/t${options.title}`;
-    const state: TitleState = { ids: new Set(), destinations: new Set(), noticesSeen: new Set(), files: [], notices: [] };
+    const state: TitleState = { ids: new Set(), destinations: new Set(), noticesSeen: new Set(), sections: [], notices: [] };
     for (const entry of sections(title.children, { parent: identifier, chapter: null })) entryToOutput(entry, identifier, options, state);
     if (state.ids.size === 0) throw new Error('Publisher title has no admitted sections or notices');
-    return ok({ files: state.files, notices: state.notices });
+    return ok({ provenance: { ...options }, sections: state.sections, notices: state.notices });
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error(String(error)));
   }
