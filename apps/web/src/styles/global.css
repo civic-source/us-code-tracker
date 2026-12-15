@@ -463,4 +463,5 @@ ins.diff-add {
 
 /* Keep a historical request from displaying current statute text while its module loads. */
   html:not([data-historical-request]) [data-historical-slot] { display: none; }
-  html[data-historical-request] #current-statute-body { display: none; }
+  html[data-historical-request] #current-statute-body,
+html[data-historical-request] [data-current-edition] { display: none; }

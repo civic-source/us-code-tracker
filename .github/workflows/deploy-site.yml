@@ -86,9 +86,9 @@ jobs:
       - name: Enforce the Pages package budget before upload
         shell: bash
         run: |
-          link="$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)"
-          if [[ -n "$link" ]]; then
-            echo "::error::Unexpected symbolic or hard link in Pages tree"
+          invalid="$(find apps/web/dist ! \( -type d -o \( -type f -links 1 \) \) -print -quit)"
+          if [[ -n "$invalid" ]]; then
+            echo "::error::Unexpected entry in Pages tree; only directories and single-link regular files are supported"
             exit 1
           fi
           # Same Linux tar selection as the pinned upload-pages-artifact action.
