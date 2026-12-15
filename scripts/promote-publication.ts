@@ -20,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify, parseArgs } from 'node:util';
+import { checkedSourceRelease } from './lib/source-release-admission.js';
 
 import {
   PublicationReceiptSchema,
@@ -48,13 +49,16 @@ export interface PromotePublicationOptions {
   historyPath?: string | undefined;
   updateSubmoduleWorkingTree?: boolean | undefined;
   nowIso?: string | undefined;
+  requireSourceAdmission?: boolean | undefined;
 }
 
 const GIT_EXEC_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
 async function gitExec(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  const { stdout } = await execFileAsync('git', ['--no-replace-objects', ...args], {
     cwd,
+    env,
     timeout: 30_000,
     maxBuffer: GIT_EXEC_MAX_BUFFER_BYTES,
   });
@@ -72,8 +76,8 @@ export async function validateDataCandidate(
   let commitSha: string;
   let treeSha: string;
   try {
-    commitSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', `${targetRef}^{commit}`]);
-    treeSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', `${targetRef}^{tree}`]);
+    commitSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', '--end-of-options', `${targetRef}^{commit}`]);
+    treeSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', '--end-of-options', `${targetRef}^{tree}`]);
   } catch (e: unknown) {
     return err(
       new Error(
@@ -412,6 +416,10 @@ export async function promoteValidatedDataCandidate(
   }
 
   const candidate = validation.value;
+  if (options.requireSourceAdmission) {
+    const admission = checkedSourceRelease(options.trackerRepoPath, options.dataRepoPath, candidate);
+    if (!admission.ok) return admission;
+  }
   let trackerBuildCommitSha = '0'.repeat(40);
   try {
     trackerBuildCommitSha = await gitExec(options.trackerRepoPath, ['rev-parse', 'HEAD']);
@@ -771,6 +779,7 @@ async function main() {
       dataRepoPath,
       targetRef: values.ref,
       receiptPath: values.receipt,
+      requireSourceAdmission: true,
     });
     if (!res.ok) {
       console.error(`Promotion rejected: ${res.error.message}`);
