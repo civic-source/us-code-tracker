@@ -32,7 +32,7 @@ jobs:
         with:
           submodules: true
 
-      - name: Fetch full submodule history (needed for diff generation)
+      - name: Fetch accepted-release verification refs
         run: |
           cd apps/web/content-data
           git fetch --tags --force --unshallow 2>/dev/null || git fetch --tags --force
@@ -61,14 +61,6 @@ jobs:
           pnpm exec tsx scripts/promote-publication.ts --action promote --tracker-repo . --data-repo apps/web/content-data --ref "$SUBMODULE_SHA"
           pnpm exec tsx scripts/promote-publication.ts --action verify --tracker-repo . --expected-sha "$SUBMODULE_SHA"
 
-      - name: Restore diff cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/web/public/diffs/
-          key: diffs-${{ steps.submodule-ref.outputs.sha }}
-          restore-keys: |
-            diffs-
-
       - name: Restore Turborepo cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -77,9 +69,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-turbo-deploy-
             ${{ runner.os }}-turbo-
-
-      - name: Generate static diffs (incremental)
-        run: pnpm exec tsx scripts/generate-diffs.ts --repo apps/web/content-data --output apps/web/public/diffs/
 
       - name: Build site
         run: pnpm --filter @civic-source/web... build
@@ -90,6 +79,9 @@ jobs:
           du -sh apps/web/dist
           echo "=== Top directories in dist ==="
           du -sh apps/web/dist/* 2>/dev/null | sort -h | tail -n 20
+
+      - name: Verify reader artifact excludes legacy comparisons
+        run: node apps/web/scripts/verify-reader-artifact.mjs apps/web/dist
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

@@ -1,6 +1,7 @@
 import { defineConfig } from 'astro/config';
 import svelte from '@astrojs/svelte';
 import tailwindcss from '@tailwindcss/vite';
+import { assertReaderArtifact } from './assert-reader-artifact.mjs';
 import { statuteMarkdown } from './src/lib/anchored-entry.ts';
 
 export default defineConfig({
@@ -9,7 +10,15 @@ export default defineConfig({
     inlineStylesheets: 'auto',
   },
   compressHTML: true,
-  integrations: [svelte()],
+  integrations: [
+    svelte(),
+    {
+      name: 'tracker-reader-artifact',
+      hooks: {
+        'astro:build:done': ({ dir }) => assertReaderArtifact(dir),
+      },
+    },
+  ],
   vite: { plugins: [tailwindcss()] },
   site: 'https://civic-source.github.io',
   base: '/us-code-tracker/',

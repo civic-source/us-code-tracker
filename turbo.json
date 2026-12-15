@@ -27,11 +27,6 @@
       ],
       "outputs": [
         "dist/**"
-      ],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "public/diffs/manifest.json",
-        "public/diffs/changed-sections.json"
       ]
     },
     "@civic-source/web#test": {
