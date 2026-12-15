@@ -1,0 +1,89 @@
+name: Reader capacity proof (no deploy)
+on:
+  push:
+    branches: [dot/reader-capacity-proof-20261215]
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ASTRO_TELEMETRY_DISABLED: '1'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stage-reader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 7ba42fcd605d9ed4888b935c8bf05128a5f06290
+          submodules: true
+          persist-credentials: false
+
+      - name: Fetch accepted-release verification refs
+        run: |
+          cd apps/web/content-data
+          git fetch --tags --force --unshallow 2>/dev/null || git fetch --tags --force
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read pinned data commit
+        id: submodule-ref
+        run: echo "sha=$(git -C apps/web/content-data rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Stage and verify the pinned receipt in this disposable checkout
+        env:
+          SUBMODULE_SHA: ${{ steps.submodule-ref.outputs.sha }}
+        run: |
+          pnpm --filter '!@civic-source/web' build
+          pnpm exec tsx scripts/promote-publication.ts --action promote --tracker-repo . --data-repo apps/web/content-data --ref "$SUBMODULE_SHA"
+          pnpm exec tsx scripts/promote-publication.ts --action verify --tracker-repo . --expected-sha "$SUBMODULE_SHA"
+
+      - name: Verify pinned inputs and runner capacity
+        run: |
+          test "$(git rev-parse HEAD)" = "7ba42fcd605d9ed4888b935c8bf05128a5f06290"
+          data_sha="$(git -C apps/web/content-data rev-parse HEAD)"
+          test "$data_sha" = "$(git rev-parse HEAD:apps/web/content-data)"
+          echo "Staged data commit: $data_sha"
+          free -m
+          df -BM .
+
+      - name: Build held reader on a cold runner
+        run: /usr/bin/time -v pnpm --filter @civic-source/web... build
+
+      - name: Verify reader artifact and measure Pages tar bytes
+        run: |
+          /usr/bin/time -v node apps/web/scripts/verify-reader-artifact.mjs apps/web/dist
+          df -BM .
+          test -s apps/web/dist/pagefind/pagefind.js
+          if [[ -n "$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)" ]]; then
+            echo "Unexpected link in Pages tree" >&2
+            exit 1
+          fi
+          LC_ALL=C find apps/web/dist -type f -name index.html | wc -l
+          echo "Pages tar bytes, using the Linux upload-pages-artifact flags (no upload):"
+          bytes="$(tar --dereference --hard-dereference --directory apps/web/dist -cf - --exclude=.git --exclude=.github --exclude='.[^/]*' . | wc -c)"
+          echo "$bytes"
+          test "$bytes" -le 1000000000
+
+      - name: Record final runner capacity
+        if: always()
+        run: |
+          free -m
+          df -BM .
