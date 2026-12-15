@@ -65,22 +65,42 @@ jobs:
           df -BM .
 
       - name: Build held reader on a cold runner
-        run: /usr/bin/time -v pnpm --filter @civic-source/web... build
+        id: build
+        run: |
+          status=0
+          /usr/bin/time -v pnpm --filter @civic-source/web... build > "$RUNNER_TEMP/reader-build.log" 2>&1 || status=$?
+          tail -n 90 "$RUNNER_TEMP/reader-build.log"
+          exit "$status"
 
-      - name: Verify reader artifact and measure Pages tar bytes
+      - name: Measure raw file bytes by directory
+        run: |
+          du --apparent-size --block-size=1 --max-depth=1 apps/web/dist | sort -nr | sed -n '1,30p'
+          echo "Number of index.html files:"
+          find apps/web/dist -type f -name index.html | wc -l
+
+      - name: Verify static reader contents
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           /usr/bin/time -v node apps/web/scripts/verify-reader-artifact.mjs apps/web/dist
-          df -BM .
-          test -s apps/web/dist/pagefind/pagefind.js
-          if [[ -n "$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)" ]]; then
-            echo "Unexpected link in Pages tree" >&2
+          if [[ ! -s apps/web/dist/pagefind/pagefind.js ]]; then
+            echo "::error::Pagefind browser entry point missing or empty"
             exit 1
           fi
-          LC_ALL=C find apps/web/dist -type f -name index.html | wc -l
-          echo "Pages tar bytes, using the Linux upload-pages-artifact flags (no upload):"
+
+      - name: Measure exact Linux Pages tar stream
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          link="$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)"
+          if [[ -n "$link" ]]; then
+            echo "::error::Unexpected symbolic or hard link in Pages tree"
+            exit 1
+          fi
           bytes="$(tar --dereference --hard-dereference --directory apps/web/dist -cf - --exclude=.git --exclude=.github --exclude='.[^/]*' . | wc -c)"
-          echo "$bytes"
-          test "$bytes" -le 1000000000
+          printf 'Exact uncompressed Linux Pages tar bytes: %s\n' "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$bytes" -gt 1000000000 ]]; then
+            echo "::error::Uncompressed Pages tar is ${bytes} bytes, above the 1000000000-byte rehearsal budget"
+            exit 1
+          fi
 
       - name: Record final runner capacity
         if: always()
