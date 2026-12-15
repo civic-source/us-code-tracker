@@ -52,6 +52,13 @@ describe('pinned publisher repeated direct chapeau paragraphs', () => {
     });
   }
 
+  it.each(['section', 'subsection'])('rejects an unrendered content successor under %s', (role) => {
+    const children = '<chapeau>Lead one.</chapeau><chapeau>Lead two.</chapeau><content><p>Closing condition.</p></content>';
+    const body = role === 'section' ? children : `<subsection><num>(a)</num>${children}</subsection>`;
+    const xml = `<uscDoc><main><title><chapter><section><num>1</num><heading>Test</heading>${body}</section></chapter></title></main></uscDoc>`;
+    expect(() => generateOwnedSectionBody(sectionChildren(xml))).toThrow(/unsupported successor: content/i);
+  });
+
   it('rejects a source footnote whose callout points to the wrong owner', () => {
     const row = expected.find((case_) => case_.title === '2')!;
     const source = readFileSync(new URL(`./fixtures/chapeau-owners/${row.fixture}`, import.meta.url), 'utf8');

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { directChapeauParagraphs } from './direct-chapeaux.js';
+import { directChapeauParagraphs, SOURCE_LIST_ELEMENTS } from './direct-chapeaux.js';
 import { projectInlineFootnotes } from './inline-footnotes.js';
 import type { StructuredNote, StructuredTable } from '@civic-source/types';
 import { USLM_ELEMENTS, INDENT_PER_LEVEL, MAX_NESTING_DEPTH } from './constants.js';
@@ -73,14 +73,6 @@ function extractContent(children: unknown[]): string {
   return '';
 }
 
-const LIST_ELEMENT_SET: ReadonlySet<string> = new Set([
-  USLM_ELEMENTS.subsection,
-  USLM_ELEMENTS.paragraph,
-  USLM_ELEMENTS.subparagraph,
-  USLM_ELEMENTS.clause,
-  USLM_ELEMENTS.subclause,
-]);
-
 /** Extract tables attached directly inside a node's immediate chapeau/content element */
 function extractContentChapeauTables(itemChildren: unknown[], pathPrefix: string): StructuredTable[] {
   const directTableNodes: unknown[] = [];
@@ -136,7 +128,7 @@ function walkListElements(
       continue;
     }
 
-    if (!LIST_ELEMENT_SET.has(elemName)) continue;
+    if (!SOURCE_LIST_ELEMENTS.has(elemName)) continue;
     const itemChildren = Array.isArray((rawNode as Record<string, unknown>)[elemName])
       ? ((rawNode as Record<string, unknown>)[elemName] as unknown[])
       : [];
@@ -176,7 +168,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
 /** Render a source-owned candidate. Unsupported inline footnote links fail closed. */
 export function generateOwnedSectionBody(sectionChildren: unknown[]): string {
   const projection = projectInlineFootnotes(sectionChildren);
-  return renderSectionBody(projection?.operative ?? sectionChildren, true, projection?.editorial);
+  return renderSectionBody(projection.operative, true, projection.editorial);
 }
 
 function renderSectionBody(sectionChildren: unknown[], preserveChapeaux = false, editorial?: string[]): string {

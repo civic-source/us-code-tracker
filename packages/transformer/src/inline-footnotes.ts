@@ -1,9 +1,10 @@
-import { extractTextFromNodes, findElements, getAttributes, getElementName, normalizedSourceText } from './xml-utils.js';
+import { renderEditorialCitations } from './editorial-citations.js';
+import { findElements, getAttributes, getElementName, normalizedSourceText } from './xml-utils.js';
 
 const CONTAINERS = new Set(['p', 'content', 'chapeau', 'heading', 'continuation']);
 const ID = /^[A-Za-z][A-Za-z0-9_-]{0,95}$/;
 const MARKER = /^[0-9]{1,6}$/;
-const NO_INLINE = new Set(['notes', 'note', 'sourceCredit', 'quotedContent', 'section']);
+const NO_INLINE = new Set(['sourceCredit', 'quotedContent', 'section']);
 
 interface NoteToken { id: string; marker: string; body: string }
 type NodeObject = Record<string, unknown>;
@@ -19,9 +20,10 @@ function pair(note: NodeObject, before: unknown): NoteToken {
   const element = findElements([note], 'note')[0];
   const num = findElements(element?.children ?? [], 'num')[0];
   const marker = normalizedSourceText(num?.children ?? []);
-  const body = normalizedSourceText((element?.children ?? []).filter(n => getElementName(n) !== 'num'));
+  const contents = (element?.children ?? []).filter(n => getElementName(n) !== 'num');
+  const body = renderEditorialCitations(contents);
   if (!ID.test(id) || !MARKER.test(marker) || !body || !element || !markerRef
-      || element.children.some(n => getElementName(n) !== null && getElementName(n) !== 'num')
+      || contents.some(n => getElementName(n) !== null && getElementName(n) !== 'ref')
       || findElements(element.children, 'num').length !== 1
       || markerRef.attrs['@_class'] !== 'footnoteRef' || markerRef.attrs['@_idref'] !== id
       || normalizedSourceText(markerRef.children) !== marker) {
@@ -31,8 +33,26 @@ function pair(note: NodeObject, before: unknown): NoteToken {
 }
 
 interface RefTokens { marker: string; count: number }
-function project(nodes: unknown[], parent: string, notes: Map<string, NoteToken>,
-                 refs: Map<string, RefTokens>, isTopLevelNum = false): unknown[] {
+type EditorialEvent = { kind: 'ordinary'; body: string } | { kind: 'footnote'; token: NoteToken };
+type Projection = { notes: Map<string, NoteToken>; refs: Map<string, RefTokens>; editorial: EditorialEvent[] };
+
+function ordinaryNote(nodes: unknown[], state: Projection): void {
+  const body = renderEditorialCitations(nodes);
+  if (body) state.editorial.push({ kind: 'ordinary', body });
+}
+
+function editorialWrapper(children: unknown[], state: Projection): void {
+  for (const node of children) {
+    const name = getElementName(node);
+    if (!name && !normalizedSourceText([node])) continue;
+    const item = findElements([node], 'note')[0];
+    if (!item || item.attrs['@_type'] === 'footnote') throw new Error('Unsupported note lane structure');
+    ordinaryNote(item.children, state);
+  }
+}
+
+function project(nodes: unknown[], parent: string, state: Projection, isTopLevelNum = false): unknown[] {
+  const { notes, refs } = state;
   const out: unknown[] = [];
   for (const [index, node] of nodes.entries()) {
     const object = record(node);
@@ -57,46 +77,39 @@ function project(nodes: unknown[], parent: string, notes: Map<string, NoteToken>
       const token = pair(object, nodes[index - (hasSpacer ? 2 : 1)]);
       if ((!CONTAINERS.has(parent) && !isTopLevelNum) || notes.has(token.id)) throw new Error('Unqualified inline footnote owner');
       notes.set(token.id, token);
+      state.editorial.push({ kind: 'footnote', token });
       if (hasSpacer) out.pop();
       continue;
     }
     const children = object[name];
+    if (Array.isArray(children) && name === 'note') {
+      ordinaryNote(children, state);
+      continue;
+    }
+    if (Array.isArray(children) && name === 'notes') {
+      editorialWrapper(children, state);
+      continue;
+    }
     out.push(Array.isArray(children) && !NO_INLINE.has(name)
-      ? { ...object, [name]: project(children, name, notes, refs, parent === '' && name === 'num') } : node);
+      ? { ...object, [name]: project(children, name, state, parent === '' && name === 'num') } : node);
   }
   return out;
 }
 
-export function projectInlineFootnotes(owner: unknown[]): { operative: unknown[]; editorial: string[] } | undefined {
-  const notes = new Map<string, NoteToken>();
-  const refs = new Map<string, RefTokens>();
-  const operative = project(owner, '', notes, refs);
+function pairDefinition(token: NoteToken, count: number): string {
+  const returns = Array.from({ length: count - 1 }, (_, i) =>
+    `[↩ ${i + 2}](#civic-fnref-${token.id}--occ-${i + 2})`).join(' ');
+  return `[${token.marker}](#civic-fnref-${token.id}) ${token.body}${returns ? ' ' + returns : ''}`;
+}
+
+export function projectInlineFootnotes(owner: unknown[]): { operative: unknown[]; editorial: string[] } {
+  const state: Projection = { notes: new Map(), refs: new Map(), editorial: [] };
+  const operative = project(owner, '', state);
+  const { notes, refs } = state;
   if (refs.size !== notes.size || [...refs].some(([id, ref]) => notes.get(id)?.marker !== ref.marker)) throw new Error('Unpaired inline footnote');
-  if (!notes.size) return;
-  const editorial: string[] = [];
-  function collect(nodes: unknown[]): void {
-    for (const n of nodes) {
-      const name = getElementName(n);
-      const obj = record(n);
-      if (!name || !obj || !Array.isArray(obj[name])) continue;
-      const children = obj[name] as unknown[];
-      if (name !== 'note') {
-        collect(children);
-        continue;
-      }
-      const token = notes.get(getAttributes(n)['@_id'] ?? '');
-      if (token && getAttributes(n)['@_type'] === 'footnote') {
-        const literal = token.body.replace(/[!-/:-@[-`{-~]/g, c => `&#${c.charCodeAt(0)};`);
-        const count = refs.get(token.id)?.count ?? 0;
-        const returns = Array.from({ length: count - 1 }, (_, i) =>
-          `[↩ ${i + 2}](#civic-fnref-${token.id}--occ-${i + 2})`).join(' ');
-        editorial.push(`[${token.marker}](#civic-fnref-${token.id}) ${literal}${returns ? ' ' + returns : ''}`);
-      } else {
-        const text = extractTextFromNodes(children).trim();
-        if (text) editorial.push(text);
-      }
-    }
-  }
-  collect(owner);
+  const editorial = state.editorial.map(event => {
+    if (event.kind === 'ordinary') return event.body;
+    return pairDefinition(event.token, refs.get(event.token.id)!.count);
+  });
   return { operative, editorial };
 }
