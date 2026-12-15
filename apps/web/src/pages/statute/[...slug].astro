@@ -11,12 +11,6 @@ import type { ImplementingRegulation, SourceRefreshMeta } from '@civic-source/ty
 import type { CaseAnnotation } from '../../lib/types';
 import '../../styles/global.css';
 import { getCurrentReleaseDisplay } from '../../lib/release-currency';
-import StatuteInspector from '../../components/StatuteInspector.svelte';
-import Breadcrumbs from '../../components/Breadcrumbs.astro';
-import ArticleToc from '../../components/ArticleToc.svelte';
-import SummaryBox from '../../components/SummaryBox.astro';
-import ReadingToolbar from '../../components/ReadingToolbar.svelte';
-import HistoricalReleaseViewer from '../../components/HistoricalReleaseViewer.svelte';
 import { requiresCurrentSourceFallback } from '../../lib/source-withdrawal';
 import { serializeStatuteStructuredData } from '../../lib/statute-structured-data';
 import publicationReceipt from '../../../public/publication-receipt.json';
@@ -117,20 +111,8 @@ const { Content } = await render(anchoredEntry.value);
 const currentIdx = chapterSiblings.findIndex((s: typeof entry) => s.id === entry.id);
 const prevSection = currentIdx > 0 ? chapterSiblings[currentIdx - 1] : prevChapterLast;
 const nextSection = currentIdx < chapterSiblings.length - 1 ? chapterSiblings[currentIdx + 1] : nextChapterFirst;
-const prevIsCrossChapter = currentIdx === 0 && !!prevChapterLast;
-const nextIsCrossChapter = currentIdx === chapterSiblings.length - 1 && !!nextChapterFirst;
 
-// Window chapter sibling navigation around the active section so huge chapters (~1,000 sections)
-// do not duplicate hundreds of KB of repeated anchor HTML across every generated page.
-const SIBLING_RADIUS = 10;
-const MAX_NEARBY_SIBLINGS = SIBLING_RADIUS * 2 + 1;
-const windowStart =
-  currentIdx < 0
-    ? 0
-    : Math.max(0, Math.min(currentIdx - SIBLING_RADIUS, chapterSiblings.length - MAX_NEARBY_SIBLINGS));
-const nearbySiblings = chapterSiblings.slice(windowStart, windowStart + MAX_NEARBY_SIBLINGS);
-
-const { usc_title, usc_section, classification, current_through, generated_at } = entry.data;
+const { usc_title, usc_section, classification, current_through } = entry.data;
 const coordinates = routeCoordinates(entry.id);
 if (!coordinates.ok) throw coordinates.error;
 const chapter = coordinates.value.chapter;
@@ -144,12 +126,6 @@ const base = import.meta.env.BASE_URL;
 
 // OLRC static section URL
 const olrcUrl = buildOlrcSectionUrl(usc_title, usc_section);
-const chapterSectionNums = chapterSiblings.map((s: typeof entry) => s.data.usc_section);
-
-// Format generated_at date
-const formattedDate = generated_at
-  ? new Date(generated_at).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
-  : undefined;
 
 // Section status — use frontmatter field with title-based fallback for pre-status data
 const status = entry.data.status ?? 'active';
@@ -159,13 +135,12 @@ const isOmitted = status === 'omitted' || entry.data.title.includes('Omitted');
 const isTransferred = status === 'transferred' || (entry.data.title.includes('Transferred') && !entry.data.title.includes('Transferred or reemployed'));
 const isRenumbered = status === 'renumbered' || entry.data.title.includes('Renumbered');
 
-// Estimated reading time (200 words per minute for legal text)
 const currentSourceUnavailable = requiresCurrentSourceFallback({
   dataCommit: publicationReceipt.acceptedDataCommitSha, title: String(usc_title), section: String(usc_section), body: entry.body ?? '',
 });
-const rawBody = currentSourceUnavailable ? '' : entry.body ?? '';
-const wordCount = rawBody.split(/\s+/).filter(Boolean).length;
-const readingTimeMin = Math.max(1, Math.round(wordCount / 200));
+const inspectorAuthority = precedentCases.length || sectionRegulations.length || annotationRefreshStatus || regulationRefreshStatus
+  ? JSON.stringify({ annotations: precedentCases, annotationRefreshStatus, regulations: sectionRegulations, regulationRefreshStatus })
+  : undefined;
 const releaseDisplay = getCurrentReleaseDisplay();
 
 ---
@@ -185,7 +160,9 @@ const releaseDisplay = getCurrentReleaseDisplay();
   </script>
   <script>
     import { enhanceRequestedEdition } from '../../lib/slim-reader-history';
+    import { enhanceReaderInspector } from '../../lib/slim-reader-inspector';
     enhanceRequestedEdition();
+    enhanceReaderInspector();
   </script>
 </head>
 <body class="bg-[var(--surface-canvas)]">
@@ -278,10 +255,10 @@ const releaseDisplay = getCurrentReleaseDisplay();
           <noscript><p>Selecting a release query requires JavaScript. A query in this URL does not load a historical edition; the retained snapshot links above work without JavaScript.</p></noscript>
         </aside>
       )}
-      <noscript><p data-pagefind-ignore>Without JavaScript, the release query cannot select an edition. The text below is from {current_through}, not a substitute for another edition. <a href="https://uscode.house.gov/download.html">Official editions</a>.</p></noscript>
+      <noscript><p data-pagefind-ignore>Without JavaScript, the release query cannot select another edition. This is the {current_through} reader. <a href="https://uscode.house.gov/download.html">Official editions</a>.</p></noscript>
       <div data-pagefind-ignore data-historical-slot data-usc-title={usc_title} data-usc-section={usc_section} data-current-release={current_through} data-accepted-data-tag={publicationReceipt.acceptedDataTag}>
         <p data-history-pending role="status">Opening the requested historical edition…</p>
-        <p data-history-fallback><a href="https://uscode.house.gov/download.html">Official editions</a> · <a href={`${base}statute/${entry.id}/`}>Return to this reader's current edition</a></p>
+        <p data-history-fallback><a href="https://uscode.house.gov/download.html">Official editions</a> · <a href="?">Return to the current edition</a></p>
       </div>
       <div
         id="current-statute-body"
@@ -390,6 +367,11 @@ const releaseDisplay = getCurrentReleaseDisplay();
         </div>
       )}
 
+      <details id="statute-inspector" data-reader-inspector data-pagefind-ignore data-usc-title={usc_title} data-usc-section={usc_section} data-authority={inspectorAuthority}>
+        <summary>Authority Inspector</summary>
+        <p data-inspector-status>Interactive tools require JavaScript. <a href={olrcUrl}>Official text</a></p>
+        <div data-inspector-panel></div>
+      </details>
     </article>
     <footer>
       <p>Independent, not affiliated with or endorsed by the U.S. government. <a href="https://uscode.house.gov/download.html">Official editions</a> · <a href={`${base}publication-receipt.json`}>Publication receipt</a></p>
@@ -398,7 +380,3 @@ const releaseDisplay = getCurrentReleaseDisplay();
 </body>
 </html>
 
-<style is:global>
-  html:not([data-historical-request]) [data-historical-slot] { display: none; }
-  html[data-historical-request] #current-statute-body { display: none; }
-</style>

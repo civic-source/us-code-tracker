@@ -17,6 +17,7 @@
     annotations?: CaseAnnotation[];
     annotationRefreshStatus?: SourceRefreshMeta;
     regulations?: ImplementingRegulation[];
+    embedded?: boolean;
     regulationRefreshStatus?: SourceRefreshMeta;
   }
 
@@ -28,6 +29,7 @@
     annotationRefreshStatus,
     regulations = [],
     regulationRefreshStatus,
+    embedded = false,
   }: Props = $props();
 
   type TabId = 'precedents' | 'regulations' | 'relationships' | 'rulemaking' | 'guidance';
@@ -181,11 +183,12 @@
 
 <!-- Inline collapsible disclosure card below XL; docked sticky right rail on XL+ -->
 <aside
-  id="statute-inspector"
+  id={embedded ? undefined : "statute-inspector"}
   tabindex="-1"
-  class="font-sans w-full border border-[var(--border-default)] rounded-xl bg-[var(--surface-raised)] shadow-2xs overflow-hidden scroll-mt-20 focus:outline-none xl:w-80 2xl:w-96 xl:sticky xl:top-6 xl:self-start xl:shrink-0"
+  class="font-sans w-full border border-[var(--border-default)] rounded-xl bg-[var(--surface-raised)] shadow-2xs overflow-hidden scroll-mt-20 focus:outline-none {embedded ? '' : 'xl:w-80 2xl:w-96 xl:sticky xl:top-6 xl:self-start xl:shrink-0'}"
   aria-label="Statutory Authority & Precedent Inspector"
 >
+  {#if !embedded}
   <div
     class={`xl:sticky xl:top-0 xl:z-10 bg-[var(--surface-sunken)] p-3 ${
       open ? 'border-b border-[var(--border-subtle)]' : 'xl:border-b xl:border-[var(--border-subtle)]'
@@ -243,7 +246,9 @@
     </div>
   </div>
 
-  <div id="statute-inspector-panel" class={open ? 'block' : 'hidden xl:block'}>
+  {/if}
+
+  <div id="statute-inspector-panel" class={open || embedded ? 'block' : 'hidden xl:block'}>
     <div class="bg-[var(--surface-sunken)] border-b border-[var(--border-subtle)] px-3 py-2">
       <!-- Tab Navigation -->
       <nav class="flex gap-1 overflow-x-auto text-xs" aria-label="Inspector tabs">

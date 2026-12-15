@@ -77,7 +77,11 @@ async function key(name, code, number) {
 
 try {
   await open(normal);
+  assert.equal(await inspect('!!document.querySelector("#statute-inspector-panel")'), false, 'Inspector must not eagerly inflate the page');
   assert.equal(await inspect(`(${visible})("current-statute-body")`), true);
+  await open(normal + '#statute-inspector');
+  await waitFor('lazy Inspector from the existing bookmark', 'document.querySelector("#statute-inspector")?.open && !!document.querySelector("#statute-inspector-panel")');
+  assert.equal(await inspect('document.querySelectorAll("#statute-inspector").length'), 1);
   await open(normal + '?release=pl-119-142');
   await waitFor('verified accepted edition rendered', `(${visible})("current-statute-body")`);
   await open(normal + '?release=pl-119-73');
@@ -116,6 +120,7 @@ try {
   await send('Emulation.setEmulatedMedia', { media: 'print' });
   assert.equal(await inspect('matchMedia("print").matches'), true);
   assert.equal(await inspect(`(${visible})("current-statute-body")`), true);
+  assert.equal(await inspect('!!document.querySelector("#statute-inspector summary") && !!document.querySelector("#statute-inspector a[href*=\'uscode.house.gov\']")'), true);
   const pdf = await send('Page.printToPDF', { printBackground: false });
   assert.equal(Buffer.from(pdf.data, 'base64').subarray(0, 5).toString('ascii'), '%PDF-');
   console.log('Chrome: accepted, historical, unknown, JS module blocked, no-JS keyboard/bookmark, Compare handoff, retained anchor, mobile overflow and print checks passed.');
