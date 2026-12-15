@@ -105,6 +105,7 @@ try {
   assert.equal(await inspect('!!document.querySelector("[data-historical-slot] a[href*=\'uscode.house.gov\']")'), true);
   await open(repealed + '?release=pl-119-73');
   assert.equal(await inspect(repealVisible), false, 'Historical module failure must not show current repeal status');
+  assert.equal(await inspect('document.title.includes("1009") && !/repeal/i.test(document.title)'), true);
   await send('Network.setBlockedURLs', { urls: [] });
 
   for (const width of [1280, 360]) {
