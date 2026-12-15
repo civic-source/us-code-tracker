@@ -1,4 +1,4 @@
-import { RouteIndexSchema, RouteIdentitySchema, ok, err } from '@civic-source/types';
+import { RouteIndexSchema, RouteIdentitySchema, ok, err, asciiUscSectionLabel, uscSectionRouteToken } from '@civic-source/types';
 import type { RouteIdentity, RouteIndex, Result } from '@civic-source/types';
 import type { CitationJump } from './citation-parser';
 
@@ -9,19 +9,25 @@ export function validateRouteIndex(value: unknown): Result<RouteIndex> {
   if (!parsed.success) return err(new Error('Invalid route index'));
   const seen = new Set<string>();
   for (const entry of parsed.data.entries) {
+    const routeKey = entry.path.toLowerCase();
     if (!entry.path.startsWith(`title-${parsed.data.identity.titleId}/`) ||
-        !entry.path.toLowerCase().endsWith(`/section-${entry.section.toLowerCase()}`) || seen.has(entry.path)) {
+        !routeKey.endsWith(`/section-${uscSectionRouteToken(entry.section)}`) || seen.has(routeKey)) {
       return err(new Error('Conflicting route identity'));
     }
-    seen.add(entry.path);
+    seen.add(routeKey);
   }
   return ok(parsed.data);
 }
 
 export function buildRouteIndex(identity: RouteIdentity, entries: readonly { id: string; section: string; disposition?: string }[]): Result<RouteIndex> {
-  const result = validateRouteIndex({ schemaVersion: 'usct.route-index/v1', identity,
-    entries: entries.map(entry => ({ section: entry.section, path: entry.id, disposition: entry.disposition ?? 'active' }))
-      .sort((a, b) => a.path.localeCompare(b.path, 'en')) });
+  const wireEntries: RouteIndex['entries'] = [];
+  for (const entry of entries) {
+    const section = asciiUscSectionLabel(entry.section);
+    if (section === null) return err(new Error('Invalid section label'));
+    wireEntries.push({ section, path: entry.id, disposition: entry.disposition ?? 'active' });
+  }
+  wireEntries.sort((a, b) => a.path.localeCompare(b.path, 'en'));
+  const result = validateRouteIndex({ schemaVersion: 'usct.route-index/v1', identity, entries: wireEntries });
   if (!result.ok) return result;
   return new TextEncoder().encode(JSON.stringify(result.value)).byteLength <= ROUTE_INDEX_MAX_BYTES
     ? result : err(new Error('Route index exceeds byte budget'));
@@ -34,7 +40,9 @@ export function resolveIndexedCitation(index: RouteIndex, identity: RouteIdentit
   if (Object.entries(expected.data).some(([key, value]) => index.identity[key as keyof RouteIdentity] !== value) || jump.title !== identity.titleId) {
     return err(new Error('Requested edition or title unavailable'));
   }
-  const candidates = index.entries.filter(entry => entry.section.toLowerCase() === jump.section.toLowerCase());
+  const section = uscSectionRouteToken(jump.section);
+  if (!section) return err(new Error('Invalid section label'));
+  const candidates = index.entries.filter(entry => uscSectionRouteToken(entry.section) === section);
   if (candidates.length !== 1) return err(new Error(candidates.length ? 'Ambiguous section route' : 'Section unavailable in this edition'));
   const anchor = pinpointAnchor(jump.pinpoint);
   if (!anchor.ok) return anchor;

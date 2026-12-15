@@ -1,3 +1,10 @@
+import { USC_SECTION_LABEL_PATTERN, uscSectionRouteToken } from '@civic-source/types';
+
+const citationPattern = new RegExp(
+  String.raw`^(?:title\s+)?(\d+[a-z]?)\s*(?:u\.?s\.?c\.?a?|title|:|§)?\s*(?:sec(?:tion)?\.?|§|:|-)?\s*(${USC_SECTION_LABEL_PATTERN})((?:\([a-zA-Z0-9]+\)){0,5})$`,
+  'i',
+);
+
 export interface CitationJump {
   title: string;
   section: string;
@@ -17,14 +24,13 @@ export function parseCitation(input: string): CitationJump | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // Pattern 1: Title prefix or plain number, optional U.S.C./§, section
-  const pattern = /^(?:title\s+)?(\d+[a-z]?)\s*(?:u\.?s\.?c\.?a?|title|:|§)?\s*(?:sec(?:tion)?\.?|§|:|-)?\s*(\d+[a-z]*(?:-\d+[a-z]*)*)((?:\([a-zA-Z0-9]+\)){0,5})$/i;
-  const match = trimmed.match(pattern);
+  const match = citationPattern.exec(trimmed);
 
   if (!match) return null;
 
   const title = match[1]?.toLowerCase();
-  const section = match[2]?.toLowerCase();
+  const label = match[2];
+  const section = label && uscSectionRouteToken(label);
 
   if (!title || !section) return null;
 
@@ -32,7 +38,7 @@ export function parseCitation(input: string): CitationJump | null {
   return {
     title,
     section,
-    display: `${title.toUpperCase()} U.S.C. § ${section}${match[3] ?? ''}`,
+    display: `${title.toUpperCase()} U.S.C. § ${label}${match[3] ?? ''}`,
     ...(pinpoint.length ? { pinpoint } : {}),
   };
 }

@@ -117,3 +117,49 @@ it('bounds decoded bytes without comparing gzip wire length to the decoded body'
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
 });
+
+describe('source-preserving compound section routes', () => {
+  const title26 = { ...identity, titleId: '26' };
+  const ordinary = [
+    { id: 'title-26/chapter-1/section-1', section: '1' },
+    { id: 'title-26/chapter-1/section-2', section: '2' },
+  ];
+  const compound = { id: 'title-26/chapter-1/section-1400z-1', section: '1400Z–1' };
+
+  it('keeps the v1 wire token ASCII and resolves either input spelling', async () => {
+    const index = buildRouteIndex(title26, [...ordinary, compound]);
+    if (!index.ok) throw index.error;
+    expect(index.value.entries).toContainEqual({ section: '1400Z-1', path: compound.id, disposition: 'active' });
+    const { validateRouteIndex } = await import('../lib/citation-routes');
+    const nonV1 = { ...index.value, entries: [{ section: compound.section, path: compound.id, disposition: 'active' }] };
+    expect(validateRouteIndex(nonV1).ok).toBe(false);
+    for (const spelling of ['1400Z–1', '1400z-1']) {
+      const jump = parseCitation(`26 USC ${spelling}(a)`);
+      expect(jump?.display).toBe(`26 U.S.C. § ${spelling}(a)`);
+      if (!jump) throw new Error('Missing compound citation');
+      expect(resolveIndexedCitation(index.value, title26, jump, '/')).toEqual({
+        ok: true, value: '/statute/title-26/chapter-1/section-1400z-1/?release=pl-119-142#subsec-a',
+      });
+    }
+    expect(resolveIndexedCitation(index.value, title26, parseCitation('26 USC 1')!, '/')).toMatchObject({
+      ok: true, value: '/statute/title-26/chapter-1/section-1/?release=pl-119-142',
+    });
+  });
+
+  it('rejects case aliases of the same route and reports cross-chapter citations as ambiguous', () => {
+    const alias = { id: compound.id.replace('1400z', '1400Z'), section: '1400Z-1' };
+    expect(buildRouteIndex(title26, [compound, alias]).ok).toBe(false);
+    const ambiguous = buildRouteIndex(title26, [compound, { ...alias, id: alias.id.replace('chapter-1', 'chapter-2') }]);
+    if (!ambiguous.ok) throw ambiguous.error;
+    const resolved = resolveIndexedCitation(ambiguous.value, title26, { title: '26', section: '1400Z–1', display: '' }, '/');
+    expect(resolved.ok ? null : resolved.error.message).toBe('Ambiguous section route');
+  });
+
+  it('never falls back to a tail or folds unverified punctuation, whitespace or leading zeros', () => {
+    expect(buildRouteIndex(title26, [{ ...ordinary[0]!, section: compound.section }]).ok).toBe(false);
+    for (const spelling of ['1400Z—1', '1400Z−1', '1400Z--1', '1400Z %2D1', '1400Z-1\n']) {
+      expect(buildRouteIndex(title26, [{ ...compound, section: spelling }]).ok).toBe(false);
+    }
+    expect(buildRouteIndex(title26, [{ ...compound, section: '1400Z-01' }]).ok).toBe(false);
+  });
+});

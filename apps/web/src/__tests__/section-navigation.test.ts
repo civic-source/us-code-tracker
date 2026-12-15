@@ -29,3 +29,11 @@ describe('literal section navigation', () => {
     expect(sectionSourcePath({ id: entries[1]!.id }).ok).toBe(false);
   });
 });
+
+it('keeps compound labels and rejects case aliases within a chapter', () => {
+  const compound = { id: 'title-26/chapter-1/section-1400z-1', data: { usc_title: '26', usc_section: '1400Z–1' } };
+  expect(sectionNavigation([compound]).ok).toBe(true);
+  expect(sectionNavigation([compound, { ...compound, id: compound.id.replace('1400z', '1400Z') }]).ok).toBe(false);
+  const ordinary = { ...compound, id: 'title-26/chapter-1/section-1' };
+  expect(sectionNavigation([ordinary]).ok).toBe(false);
+});
