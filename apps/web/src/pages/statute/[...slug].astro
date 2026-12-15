@@ -333,6 +333,9 @@ const readingTimeMin = Math.max(1, Math.round(wordCount / 200));
       <HistoricalReleaseViewer client:load uscTitle={usc_title} uscSection={usc_section} currentRelease={current_through} acceptedDataTag={publicationReceipt.acceptedDataTag} />
       <div
         id="current-statute-body"
+        data-statute-route={entry.id}
+        data-statute-edition={current_through}
+        data-statute-status={status}
         data-base={base}
         data-title={String(usc_title)}
         data-chapter={String(chapter)}
