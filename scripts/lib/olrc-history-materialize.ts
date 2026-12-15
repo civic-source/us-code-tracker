@@ -24,7 +24,7 @@ const recipeFiles = [
   'pnpm-lock.yaml', 'scripts/lib/olrc-history-materialize.ts',
   'scripts/python/olrc_source_sections.py', 'scripts/python/uslm_fidelity.py',
   'apps/web/src/lib/historical-source-renderer.ts', 'apps/web/src/lib/subsection-anchors.ts',
-  ...['constants', 'transformer', 'parser', 'markdown-generator', 'xml-utils', 'markdown-format', 'rich-structure']
+  ...['constants', 'transformer', 'parser', 'markdown-generator', 'xml-utils', 'markdown-format', 'rich-structure', 'direct-chapeaux', 'inline-footnotes']
     .map((name) => `packages/transformer/src/${name}.ts`),
 ];
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { directChapeauParagraphs } from './direct-chapeaux.js';
+import { projectInlineFootnotes } from './inline-footnotes.js';
 import type { StructuredNote, StructuredTable } from '@civic-source/types';
 import { USLM_ELEMENTS, INDENT_PER_LEVEL, MAX_NESTING_DEPTH } from './constants.js';
 import { extractTextFromNodes, findElements, getElementName, extractHeading } from './xml-utils.js';
@@ -103,7 +105,8 @@ function walkListElements(
   children: unknown[],
   depth: number,
   lines: string[],
-  emittedTableFingerprints?: Set<string>
+  emittedTableFingerprints?: Set<string>,
+  preserveChapeaux = false,
 ): void {
   if (depth > MAX_NESTING_DEPTH) return;
 
@@ -139,11 +142,17 @@ function walkListElements(
       : [];
 
     const marker = extractMarker(itemChildren);
-    const text = [extractHeading(itemChildren), extractContent(itemChildren)].filter(Boolean).join(' ');
+    const paragraphs = preserveChapeaux ? directChapeauParagraphs(itemChildren) : undefined;
+    if (paragraphs && !marker) throw new Error('Repeated source chapeaux lack a numbered owner');
+    const text = [extractHeading(itemChildren), paragraphs ? '' : extractContent(itemChildren)].filter(Boolean).join(' ');
     const childDepth = depth;
 
     if (marker || text) {
       lines.push(formatListItem(marker, text, childDepth));
+      if (paragraphs) {
+        const indent = ' '.repeat((childDepth + 1) * INDENT_PER_LEVEL);
+        for (const paragraph of paragraphs) lines.push('', indent + paragraph);
+      }
     }
 
     const chapeauTables = extractContentChapeauTables(itemChildren, `/section/${elemName}`);
@@ -155,12 +164,22 @@ function walkListElements(
       lines.push('');
     }
 
-    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints);
+    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints, preserveChapeaux);
   }
 }
 
 /** Generate markdown body for a single section node (preserveOrder children) */
 export function generateSectionBody(sectionChildren: unknown[]): string {
+  return renderSectionBody(sectionChildren);
+}
+
+/** Render a source-owned candidate. Unsupported inline footnote links fail closed. */
+export function generateOwnedSectionBody(sectionChildren: unknown[]): string {
+  const projection = projectInlineFootnotes(sectionChildren);
+  return renderSectionBody(projection?.operative ?? sectionChildren, true, projection?.editorial);
+}
+
+function renderSectionBody(sectionChildren: unknown[], preserveChapeaux = false, editorial?: string[]): string {
   const lines: string[] = [];
 
   // Section heading
@@ -172,7 +191,8 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
   }
 
   // Direct content under section (USLM 1.0 sections may have <content> without subsections)
-  const directContent = extractContent(sectionChildren);
+  const group = preserveChapeaux ? directChapeauParagraphs(sectionChildren) : undefined;
+  const directContent = group?.join('\n\n') ?? extractContent(sectionChildren);
   if (directContent) {
     lines.push(directContent);
     lines.push('');
@@ -180,7 +200,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
 
   // Walk nested list elements and in-place tables in document order
   const emittedTableFingerprints = new Set<string>();
-  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints);
+  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints, preserveChapeaux);
 
   // Any remaining tables not already emitted in-place (USCT-010)
   const tables = extractStructuredTables(sectionChildren).filter(
@@ -213,6 +233,12 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
       const credit = formatSourceCredit(sc.children);
       if (credit) lines.push(credit);
     }
+  }
+
+  // The trusted source projection emits paired footnotes in the editorial lane.
+  if (editorial) {
+    if (editorial.length) lines.push('', '## Notes', '', editorial.join('\n\n'));
+    return lines.join('\n');
   }
 
   // Notes

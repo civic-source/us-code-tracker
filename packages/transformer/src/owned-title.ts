@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { err, ok, type Result } from '@civic-source/types';
-import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
+import { buildSectionPath, generateOwnedSectionBody, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { parseUslmXml } from './parser.js';
 import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
@@ -23,7 +23,10 @@ export type OwnedTitle = {
 export type OwnedSection = { owner: SourceOwner; bodyMarkdown: string } & (
   { routeState: 'chapter'; path: string } | { routeState: 'chapterless'; path: null }
 );
-export type OwnedTitleOptions = { title: string; release: string; generatedAt: string; sourceSha256: string };
+export type OwnedTitleOptions = {
+  title: string; release: string; generatedAt: string; sourceSha256: string;
+  bodyProfile?: 'source-fidelity-v1';
+};
 
 const TOKEN = '[0-9][A-Za-z0-9]*(?:[-–][A-Za-z0-9]+)*';
 const COORDINATE = new RegExp(`^${TOKEN}$`);
@@ -39,6 +42,9 @@ function one(children: unknown[], name: string): Element {
 }
 
 function sourceTitle(xml: string, options: OwnedTitleOptions): Element {
+  if (options.bodyProfile !== undefined && options.bodyProfile !== 'source-fidelity-v1') {
+    throw new Error('Unknown source-owned body profile');
+  }
   if (!/^[1-9][0-9]*[a-z]?$/.test(options.title) || !/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.test(options.release)) {
     throw new Error('Expected exact title and release coordinates');
   }
@@ -120,6 +126,15 @@ function* sections(nodes: unknown[], ctx: Context): Generator<SourceEntry> {
 
 function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOptions, state: TitleState): void {
   const owner = sectionOwner(entry.element, title, entry.chapter);
+  const render = (): string => {
+    if (options.bodyProfile !== 'source-fidelity-v1') return generateSectionBody(entry.element.children);
+    try {
+      return generateOwnedSectionBody(entry.element.children);
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Source fidelity hold for ${owner.identifier}: ${reason}`, { cause: error });
+    }
+  };
   if (state.ids.has(owner.publisherId)) throw new Error(`Duplicate publisher id: ${owner.publisherId}`);
   state.ids.add(owner.publisherId);
   const prefix = `${title}/s`;
@@ -129,10 +144,10 @@ function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOpt
     const noticeKey = JSON.stringify([grouped.chapterIdentifier, grouped.identifier]);
     if (state.noticesSeen.has(noticeKey)) throw new Error(`Duplicate notice identity: ${grouped.identifier}`);
     state.noticesSeen.add(noticeKey);
-    state.notices.push({ owner: grouped, bodyMarkdown: generateSectionBody(entry.element.children) });
+    state.notices.push({ owner: grouped, bodyMarkdown: render() });
     return;
   }
-  const bodyMarkdown = generateSectionBody(entry.element.children);
+  const bodyMarkdown = render();
   if (!entry.chapter) {
     state.sections.push({ owner, path: null, routeState: 'chapterless', bodyMarkdown });
     return;

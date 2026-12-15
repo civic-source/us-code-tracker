@@ -22,7 +22,7 @@ const source = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0">'
   + '<meta><docPublicationName>Online@119-154</docPublicationName></meta>'
   + '<main><title identifier="/us/usc/t26"><num value="26">26</num>'
   + '<chapter identifier="/us/usc/t26/ch1"><num value="1">1</num>'
-  + '<section id="one" identifier="/us/usc/t26/s1"><num value="1">1</num><heading>Tax imposed</heading></section>'
+  + '<section id="one" identifier="/us/usc/t26/s1"><num value="1">1</num><heading>Tax imposed</heading><subsection><num>(a)</num><chapeau>First lead.</chapeau><chapeau>Second lead.</chapeau></subsection></section>'
   + '<section id="span" identifier="/us/usc/t26/s2...3" status="repealed"><num value="2 to 3">2 to 3</num><heading>Repealed</heading></section>'
   + '</chapter><section id="unrouted" identifier="/us/usc/t26/s4"><num value="4">4</num><heading>Unrouted</heading></section>'
   + '</title></main></uscDoc>';
@@ -82,6 +82,20 @@ describe('candidate-only owner staging', () => {
       await expect(stageOwnedTitle(options)).rejects.toThrow(/inventory/i);
       await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
     }, manifest);
+  });
+
+  it('stages the explicit source-fidelity profile and keeps both lead paragraphs', async () => {
+    await fixture(async options => {
+      const baseline = await stageOwnedTitle(options);
+      const output = options.output + '.profile.json';
+      const reviewed = await stageOwnedTitle({ ...options, output, bodyProfile: 'source-fidelity-v1' });
+      expect(reviewed.sha256).not.toBe(baseline.sha256);
+      const prior = JSON.parse(await readFile(options.output, 'utf8')) as { records: Array<{ bodyMarkdown: string }> };
+      const next = JSON.parse(await readFile(output, 'utf8')) as typeof prior & { provenance: { bodyProfile: string } };
+      expect(prior.records[0]?.bodyMarkdown).not.toContain('Second lead.');
+      expect(next.records[0]?.bodyMarkdown).toContain('  First lead.\n\n  Second lead.');
+      expect(next.provenance.bodyProfile).toBe('source-fidelity-v1');
+    });
   });
 
   it('reports a committed candidate even when scratch cleanup fails', async () => {
