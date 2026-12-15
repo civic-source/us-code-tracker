@@ -83,6 +83,8 @@ class StatuteHTML(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
+        if len(attr) != len(attrs):
+            raise ValueError("duplicate HTML attribute")
         if not any(node in INERT for node, *_ in self.stack) and any(node == "head" for node, *_ in self.stack):
             if tag == "meta" and attr.get("name") == "accepted-release":
                 self.release.append(attr.get("content"))

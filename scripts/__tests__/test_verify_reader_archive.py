@@ -78,6 +78,14 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "statute owner"):
                 self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),))
 
+    def test_rejects_duplicate_attributes_before_browser_and_verifier_can_disagree(self):
+        for changed in (HTML.replace('id="current-statute-body"', 'ID="other" id="current-statute-body"'),
+                        HTML.replace('name="accepted-release"', 'name="other" name="accepted-release"'),
+                        HTML.replace('data-statute-status="active"',
+                                     'data-statute-status="reserved" data-statute-status="active"')):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "duplicate HTML attribute"):
+                self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),))
+
     def test_keeps_source_note_marker_and_excludes_only_generated_return_glyph(self):
         note = ('<p id="civic-fn-noteref" role="doc-footnote">'
                 '<a href="#civic-fnref-noteref" role="doc-backlink" aria-label="Back to reference 1 of note 2">2</a>'
