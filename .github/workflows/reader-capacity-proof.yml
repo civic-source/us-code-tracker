@@ -1,4 +1,4 @@
-name: Reader capacity proof (no deploy)
+name: Slim reader capacity proof (no deploy)
 on:
   push:
     branches: [dot/reader-capacity-proof-20261215]
@@ -22,7 +22,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 7ba42fcd605d9ed4888b935c8bf05128a5f06290
           submodules: true
           persist-credentials: false
 
@@ -57,9 +56,10 @@ jobs:
 
       - name: Verify pinned inputs and runner capacity
         run: |
-          test "$(git rev-parse HEAD)" = "7ba42fcd605d9ed4888b935c8bf05128a5f06290"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           data_sha="$(git -C apps/web/content-data rev-parse HEAD)"
           test "$data_sha" = "$(git rev-parse HEAD:apps/web/content-data)"
+          test "$data_sha" = "7297bf86fe00c0f850e1da9df5af5a03383fea70"
           echo "Staged data commit: $data_sha"
           free -m
           df -BM .
