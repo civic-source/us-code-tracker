@@ -10,3 +10,9 @@ For a new release, a reviewed Tracker commit must contain two small files under 
 The gate reads both files from the same original committed Tracker tree, not from worktree-only files, data artifacts, or command-line overrides. The committed statute title-tree set must match the complete reviewed title set. Trust comes from independently checking the pinned publisher against the generated records and reviewing the Tracker pin; do not create an attestation by restating policy or counting files.
 
 This step admits **source-to-data** coverage only. It does not qualify final rendered HTML, source hyperlinks, history aliases, search, or hosting capacity. Those checks still must run against the exact assembled Pages package before a release is published. No evidence for a new production release is supplied by this change.
+
+## Rebuild and rollback
+
+The legacy rebuild exception requires the committed active receipt, committed content-data gitlink, and staged gitlink to agree on the exact legacy release. Its working receipt must match the committed receipt. A qualifying rebuild is a no-op in the promotion CLI; it does not repair or reissue metadata.
+
+Rollback uses the active receipt and history from the same Tracker commit. Commit accepted release state before attempting rollback; do not override the canonical paths or edit generated receipts as a workaround. The working copies must agree with the committed files, both predecessor fields must match a unique history entry, and its gitlink must equal its accepted data SHA. A refusal leaves the receipt, index and search manifest unchanged. A successful rollback still needs the normal final artifact checks before deployment.

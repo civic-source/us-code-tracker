@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { ok, err, type Result } from '@civic-source/types';
+import { ok, err, type Result, type PublicationReceipt } from '@civic-source/types';
 import { trackedBuildGit } from '../../apps/web/src/lib/tracked-build-git.js';
+
+import { trustedActivePublication, trustedTrackerHead } from './trusted-publication-state.js';
 
 type Candidate = { commitSha: string; treeSha: string; tagName: string };
 type TitlePolicy = { title: string; memberSha256: string; inventorySha256: string; owners: number };
@@ -9,7 +10,7 @@ type Policy = {
   repository: 'civic-source/us-code'; release: string; publisherManifestSha256: string;
   transformerRecipeSha256: string; verifierRecipeSha256: string; evidenceSha256: string; titles: TitlePolicy[];
 };
-type Admission = { kind: 'unchanged-legacy' } | { kind: 'complete-source-to-data'; evidenceSha256: string };
+type Admission = { kind: 'unchanged-legacy'; receipt: PublicationReceipt } | { kind: 'complete-source-to-data'; evidenceSha256: string };
 const SHA = /^[a-f0-9]{64}$/;
 const GIT = /^[a-f0-9]{40}$/;
 const TAG = /^pl-\d+-\d+(?:not\d+)*$/;
@@ -78,10 +79,7 @@ function actualTitles(data: string, candidate: Candidate): string[] {
 }
 
 function checkRecordedEvidence(tracker: string, data: string, candidate: Candidate): Admission {
-  const root = realpathSync(tracker);
-  if (trackedBuildGit(root, ['rev-parse', '--show-toplevel']).trim() !== root) throw new Error('Trusted tracker checkout required');
-  const head = trackedBuildGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
-  if (!GIT.test(head)) throw new Error('Trusted tracker commit required');
+  const { root, head } = trustedTrackerHead(tracker);
   const prefix = `${head}:data/source-admission/${candidate.tagName}`;
   const trusted = policy(trackedBuildGit(root, ['cat-file', 'blob', `${prefix}.policy.json`]));
   if (trusted.release !== candidate.tagName) throw new Error('Source coverage policy does not match candidate release');
@@ -97,14 +95,18 @@ function checkRecordedEvidence(tracker: string, data: string, candidate: Candida
 }
 
 /** Source-to-data admission only. Final-render readback and package acceptance are separate gates. */
-export function checkedSourceRelease(tracker: string, data: string, candidate: Candidate): Result<Admission> {
+export function checkedSourceRelease(tracker: string, data: string, candidate: Candidate, receiptPath?: string): Result<Admission> {
   try {
     if (!TAG.test(candidate.tagName) || !GIT.test(candidate.commitSha) || !GIT.test(candidate.treeSha)
         || trackedBuildGit(data, ['rev-parse', '--verify', `${candidate.commitSha}^{tree}`]).trim() !== candidate.treeSha) {
       throw new Error('Source admission requires the exact resolved release commit and tree');
     }
     if (candidate.commitSha === LEGACY.commitSha && candidate.treeSha === LEGACY.treeSha && candidate.tagName === LEGACY.tagName) {
-      return ok({ kind: 'unchanged-legacy' });
+      const { receipt } = trustedActivePublication(tracker, receiptPath);
+      if (receipt.acceptedDataCommitSha !== LEGACY.commitSha || receipt.acceptedDataTag !== LEGACY.tagName) {
+        throw new Error('Legacy exception only allows the same currently published edition');
+      }
+      return ok({ kind: 'unchanged-legacy', receipt });
     }
     return ok(checkRecordedEvidence(tracker, data, candidate));
   } catch (error: unknown) {

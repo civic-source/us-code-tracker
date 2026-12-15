@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as buildGit from '../../apps/web/src/lib/tracked-build-git.js';
 import { checkedSourceRelease } from '../lib/source-release-admission.js';
 
 const release = 'pl-119-154';
@@ -64,6 +65,40 @@ function publishTestPolicy(tracker: string, candidate: { commitSha: string; tree
 }
 
 describe('independently pinned source release coverage', () => {
+  it('allows the old exact corpus only as an unchanged currently published rebuild', () => {
+    fixtures((tracker, data, newer) => {
+      const legacy = { tagName: 'pl-119-142', commitSha: '7297bf86fe00c0f850e1da9df5af5a03383fea70',
+        treeSha: '62bd969eefa501b0bb324f37e23e284603488ff8' };
+      const actualGit = buildGit.trackedBuildGit;
+      // Only stand in for the large pinned data object; the Tracker receipt, gitlinks and index are real Git objects.
+      const mock = vi.spyOn(buildGit, 'trackedBuildGit').mockImplementation((directory, args, maximum) =>
+        directory === data && args.join(' ') === `rev-parse --verify ${legacy.commitSha}^{tree}`
+          ? legacy.treeSha + '\n' : actualGit(directory, args, maximum));
+      const dir = join(tracker, 'apps/web/public');
+      mkdirSync(dir, { recursive: true });
+      const writeState = (active: typeof newer) => {
+        writeFileSync(join(dir, 'publication-receipt.json'), JSON.stringify({
+          publicationId: `pub-${active.tagName}-${active.commitSha.slice(0, 12)}`,
+          acceptedDataCommitSha: active.commitSha, acceptedDataTag: active.tagName,
+          trackerSubmodulePinSha: active.commitSha, trackerBuildCommitSha: git(tracker, 'rev-parse', 'HEAD'),
+          promotedAt: '2026-12-15T14:30:00Z', validationPassed: true, requiredScopesComplete: true,
+          manifestDigest: 'a'.repeat(64),
+        }));
+        git(tracker, 'add', 'apps/web/public/publication-receipt.json');
+        git(tracker, 'update-index', '--add', '--cacheinfo', `160000,${active.commitSha},apps/web/content-data`);
+        commit(tracker);
+      };
+      try {
+        writeState(legacy);
+        expect(checkedSourceRelease(tracker, data, legacy)).toMatchObject({ ok: true, value: { kind: 'unchanged-legacy' } });
+        git(tracker, 'update-index', '--cacheinfo', `160000,${newer.commitSha},apps/web/content-data`);
+        expect(checkedSourceRelease(tracker, data, legacy).ok).toBe(false);
+        writeState(newer);
+        expect(checkedSourceRelease(tracker, data, legacy).ok).toBe(false);
+      } finally { mock.mockRestore(); }
+    });
+  });
+
   it('refuses a new release with no Tracker-committed trust policy, including a worktree-only policy', () => {
     fixtures((tracker, data, candidate) => {
       expect(checkedSourceRelease(tracker, data, candidate).ok).toBe(false);

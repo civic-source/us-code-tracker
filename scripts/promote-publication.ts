@@ -21,6 +21,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify, parseArgs } from 'node:util';
 import { checkedSourceRelease } from './lib/source-release-admission.js';
+import { trustedPredecessor } from './lib/trusted-publication-state.js';
 
 import {
   PublicationReceiptSchema,
@@ -417,8 +418,9 @@ export async function promoteValidatedDataCandidate(
 
   const candidate = validation.value;
   if (options.requireSourceAdmission) {
-    const admission = checkedSourceRelease(options.trackerRepoPath, options.dataRepoPath, candidate);
+    const admission = checkedSourceRelease(options.trackerRepoPath, options.dataRepoPath, candidate, options.receiptPath);
     if (!admission.ok) return admission;
+    if (admission.value.kind === 'unchanged-legacy') return ok(admission.value.receipt);
   }
   let trackerBuildCommitSha = '0'.repeat(40);
   try {
@@ -695,44 +697,11 @@ export async function rollbackToPredecessorPublication(options: {
 }): Promise<Result<PublicationReceipt>> {
   const receiptPath =
     options.receiptPath ?? join(options.trackerRepoPath, 'apps/web/public/publication-receipt.json');
-  const historyPath =
-    options.historyPath ?? join(options.trackerRepoPath, 'apps/web/public/publication-history.json');
-
-  const current = await loadPublicationReceipt(receiptPath);
-  if (!current) {
-    return err(new Error('No active publication receipt found to roll back from'));
-  }
-
-  if (!current.predecessorPublicationId && !current.predecessorDataCommitSha) {
-    return err(new Error(`Publication ${current.publicationId} has no recorded predecessor to roll back to`));
-  }
-
-  if (
-    current.predecessorPublicationId === current.publicationId &&
-    current.predecessorDataCommitSha === current.acceptedDataCommitSha
-  ) {
-    return err(
-      new Error(`Publication ${current.publicationId} points to itself as predecessor; cannot roll back`)
-    );
-  }
-
-  const history = await loadPublicationHistory(historyPath);
-  const predecessor = [...history]
-    .reverse()
-    .find(
-      (h) =>
-        h.publicationId !== current.publicationId &&
-        h.acceptedDataCommitSha !== current.acceptedDataCommitSha &&
-        (h.publicationId === current.predecessorPublicationId ||
-          h.acceptedDataCommitSha === current.predecessorDataCommitSha)
-    );
-
-  if (!predecessor) {
-    return err(
-      new Error(
-        `Predecessor publication ${current.predecessorPublicationId ?? current.predecessorDataCommitSha} not found in publication history`
-      )
-    );
+  let predecessor: PublicationReceipt;
+  try {
+    predecessor = trustedPredecessor(options.trackerRepoPath, options.receiptPath, options.historyPath);
+  } catch (error: unknown) {
+    return err(new Error('Rollback requires the exact committed active publication and predecessor', { cause: error }));
   }
 
   await syncSubmoduleWorkingTree(
