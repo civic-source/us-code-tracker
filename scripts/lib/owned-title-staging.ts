@@ -88,7 +88,18 @@ function reconcile(text: string, options: OwnedTitleOptions, records: OwnedRecor
   if (rows.size) throw new Error('Publisher inventory does not cover all compiled owners');
 }
 
-async function writeCompleteCandidate(out: string, content: string): Promise<void> {
+type ScratchCleanup = 'complete' | 'pending';
+
+async function clearScratch(path: string): Promise<ScratchCleanup> {
+  try {
+    await rm(path, { recursive: true });
+    return 'complete';
+  } catch {
+    return 'pending';
+  }
+}
+
+async function writeCompleteCandidate(out: string, content: string): Promise<ScratchCleanup> {
   const parent = dirname(out);
   const fs = await statfs(parent, { bigint: true });
   if (fs.bavail * fs.bsize < BigInt(Buffer.byteLength(content)) + OUTPUT_RESERVE) throw new Error('Insufficient candidate output space');
@@ -98,9 +109,12 @@ async function writeCompleteCandidate(out: string, content: string): Promise<voi
     await writeFile(tmp, content, { flag: 'wx', mode: 0o600 });
     // A link exposes the complete candidate atomically and refuses to replace a previous one.
     await link(tmp, out);
-  } finally {
-    await rm(privateDir, { recursive: true });
+  } catch (error: unknown) {
+    await clearScratch(privateDir);
+    throw error;
   }
+  // A cleanup failure cannot uncommit an already visible, fully written candidate.
+  return clearScratch(privateDir);
 }
 
 /** Create one immutable-by-convention local candidate artifact for a title, never a release. */
@@ -129,6 +143,6 @@ export async function stageOwnedTitle(options: StageOwnedTitleOptions) {
     schema: 'usct.owned-title-candidate/v1', state: 'candidate-only', provenance: result.value.provenance,
     evidence, counts, records,
   })}\n`;
-  await writeCompleteCandidate(output, payload);
-  return { sha256: digest(payload), bytes: Buffer.byteLength(payload), counts };
+  const cleanup = await writeCompleteCandidate(output, payload);
+  return { sha256: digest(payload), bytes: Buffer.byteLength(payload), counts, cleanup };
 }

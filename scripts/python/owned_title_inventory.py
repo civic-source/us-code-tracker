@@ -2,11 +2,14 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 NS = "{http://xml.house.gov/schemas/uslm/1.0}"
+MAX_XML_BYTES = 128 * 1024 * 1024
 CONTAINERS = {NS + name for name in (
     "chapter", "division", "level", "part", "subchapter", "subdivision", "subpart", "subtitle",
 )}
@@ -57,16 +60,28 @@ def disposition(identity, label, status, title_prefix, chapter, title):
     raise ValueError(f"Unclassified grouped record: {identity}")
 
 
+def read_source(source, pin):
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        raise ValueError("Invalid source XML digest pin")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with open(source, "rb", opener=lambda path, _: os.open(path, flags)) as xml:
+        metadata = os.fstat(xml.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("Source XML must be a regular file")
+        if metadata.st_size > MAX_XML_BYTES:
+            raise ValueError("Source XML is oversized")
+        data = xml.read(MAX_XML_BYTES + 1)
+    if len(data) > MAX_XML_BYTES:
+        raise ValueError("Source XML is oversized")
+    if len(data) != metadata.st_size or hashlib.sha256(data).hexdigest() != pin:
+        raise ValueError("Pinned source XML digest mismatch")
+    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", data, re.I):
+        raise ValueError("Unsupported XML declaration")
+    return data
+
+
 def source_inventory(source, pin, title, release):
-    with source.open("rb") as xml:
-        if hashlib.file_digest(xml, "sha256").hexdigest() != pin:
-            raise ValueError("Pinned source XML digest mismatch")
-        xml.seek(0)
-        data = xml.read(128 * 1024 * 1024 + 1)
-    if len(data) > 128 * 1024 * 1024 or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", data, re.I):
-        raise ValueError("Unsupported XML size or declaration")
-    if hashlib.sha256(data).hexdigest() != pin:
-        raise ValueError("Source bytes changed during inventory")
+    data = read_source(source, pin)
     root = ET.fromstring(data.decode("utf-8"))
     if root.tag != NS + "uscDoc":
         raise ValueError("Unexpected OLRC namespace")

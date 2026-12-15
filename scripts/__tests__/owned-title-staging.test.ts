@@ -2,8 +2,19 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { stageOwnedTitle, type StageOwnedTitleOptions } from '../lib/owned-title-staging.js';
+
+const fsMock = vi.hoisted(() => ({ failScratchCleanup: false }));
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, rm: (...args: Parameters<typeof real.rm>) => {
+    if (fsMock.failScratchCleanup && String(args[0]).includes('.owned-title-stage-')) {
+      return Promise.reject(new Error('Simulated scratch cleanup failure'));
+    }
+    return real.rm(...args);
+  } };
+});
 
 const fixed = '2026-12-15T00:00:00.000Z';
 const release = 'PL 119-154';
@@ -71,6 +82,19 @@ describe('candidate-only owner staging', () => {
       await expect(stageOwnedTitle(options)).rejects.toThrow(/inventory/i);
       await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
     }, manifest);
+  });
+
+  it('reports a committed candidate even when scratch cleanup fails', async () => {
+    await fixture(async options => {
+      fsMock.failScratchCleanup = true;
+      try {
+        const receipt = await stageOwnedTitle(options);
+        const candidate = await readFile(options.output);
+        expect(receipt).toMatchObject({ sha256: digest(candidate), cleanup: 'pending' });
+      } finally {
+        fsMock.failScratchCleanup = false;
+      }
+    });
   });
 
   it('refuses unpinned inventory even if its contents would otherwise match', async () => {
