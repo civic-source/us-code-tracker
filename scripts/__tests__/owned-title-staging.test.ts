@@ -39,16 +39,16 @@ const inventory = {
   ],
 };
 
-async function fixture(run: (options: StageOwnedTitleOptions) => Promise<void>, manifest: unknown = inventory) {
+async function fixture(run: (options: StageOwnedTitleOptions) => Promise<void>, manifest: unknown = inventory, xmlText = source) {
   const dir = await mkdtemp(join(tmpdir(), 'owned-stage-test-'));
   try {
     const xml = join(dir, 'source.xml');
     const inventoryPath = join(dir, 'inventory.json');
     const output = join(dir, 'candidate.json');
     const text = JSON.stringify(manifest);
-    await Promise.all([writeFile(xml, source), writeFile(inventoryPath, text)]);
+    await Promise.all([writeFile(xml, xmlText), writeFile(inventoryPath, text)]);
     await run({ xml, inventory: inventoryPath, output, title: '26', release, generatedAt: fixed,
-      sourceSha256: digest(source), inventorySha256: digest(text) });
+      sourceSha256: digest(xmlText), inventorySha256: digest(text) });
   } finally {
     await rm(dir, { recursive: true });
   }
@@ -96,6 +96,20 @@ describe('candidate-only owner staging', () => {
       expect(next.records[0]?.bodyMarkdown).toContain('  First lead.\n\n  Second lead.');
       expect(next.provenance.bodyProfile).toBe('source-fidelity-v1');
     });
+  });
+
+  it.each([
+    ['mixed direct content in a numbered successor',
+      '<paragraph><num>(1)</num><chapeau>Lead.</chapeau><content>Distinct obligation.</content></paragraph>',
+      /competing operative content/i],
+    ['subsequent unrepresented direct content',
+      '<content><p>Closing condition.</p></content>', /unsupported successor: content/i],
+  ])('does not stage a title while losing %s', async (_label, extra, reason) => {
+    const edited = source.replace('Second lead.</chapeau></subsection>', `Second lead.</chapeau>${extra}</subsection>`);
+    await fixture(async options => {
+      await expect(stageOwnedTitle({ ...options, bodyProfile: 'source-fidelity-v1' })).rejects.toThrow(reason);
+      await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
+    }, { ...inventory, sourceSha256: digest(edited) }, edited);
   });
 
   it('reports a committed candidate even when scratch cleanup fails', async () => {

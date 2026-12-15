@@ -73,6 +73,14 @@ function extractContent(children: unknown[]): string {
   return '';
 }
 
+function extractCandidateLead(children: unknown[]): string {
+  const contents = findElements(children, USLM_ELEMENTS.content);
+  if (contents.length > 1 || (contents.length === 1 && findElements(children, USLM_ELEMENTS.chapeau).length > 0)) {
+    throw new Error('Source owner has competing operative content fields');
+  }
+  return extractContent(children);
+}
+
 /** Extract tables attached directly inside a node's immediate chapeau/content element */
 function extractContentChapeauTables(itemChildren: unknown[], pathPrefix: string): StructuredTable[] {
   const directTableNodes: unknown[] = [];
@@ -136,7 +144,8 @@ function walkListElements(
     const marker = extractMarker(itemChildren);
     const paragraphs = preserveChapeaux ? directChapeauParagraphs(itemChildren) : undefined;
     if (paragraphs && !marker) throw new Error('Repeated source chapeaux lack a numbered owner');
-    const text = [extractHeading(itemChildren), paragraphs ? '' : extractContent(itemChildren)].filter(Boolean).join(' ');
+    const lead = paragraphs ? '' : preserveChapeaux ? extractCandidateLead(itemChildren) : extractContent(itemChildren);
+    const text = [extractHeading(itemChildren), lead].filter(Boolean).join(' ');
     const childDepth = depth;
 
     if (marker || text) {
@@ -184,7 +193,7 @@ function renderSectionBody(sectionChildren: unknown[], preserveChapeaux = false,
 
   // Direct content under section (USLM 1.0 sections may have <content> without subsections)
   const group = preserveChapeaux ? directChapeauParagraphs(sectionChildren) : undefined;
-  const directContent = group?.join('\n\n') ?? extractContent(sectionChildren);
+  const directContent = group?.join('\n\n') ?? (preserveChapeaux ? extractCandidateLead(sectionChildren) : extractContent(sectionChildren));
   if (directContent) {
     lines.push(directContent);
     lines.push('');

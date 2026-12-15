@@ -18,6 +18,8 @@ function pair(note: NodeObject, before: unknown): NoteToken {
   const id = getAttributes(note)['@_id'] ?? '';
   const markerRef = findElements([before], 'ref')[0];
   const element = findElements([note], 'note')[0];
+  const first = element?.children.find(node => getElementName(node) !== null || normalizedSourceText([node]));
+  if (getElementName(first) !== 'num') throw new Error('Inline footnote marker must start its source definition');
   const num = findElements(element?.children ?? [], 'num')[0];
   const marker = normalizedSourceText(num?.children ?? []);
   const contents = (element?.children ?? []).filter(n => getElementName(n) !== 'num');

@@ -33,6 +33,11 @@ describe('source note ownership and citations', () => {
     expect(editorial).toContain('[1](#civic-fnref-fnOwned)');
   });
 
+  it('refuses a paired footnote whose marker does not start the source definition', () => {
+    const malformed = pair.replace('<num>1</num>Owner footnote.', 'Before <num>1</num> after.');
+    expect(() => render(malformed)).toThrow(/marker must start its source definition/i);
+  });
+
   it.each(['//other.invalid/us/pl/91/375', '/us/usc/t34/../t18/s1', '/us/usc/t34/%2e%2e/s1'])(
     'refuses an unqualified editorial link target: %s',
     (target) => {
