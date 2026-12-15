@@ -83,6 +83,23 @@ jobs:
       - name: Verify reader artifact excludes legacy comparisons
         run: node apps/web/scripts/verify-reader-artifact.mjs apps/web/dist
 
+      - name: Enforce the Pages package budget before upload
+        shell: bash
+        run: |
+          link="$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)"
+          if [[ -n "$link" ]]; then
+            echo "::error::Unexpected symbolic or hard link in Pages tree"
+            exit 1
+          fi
+          # Same Linux tar selection as the pinned upload-pages-artifact action.
+          # Count uncompressed bytes without writing a second copy of the package.
+          bytes="$(tar --dereference --hard-dereference --directory apps/web/dist -cf - --exclude=.git --exclude=.github --exclude='.[^/]*' . | wc -c)"
+          printf 'Uncompressed Pages tar bytes: %s\n' "$bytes"
+          if [[ "$bytes" -gt 1000000000 ]]; then
+            echo "::error::Uncompressed Pages tar is ${bytes} bytes, above the 1000000000-byte budget"
+            exit 1
+          fi
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

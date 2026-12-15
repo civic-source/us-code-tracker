@@ -460,3 +460,7 @@ ins.diff-add {
   .site-menu-toggle { margin-bottom: .75rem; }
   .site-menu-panel { position: static; max-height: none; padding: 0; border: 0; background: transparent; box-shadow: none; }
 }
+
+/* Keep a historical request from displaying current statute text while its module loads. */
+  html:not([data-historical-request]) [data-historical-slot] { display: none; }
+  html[data-historical-request] #current-statute-body { display: none; }
