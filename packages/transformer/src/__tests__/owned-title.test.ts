@@ -61,3 +61,39 @@ describe('owned title compile', () => {
     expect(compile(xml).ok).toBe(false);
   });
 });
+
+describe('admission preserves source identity and reader route uniqueness', () => {
+  it.each([
+    ['foreign prefixed section', title(singleton + compound
+      .replace('<section ', '<foreign:section xmlns:foreign="urn:test:foreign" ')
+      .replace('</section>', '</foreign:section>')), /namespace.*section/i],
+    ['foreign default chapter', title(singleton + compound).replace('<chapter ', '<chapter xmlns="urn:test:foreign" '), /namespace.*chapter/i],
+    ['foreign owner attribute', title(singleton.replace('id="s3"', 'xmlns:foreign="urn:test:foreign" foreign:id="s3"')), /qualified.*id/i],
+    ['foreign number element', title(singleton.replace('<num ', '<num xmlns="urn:test:foreign" ')), /namespace.*num/i],
+    ['unknown wrapper with valid sibling', title(singleton + '<opaque>' + compound + '</opaque>'), /unsupported section container: opaque/i],
+    ['reader collision Z then z', title(compound + record('/us/usc/t26/s1400z-1', '1400z-1', 'Alias', 'id="alias"')), /duplicate statute destination/i],
+    ['reader collision z then Z', title(record('/us/usc/t26/s1400z-1', '1400z-1', 'Alias', 'id="alias"') + compound), /duplicate statute destination/i],
+  ])('refuses %s without a partial result', (_label, xml, reason) => {
+    const result = compile(xml);
+    if (result.ok) throw new Error('Unexpected candidate');
+    expect(result.error.message).toMatch(reason);
+  });
+
+  it('retains a chapterless publisher section without inventing a destination', () => {
+    const chapterless = record('/us/usc/t26/s9500', '9500', 'Trust fund code', 'id="s9500"');
+    const xml = title(singleton).replace('</title>', `<subtitle identifier="/us/usc/t26/stI">${chapterless}</subtitle></title>`);
+    const result = compile(xml);
+    if (!result.ok) throw result.error;
+    expect(result.value.sections).toHaveLength(2);
+    expect(result.value.sections[1]).toMatchObject({
+      path: null, routeState: 'chapterless', owner: { chapterIdentifier: null, publisherId: 's9500' },
+    });
+  });
+
+  it('reports an absent status separately from an explicit publisher status', () => {
+    const uid = record('/us/usc/t26/s90', '90', 'Repealed', 'id="s90" status="repealed"');
+    const result = compile(title(singleton + uid));
+    if (!result.ok) throw result.error;
+    expect(result.value.sections.map(x => x.owner.statusEvidence)).toEqual(['unmarked', 'publisher-attribute']);
+  });
+});

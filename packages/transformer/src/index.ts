@@ -25,4 +25,4 @@ export { createLogger } from '@civic-source/shared';
 export { extractTextFromNodes, findElements, getAttributes, getElementName } from './xml-utils.js';
 
 export { compileOwnedTitle } from './owned-title.js';
-export type { OwnedTitle, OwnedTitleOptions } from './owned-title.js';
+export type { OwnedSection, OwnedTitle, OwnedTitleOptions } from './owned-title.js';

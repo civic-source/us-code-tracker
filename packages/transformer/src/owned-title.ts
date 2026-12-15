@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { parseUslmXml } from './parser.js';
+import { assertOwnerNamespaces, OWNED_CONTAINERS } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
 type Element = ReturnType<typeof findElements>[number];
@@ -11,19 +12,22 @@ type SourceOwner = {
   chapterIdentifier: string | null;
   label: string;
   status: SectionStatus;
+  statusEvidence: 'publisher-attribute' | 'unmarked';
 };
 type NoticeOwner = SourceOwner & { kind: 'range' | 'list'; members: string[] };
 export type OwnedTitle = {
   provenance: OwnedTitleOptions;
-  sections: Array<{ owner: SourceOwner; path: string; bodyMarkdown: string }>;
+  sections: OwnedSection[];
   notices: Array<{ owner: NoticeOwner; bodyMarkdown: string }>;
 };
+export type OwnedSection = { owner: SourceOwner; bodyMarkdown: string } & (
+  { routeState: 'chapter'; path: string } | { routeState: 'chapterless'; path: null }
+);
 export type OwnedTitleOptions = { title: string; release: string; generatedAt: string; sourceSha256: string };
 
 const TOKEN = '[0-9][A-Za-z0-9]*(?:[-–][A-Za-z0-9]+)*';
 const COORDINATE = new RegExp(`^${TOKEN}$`);
 const RANGE = new RegExp(`^(${TOKEN})\\.\\.\\.(${TOKEN})$`);
-const STRUCTURAL = new Set(['chapter', 'division', 'level', 'part', 'subchapter', 'subdivision', 'subpart', 'subtitle']);
 const NON_STRUCTURAL = new Set(['num', 'heading', 'subheading', 'note', 'notes', 'sourceCredit', 'toc']);
 const ANCESTRY = new Map([
   ['subtitle', 'st'], ['part', 'pt'], ['subpart', 'spt'], ['subchapter', 'sch'], ['division', 'div'],
@@ -42,6 +46,7 @@ function sourceTitle(xml: string, options: OwnedTitleOptions): Element {
   if (new Date(options.generatedAt).toISOString() !== options.generatedAt) throw new Error('Expected fixed generation timestamp');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   if (createHash('sha256').update(xml).digest('hex') !== options.sourceSha256) throw new Error('Pinned source digest mismatch');
+  assertOwnerNamespaces(xml);
   const parsed = parseUslmXml(xml);
   if (!parsed.ok) throw parsed.error;
   const doc = one(parsed.value.root, 'uscDoc');
@@ -58,11 +63,13 @@ function sectionOwner(el: Element, title: string, chapter: Chapter | null): Sour
   const identifier = el.attrs['@_identifier'] ?? '';
   const publisherId = el.attrs['@_id'] ?? '';
   const label = one(el.children, 'num').attrs['@_value'] ?? '';
-  const status = SectionStatusSchema.safeParse(el.attrs['@_status'] ?? 'active');
+  const stated = el.attrs['@_status'];
+  const status = SectionStatusSchema.safeParse(stated ?? 'active');
   if (!identifier.startsWith(`${title}/s`) || !label || !publisherId || !status.success) {
     throw new Error(`Unsupported publisher owner or status: ${identifier}`);
   }
-  return { identifier, publisherId, label, status: status.data, chapterIdentifier: chapter?.identifier ?? null };
+  return { identifier, publisherId, label, status: status.data, chapterIdentifier: chapter?.identifier ?? null,
+    statusEvidence: stated === undefined ? 'unmarked' : 'publisher-attribute' };
 }
 
 function group(owner: SourceOwner, prefix: string): NoticeOwner {
@@ -120,7 +127,7 @@ function* sections(nodes: unknown[], ctx: Context): Generator<SourceEntry> {
     const el = findElements([node], kind)[0];
     if (!el) continue;
     if (kind === 'section') yield { element: el, chapter: ctx.chapter };
-    else if (STRUCTURAL.has(kind)) yield* sections(el.children, containerContext(kind, el, ctx));
+    else if (OWNED_CONTAINERS.has(kind)) yield* sections(el.children, containerContext(kind, el, ctx));
     else if (containsSection(el.children)) throw new Error(`Unsupported section container: ${kind}`);
   }
 }
@@ -139,11 +146,17 @@ function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOpt
     state.notices.push({ owner: grouped, bodyMarkdown: generateSectionBody(entry.element.children) });
     return;
   }
-  const chapter = (entry.chapter?.number ?? '0').replaceAll('–', '-');
+  const bodyMarkdown = generateSectionBody(entry.element.children);
+  if (!entry.chapter) {
+    state.sections.push({ owner, path: null, routeState: 'chapterless', bodyMarkdown });
+    return;
+  }
+  const chapter = entry.chapter.number.replaceAll('–', '-');
   const path = buildSectionPath(options.title, chapter, label.replaceAll('–', '-'));
-  if (state.destinations.has(path)) throw new Error(`Duplicate statute destination: ${path}`);
-  state.destinations.add(path);
-  state.sections.push({ owner, path, bodyMarkdown: generateSectionBody(entry.element.children) });
+  const routeKey = path.toLowerCase();
+  if (state.destinations.has(routeKey)) throw new Error(`Duplicate statute destination: ${path}`);
+  state.destinations.add(routeKey);
+  state.sections.push({ owner, path, routeState: 'chapter', bodyMarkdown });
 }
 
 /** Compile admitted owners separately from editorial groups. Does not publish data. */
