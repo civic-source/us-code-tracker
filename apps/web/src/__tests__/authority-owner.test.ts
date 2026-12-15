@@ -8,7 +8,7 @@ describe('citation-keyed authority binding', () => {
     const original = owner('title-18/chapter-47/section-1001', 18, '1001');
     const owners = indexAuthorityOwners([original]);
     expect(ownedAuthorityKey(owners, original)).toBe('title-18/section-1001');
-    expect(ownedAuthorityKey(owners, { ...original, id: 'different-source' })).toBeNull();
+    expect(ownedAuthorityKey(owners, { data: { ...original.data } })).toBeNull();
   });
 
   it('does not attach shared case, regulation or refresh sidecars to either of two owners', () => {
