@@ -417,8 +417,7 @@ describe('annotationToYaml', () => {
       }],
     });
     expect(yaml).toContain('targetSection: "18 U.S.C. 111"');
-    expect(yaml).toContain('cases:');
-    expect(yaml).toContain('  - caseName: "Doe v. United States"');
+    expect(yaml).toContain('\ncases:\n  - caseName: "Doe v. United States"\n');
     expect(yaml).toContain('    court: "SCOTUS"');
     expect(yaml).toContain('    sourceUrl: "https://www.courtlistener.com/opinion/12345/"');
     expect(yaml).toContain('    impact: "interpretation"');
@@ -516,6 +515,15 @@ describe('annotationToYaml', () => {
       }],
     });
     expect(readScalar(yaml, 'date')).toBe(date);
+  });
+
+  it('serializes zero cases as an explicit YAML array', () => {
+    const yaml = annotationToYaml({
+      targetSection: '1 U.S.C. 1',
+      lastSyncedET: '2025-06-15T12:00:00.000Z',
+      cases: [],
+    });
+    expect(yaml).toMatch(/^cases: \[\]$/m);
   });
 
   it('escapes an untrusted targetSection containing a quote', () => {
