@@ -1,5 +1,6 @@
 import type { ImplementingRegulation, SourceRefreshMeta } from '@civic-source/types';
 import type { CaseAnnotation } from './types';
+import { isAcceptedCurrentRelease } from './accepted-release-context';
 
 interface InspectorAuthority {
   annotations?: CaseAnnotation[];
@@ -9,6 +10,10 @@ interface InspectorAuthority {
 }
 
 export function enhanceReaderInspector(): void {
+  const requested = new URLSearchParams(window.location.search).get('release')?.trim();
+  const accepted = document.querySelector<HTMLMetaElement>('meta[name="accepted-release"]')?.content;
+  if (requested && (!accepted || !isAcceptedCurrentRelease(requested, accepted))) return;
+
   const details = document.querySelector<HTMLDetailsElement>('details[data-reader-inspector]');
   const slot = details?.querySelector<HTMLElement>('[data-inspector-panel]');
   const status = details?.querySelector<HTMLElement>('[data-inspector-status]');
@@ -19,7 +24,7 @@ export function enhanceReaderInspector(): void {
     if (started) return;
     started = true;
     try {
-      const { uscTitle, uscSection, authority } = details.dataset;
+      const { uscTitle, uscSection, authority, relationshipTag } = details.dataset;
       if (!uscTitle || !uscSection) throw new Error('Missing Inspector route coordinates');
       const [{ mount }, { default: Inspector }] = await Promise.all([
         import('svelte'),
@@ -33,7 +38,7 @@ export function enhanceReaderInspector(): void {
           regulations: props.regulations,
           annotationRefreshStatus: props.annotationRefreshStatus,
           regulationRefreshStatus: props.regulationRefreshStatus,
-          uscTitle, uscSection, sectionId: uscSection, embedded: true,
+          uscTitle, uscSection, sectionId: uscSection, embedded: true, relationshipTag,
         },
       });
       status.remove();

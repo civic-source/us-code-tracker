@@ -90,12 +90,21 @@ try {
   await open(normal + '?release=pl-119-9999');
   await waitFor('unknown edition error', 'document.querySelector("[data-historical-release-viewer] [role=alert]")?.textContent.includes("Snapshot Unavailable")');
   assert.equal(await inspect(`(${visible})("current-statute-body")`), false);
+  const repealed = stat + 'section-1009/';
+  const repealVisible = '[...document.querySelectorAll("[data-current-edition] [role=status]")].some(e => e.innerText.includes("This section has been repealed.") && e.getClientRects().length > 0)';
+  await open(repealed);
+  assert.equal(await inspect(repealVisible), true, 'Current edition keeps its repeal notice');
+  await open(repealed + '?release=pl-119-9999');
+  await waitFor('unknown edition error for a repealed section', '!!document.querySelector("[data-historical-release-viewer] [role=alert]")');
+  assert.equal(await inspect(repealVisible), false, 'Historical requests must not display the current repeal status');
   await send('Network.enable');
   await send('Network.setCacheDisabled', { cacheDisabled: true });
   await send('Network.setBlockedURLs', { urls: ['*/_astro/*.js'] });
   await open(normal + '?release=pl-119-73');
   assert.equal(await inspect(`(${visible})("current-statute-body")`), false);
   assert.equal(await inspect('!!document.querySelector("[data-historical-slot] a[href*=\'uscode.house.gov\']")'), true);
+  await open(repealed + '?release=pl-119-73');
+  assert.equal(await inspect(repealVisible), false, 'Historical module failure must not show current repeal status');
   await send('Network.setBlockedURLs', { urls: [] });
 
   for (const width of [1280, 360]) {

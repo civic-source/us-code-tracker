@@ -32,6 +32,12 @@ export async function getStaticPaths() {
     regulationsMap.set(reg.id, reg);
   }
 
+  const ownerCounts = new Map<string, number>();
+  for (const { data } of entries) {
+    const key = `${data.usc_title}/${data.usc_section}`.toLowerCase();
+    ownerCounts.set(key, (ownerCounts.get(key) ?? 0) + 1);
+  }
+
   const navigation = sectionNavigation(entries);
   if (!navigation.ok) throw navigation.error;
   return entries.map((entry) => {
@@ -88,6 +94,7 @@ export async function getStaticPaths() {
         annotationRefreshStatus,
         sectionRegulations,
         regulationRefreshStatus,
+        uniqueRelationshipOwner: ownerCounts.get(`${entry.data.usc_title}/${entry.data.usc_section}`.toLowerCase()) === 1,
       },
     };
   });
@@ -102,6 +109,7 @@ const {
   annotationRefreshStatus,
   sectionRegulations = [],
   regulationRefreshStatus,
+  uniqueRelationshipOwner,
 } = Astro.props;
 const anchoredEntry = await withSubsectionAnchors(entry);
 if (!anchoredEntry.ok) throw anchoredEntry.error;
@@ -175,7 +183,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
       <a href={`${base}browse/title-${usc_title}/chapter-${chapter}/`}>Chapter {chapter} index</a>
     </nav>
     <article data-pagefind-body>
-      <header>
+      <header data-current-edition>
         <p data-pagefind-ignore>{classification} · Current through {current_through} · <a href={olrcUrl}>Official OLRC text</a></p>
         {currentSourceUnavailable && <h1>{classification}: {entry.data.title}</h1>}
       </header>
@@ -186,6 +194,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
     canonicalUrl: `https://civic-source.github.io${base}statute/${entry.id}/`,
   })} />
 
+      <div data-current-edition>
   <!-- Repealed / Reserved / Omitted / Transferred / Renumbered notices -->
   <!-- Each notice uses role="status", an icon, and explicit text label alongside color for colorblind accessibility -->
   {isRepealed && (
@@ -243,6 +252,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
     </div>
   )}
 
+      </div>
       {(String(usc_title) === '18' && ['111', '1001'].includes(String(usc_section))) && (
         <aside data-source-correction data-pagefind-ignore class="not-prose mb-6 rounded-lg border border-amber-600 p-4 text-sm" aria-label="Historical source correction">
           <strong>Historical source correction</strong>
@@ -257,7 +267,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
       )}
       <noscript><p data-pagefind-ignore>Without JavaScript, the release query cannot select another edition. This is the {current_through} reader. <a href="https://uscode.house.gov/download.html">Official editions</a>.</p></noscript>
       <div data-pagefind-ignore data-historical-slot data-usc-title={usc_title} data-usc-section={usc_section} data-current-release={current_through} data-accepted-data-tag={publicationReceipt.acceptedDataTag}>
-        <p data-history-pending role="status">Opening the requested historical edition…</p>
+        <p data-history-pending role="status">If this edition does not load, use the links below. Current text is not a substitute for another edition.</p>
         <p data-history-fallback><a href="https://uscode.house.gov/download.html">Official editions</a> · <a href="?">Return to the current edition</a></p>
       </div>
       <div
@@ -286,6 +296,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
         {prevSection && nextSection && ' · '}
         {nextSection && <a rel="next" href={`${base}statute/${nextSection.id}/`}>Next: § {nextSection.data.usc_section}</a>}
       </nav>
+      <div data-current-edition>
       <!-- Keep old reader bookmarks useful, without bundling comparison data. -->
       <div id="diff-viewer" data-pagefind-ignore class="not-prose mt-8 scroll-mt-20">
         {currentSourceUnavailable ? (
@@ -367,11 +378,12 @@ const releaseDisplay = getCurrentReleaseDisplay();
         </div>
       )}
 
-      <details id="statute-inspector" data-reader-inspector data-pagefind-ignore data-usc-title={usc_title} data-usc-section={usc_section} data-authority={inspectorAuthority}>
+      <details id="statute-inspector" data-reader-inspector data-pagefind-ignore data-usc-title={usc_title} data-usc-section={usc_section} data-authority={inspectorAuthority} data-relationship-tag={uniqueRelationshipOwner ? publicationReceipt.acceptedDataTag : undefined}>
         <summary>Authority Inspector</summary>
         <p data-inspector-status>Interactive tools require JavaScript. <a href={olrcUrl}>Official text</a></p>
         <div data-inspector-panel></div>
       </details>
+      </div>
     </article>
     <footer>
       <p>Independent, not affiliated with or endorsed by the U.S. government. <a href="https://uscode.house.gov/download.html">Official editions</a> · <a href={`${base}publication-receipt.json`}>Publication receipt</a></p>

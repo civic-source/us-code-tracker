@@ -105,9 +105,9 @@ jobs:
       - name: Measure exact Linux Pages tar stream
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          link="$(find apps/web/dist \( -type l -o -type f -links +1 \) -print -quit)"
-          if [[ -n "$link" ]]; then
-            echo "::error::Unexpected symbolic or hard link in Pages tree"
+          invalid="$(find apps/web/dist ! \( -type d -o \( -type f -links 1 \) \) -print -quit)"
+          if [[ -n "$invalid" ]]; then
+            echo "::error::Unexpected entry in Pages tree; only directories and single-link regular files are supported"
             exit 1
           fi
           bytes="$(tar --dereference --hard-dereference --directory apps/web/dist -cf - --exclude=.git --exclude=.github --exclude='.[^/]*' . | wc -c)"
