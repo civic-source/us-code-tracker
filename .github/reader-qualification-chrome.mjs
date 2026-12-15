@@ -64,8 +64,9 @@ async function open(path, { scripts = true, width = 1280 } = {}) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
   const url = new URL(path, site).href;
   const page = await send('Page.navigate', { url });
-  assert.ok(!page.errorText, page.errorText);
+  assert.ok(!page.errorText, `Opening ${path}: ${page.errorText}`);
   await waitFor(path, `location.href === ${JSON.stringify(url)} && document.readyState === "complete"`);
+  console.log(`Opened ${path} (${width}px, scripts ${scripts ? "on" : "off"})`);
 }
 const visible = '(id) => {const e=document.getElementById(id);return !!e && getComputedStyle(e).display !== "none"}';
 async function key(name, code, number) {

@@ -9,6 +9,7 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   ASTRO_TELEMETRY_DISABLED: '1'
+  READER_HOST_RULES: 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'
 
 defaults:
   run:
@@ -64,6 +65,20 @@ jobs:
           free -m
           df -BM .
 
+      - name: Verify Chrome can reach a loopback fixture before building
+        timeout-minutes: 2
+        run: |
+          testroot="$(mktemp -d)"
+          printf '<!doctype html><title>Local reader fixture</title><p>Local reader fixture</p>' > "$testroot/index.html"
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$testroot" > "$RUNNER_TEMP/reader-preflight.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:4173/ > /dev/null
+          google-chrome --headless --disable-background-networking --disable-extensions --no-first-run --no-proxy-server \
+            --host-resolver-rules="$READER_HOST_RULES" --user-data-dir="$RUNNER_TEMP/reader-preflight-chrome" \
+            --dump-dom http://127.0.0.1:4173/ 2> "$RUNNER_TEMP/reader-preflight-chrome.log" |
+            grep -F '<p>Local reader fixture</p>'
+
       - name: Build held reader on a cold runner
         id: build
         run: |
@@ -112,7 +127,7 @@ jobs:
           python3 -m http.server 4173 --bind 127.0.0.1 --directory "$testroot" > "$RUNNER_TEMP/reader-server.log" 2>&1 &
           server=$!
           google-chrome --headless --disable-background-networking --disable-extensions --no-first-run \
-            --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE localhost' \
+            --no-proxy-server --host-resolver-rules="$READER_HOST_RULES" \
             --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
             --user-data-dir="$RUNNER_TEMP/reader-chrome" about:blank > "$RUNNER_TEMP/reader-chrome.log" 2>&1 &
           browser=$!
