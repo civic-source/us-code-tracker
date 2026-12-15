@@ -20,6 +20,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { promisify, parseArgs } from 'node:util';
+import { checkedSourceRelease } from './lib/source-release-admission.js';
+import { trustedPredecessor } from './lib/trusted-publication-state.js';
 
 import {
   PublicationReceiptSchema,
@@ -48,13 +50,16 @@ export interface PromotePublicationOptions {
   historyPath?: string | undefined;
   updateSubmoduleWorkingTree?: boolean | undefined;
   nowIso?: string | undefined;
+  requireSourceAdmission?: boolean | undefined;
 }
 
 const GIT_EXEC_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
 async function gitExec(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  const { stdout } = await execFileAsync('git', ['--no-replace-objects', ...args], {
     cwd,
+    env,
     timeout: 30_000,
     maxBuffer: GIT_EXEC_MAX_BUFFER_BYTES,
   });
@@ -72,8 +77,8 @@ export async function validateDataCandidate(
   let commitSha: string;
   let treeSha: string;
   try {
-    commitSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', `${targetRef}^{commit}`]);
-    treeSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', `${targetRef}^{tree}`]);
+    commitSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', '--end-of-options', `${targetRef}^{commit}`]);
+    treeSha = await gitExec(dataRepoPath, ['rev-parse', '--verify', '--end-of-options', `${targetRef}^{tree}`]);
   } catch (e: unknown) {
     return err(
       new Error(
@@ -412,6 +417,11 @@ export async function promoteValidatedDataCandidate(
   }
 
   const candidate = validation.value;
+  if (options.requireSourceAdmission) {
+    const admission = checkedSourceRelease(options.trackerRepoPath, options.dataRepoPath, candidate, options.receiptPath);
+    if (!admission.ok) return admission;
+    if (admission.value.kind === 'unchanged-legacy') return ok(admission.value.receipt);
+  }
   let trackerBuildCommitSha = '0'.repeat(40);
   try {
     trackerBuildCommitSha = await gitExec(options.trackerRepoPath, ['rev-parse', 'HEAD']);
@@ -687,59 +697,34 @@ export async function rollbackToPredecessorPublication(options: {
 }): Promise<Result<PublicationReceipt>> {
   const receiptPath =
     options.receiptPath ?? join(options.trackerRepoPath, 'apps/web/public/publication-receipt.json');
-  const historyPath =
-    options.historyPath ?? join(options.trackerRepoPath, 'apps/web/public/publication-history.json');
-
-  const current = await loadPublicationReceipt(receiptPath);
-  if (!current) {
-    return err(new Error('No active publication receipt found to roll back from'));
+  let selection: ReturnType<typeof trustedPredecessor>;
+  try {
+    selection = trustedPredecessor(options.trackerRepoPath, options.receiptPath, options.historyPath);
+  } catch (error: unknown) {
+    return err(new Error('Rollback requires the exact committed active publication and predecessor', { cause: error }));
   }
-
-  if (!current.predecessorPublicationId && !current.predecessorDataCommitSha) {
-    return err(new Error(`Publication ${current.publicationId} has no recorded predecessor to roll back to`));
+  const { predecessor, checkout, current } = selection;
+  const target = predecessor.acceptedDataCommitSha;
+  try {
+    if (await gitExec(checkout, ['rev-parse', '--verify', `${target}^{commit}`]) !== target) {
+      throw new Error('Exact predecessor commit is not present in the reader checkout');
+    }
+    await gitExec(checkout, ['checkout', '--detach', target]);
+  } catch (error: unknown) {
+    return err(new Error('Rollback could not switch to the exact predecessor; receipt was not changed', { cause: error }));
   }
-
-  if (
-    current.predecessorPublicationId === current.publicationId &&
-    current.predecessorDataCommitSha === current.acceptedDataCommitSha
-  ) {
-    return err(
-      new Error(`Publication ${current.publicationId} points to itself as predecessor; cannot roll back`)
-    );
-  }
-
-  const history = await loadPublicationHistory(historyPath);
-  const predecessor = [...history]
-    .reverse()
-    .find(
-      (h) =>
-        h.publicationId !== current.publicationId &&
-        h.acceptedDataCommitSha !== current.acceptedDataCommitSha &&
-        (h.publicationId === current.predecessorPublicationId ||
-          h.acceptedDataCommitSha === current.predecessorDataCommitSha)
-    );
-
-  if (!predecessor) {
-    return err(
-      new Error(
-        `Predecessor publication ${current.predecessorPublicationId ?? current.predecessorDataCommitSha} not found in publication history`
-      )
-    );
-  }
-
-  await syncSubmoduleWorkingTree(
-    options.trackerRepoPath,
-    predecessor.trackerSubmodulePinSha
-  );
   try {
     await gitExec(options.trackerRepoPath, [
-      'update-index',
-      '--add',
-      '--cacheinfo',
-      `160000,${predecessor.trackerSubmodulePinSha},apps/web/content-data`,
+      'update-index', '--cacheinfo', `160000,${target},apps/web/content-data`,
     ]);
-  } catch {
-    // Ignore if running in non-git fixture dir
+  } catch (error: unknown) {
+    try {
+      await gitExec(checkout, ['checkout', '--detach', current.acceptedDataCommitSha]);
+    } catch (restoreError: unknown) {
+      return err(new AggregateError([error, restoreError],
+        'Rollback left the checkout out of sync; receipt was not changed'));
+    }
+    return err(new Error('Rollback could not stage the exact predecessor; receipt was not changed', { cause: error }));
   }
 
   await writeFile(receiptPath, JSON.stringify(predecessor, null, 2) + '\n', 'utf-8');
@@ -771,6 +756,7 @@ async function main() {
       dataRepoPath,
       targetRef: values.ref,
       receiptPath: values.receipt,
+      requireSourceAdmission: true,
     });
     if (!res.ok) {
       console.error(`Promotion rejected: ${res.error.message}`);

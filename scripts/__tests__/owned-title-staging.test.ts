@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +18,7 @@ vi.mock('node:fs/promises', async (original) => {
   } };
 });
 
+const execute = promisify(execFile);
 const fixed = '2026-12-15T00:00:00.000Z';
 const release = 'PL 119-154';
 const source = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0">'
@@ -82,6 +85,26 @@ describe('candidate-only owner staging', () => {
       await expect(stageOwnedTitle(options)).rejects.toThrow(/inventory/i);
       await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
     }, manifest);
+  });
+
+  it('stages the actual independent Python inventory from the same pinned XML', async () => {
+    await fixture(async options => {
+      const generated = await execute('python3', ['scripts/python/owned_title_inventory.py', '--xml', options.xml,
+        '--source-sha256', options.sourceSha256, '--title', options.title, '--release', options.release], { timeout: 10_000, maxBuffer: 128 * 1024 });
+      await writeFile(options.inventory, generated.stdout);
+      const result = await stageOwnedTitle({ ...options, inventorySha256: digest(generated.stdout) });
+      expect(result.counts).toEqual({ chapter: 1, chapterless: 1, range: 1, list: 0 });
+      const bytes = await readFile(options.output);
+      expect(digest(bytes)).toBe(result.sha256);
+      expect(bytes.toString()).toContain('Unrouted');
+    });
+  });
+
+  it('runs independent inventory input controls in the standard test runner', async () => {
+    const result = await execute('python3', ['-m', 'unittest', 'discover', '-s', 'scripts/python',
+      '-p', 'test_owned_title_inventory.py'], { timeout: 10_000, maxBuffer: 128 * 1024 });
+    expect(result.stderr).toMatch(/Ran [1-9]\d* tests?/);
+    expect(result.stderr).toContain('OK');
   });
 
   it('stages the explicit source-fidelity profile and keeps both lead paragraphs', async () => {

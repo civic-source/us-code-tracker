@@ -187,6 +187,62 @@ describe('USCT-033: Validated data-to-site publication handoff, pin update, and 
     }
 
     // 5. Roll back from Release 2 to Release 1 -> restores sha1 pin and receipt without moving tags
+    const trackerGit = (...args: string[]) => execFileAsync('git', args, { cwd: trackerRepo });
+    const receiptPath = join(trackerRepo, 'apps/web/public/publication-receipt.json');
+    const historyPath = join(trackerRepo, 'apps/web/public/publication-history.json');
+    const currentBytes = await readFile(receiptPath);
+    const validHistory = await readFile(historyPath);
+    await trackerGit('update-index', '--cacheinfo', `160000,${sha2},apps/web/content-data`);
+    const substituted = { ...promo1.value, acceptedDataCommitSha: 'd'.repeat(40),
+      trackerSubmodulePinSha: 'd'.repeat(40) };
+    await writeFile(historyPath, JSON.stringify([substituted, promo2.value]));
+    await trackerGit('add', 'apps/web/public');
+    await trackerGit('commit', '-qm', 'Record inconsistent historical entry');
+    // A corrected worktree file must never override the committed rollback authority.
+    await writeFile(historyPath, validHistory);
+    const rejectedRollback = await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo });
+    expect(rejectedRollback.ok).toBe(false);
+    expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+    expect(await readFile(receiptPath)).toEqual(currentBytes);
+
+    await writeFile(historyPath, JSON.stringify([substituted, promo2.value]));
+    expect((await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo })).ok).toBe(false);
+    expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+    expect(await readFile(receiptPath)).toEqual(currentBytes);
+
+    // A matching id and accepted SHA are insufficient if the stored gitlink disagrees.
+    await writeFile(historyPath, JSON.stringify([{ ...promo1.value, trackerSubmodulePinSha: 'd'.repeat(40) }, promo2.value]));
+    await trackerGit('add', 'apps/web/public');
+    await trackerGit('commit', '-qm', 'Record inconsistent historical gitlink');
+    expect((await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo })).ok).toBe(false);
+    expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+    expect(await readFile(receiptPath)).toEqual(currentBytes);
+
+    await writeFile(historyPath, validHistory);
+    await trackerGit('add', 'apps/web/public');
+    await trackerGit('commit', '-qm', 'Record accepted receipt and exact predecessor');
+    // A checkout failure must not leave the predecessor receipt active.
+    const sectionPath = join(submoduleDir, 'statutes', 'title-18', 'chapter-7', 'section-111.md');
+    await writeFile(sectionPath, 'Locally edited statute fixture');
+    const dirtyRollback = await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo });
+    expect(dirtyRollback.ok).toBe(false);
+    expect(await readFile(sectionPath, 'utf-8')).toBe('Locally edited statute fixture');
+    expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+    expect(await readFile(receiptPath)).toEqual(currentBytes);
+    await execFileAsync('git', ['restore', 'statutes/title-18/chapter-7/section-111.md'], { cwd: submoduleDir });
+
+    const lock = join(trackerRepo, '.git/index.lock');
+    await writeFile(lock, '', { flag: 'wx' });
+    try {
+      const lockedRollback = await rollbackToPredecessorPublication({ trackerRepoPath: trackerRepo });
+      expect(lockedRollback.ok).toBe(false);
+      expect(await getTrackerSubmodulePin(trackerRepo)).toBe(sha2);
+      expect(await getCheckedOutSubmoduleHead(trackerRepo)).toBe(sha2);
+      expect(await readFile(receiptPath)).toEqual(currentBytes);
+    } finally {
+      await rm(lock);
+    }
+
     const rollbackRes = await rollbackToPredecessorPublication({
       trackerRepoPath: trackerRepo,
     });
