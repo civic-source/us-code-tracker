@@ -1,8 +1,10 @@
 ---
 import { getCollection, render } from 'astro:content';
+import { resolve } from 'node:path';
 import { routeCoordinates } from '../../lib/citation-routes';
 import { sectionNavigation, sectionSourcePath } from '../../lib/section-navigation';
-import { withSubsectionAnchors } from '../../lib/anchored-entry';
+import { withSourceFootnoteLinks, withSubsectionAnchors } from '../../lib/anchored-entry';
+import { loadPublicationFootnotes } from '../../lib/publication-footnote-input';
 import {
   buildCourtListenerSearchUrl,
   buildOlrcSectionUrl,
@@ -38,6 +40,11 @@ export async function getStaticPaths() {
     regulationsMap.set(reg.id, reg);
   }
 
+  const footnotes = loadPublicationFootnotes({
+    trackerRoot: resolve('../..'),
+    entries: entries.map((entry) => ({ id: entry.id, body: entry.body, title: entry.data.usc_title, section: entry.data.usc_section })),
+  });
+  if (!footnotes.ok) throw footnotes.error;
   const navigation = sectionNavigation(entries);
   if (!navigation.ok) throw navigation.error;
   return entries.map((entry) => {
@@ -87,6 +94,7 @@ export async function getStaticPaths() {
       params: { slug: entry.id },
       props: {
         entry,
+        sourceFootnotes: footnotes.value.get(entry.id),
         chapterSiblings,
         prevChapterLast,
         nextChapterFirst,
@@ -101,6 +109,7 @@ export async function getStaticPaths() {
 
 const {
   entry,
+  sourceFootnotes,
   chapterSiblings,
   prevChapterLast,
   nextChapterFirst,
@@ -109,7 +118,9 @@ const {
   sectionRegulations = [],
   regulationRefreshStatus,
 } = Astro.props;
-const anchoredEntry = await withSubsectionAnchors(entry);
+const anchoredEntry = sourceFootnotes
+  ? await withSourceFootnoteLinks({ ...entry, sourceOwner: sourceFootnotes.proof.owner }, sourceFootnotes.proof, sourceFootnotes.pinned)
+  : await withSubsectionAnchors(entry);
 if (!anchoredEntry.ok) throw anchoredEntry.error;
 const { Content } = await render(anchoredEntry.value);
 

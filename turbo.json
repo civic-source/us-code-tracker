@@ -31,7 +31,9 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "public/diffs/manifest.json",
-        "public/diffs/changed-sections.json"
+        "public/diffs/changed-sections.json",
+        "build-inputs/source-footnotes/pin.json",
+        "build-inputs/source-footnotes/bundle.json"
       ]
     },
     "@civic-source/web#test": {
