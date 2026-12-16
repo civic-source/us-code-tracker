@@ -2,10 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
-test('appendix source inventory and candidate reconciliation reject owner drift', () => {
+test('appendix source inventory and candidate registry and reconciliation reject owner drift', () => {
   const cwd = fileURLToPath(new URL('../python/', import.meta.url));
   const result = spawnSync('python3', [
     '-B', '-m', 'unittest', 'test_appendix_owner_inventory', 'test_appendix_owner_reconciliation',
+    'test_appendix_candidate_registry',
   ], {
     cwd,
     encoding: 'utf8',
