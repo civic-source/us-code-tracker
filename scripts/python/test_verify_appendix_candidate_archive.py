@@ -105,11 +105,16 @@ class AppendixArchiveTests(unittest.TestCase):
             with self.subTest(n=n), self.assertRaises(ValueError):
                 self.verify(entries)
 
+    def test_real_notice_wrapper_may_be_excluded_from_search(self):
+        notice = self.entries[-1][1].replace(' data-pagefind-body', '')
+        proof = self.verify(self.entries[:-1]+[(NOTICE_PATH, notice)])
+        self.assertEqual(proof['ownerCount'], 4)
+
     def test_wrong_notice_wrappers_and_hidden_nesting(self):
         notice = self.entries[-1][1]
         for rendered in [
             notice.replace('id="main-content"', 'id="wrong"'),
-            notice.replace(' data-pagefind-body', ''),
+            notice.replace('<article data-pagefind-body>', '<section>').replace('</article>', '</section>'),
             notice.replace('<article data-pagefind-body>', '<article data-pagefind-body><section>').replace('</article>', '</section></article>'),
             notice.replace('<article data-pagefind-body>', '<svg><article data-pagefind-body>').replace('</article>', '</article></svg>'),
             notice.replace('<br>', '<br hidden>'),

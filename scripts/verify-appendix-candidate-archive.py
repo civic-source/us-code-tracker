@@ -74,8 +74,7 @@ class OwnerMarkup(HTMLParser):
             require(id_ == 'appendix-document-notice' and self.title_notice is None and not hidden
                     and push and tag == 'div' and self.reader_ancestors()
                     and [t for t,_,_ in self.stack[-3:]] == ['main','div','article']
-                    and self.stack[-3][1].get('id') == 'main-content'
-                    and self.stack[-1][0] == 'article' and 'data-pagefind-body' in self.stack[-1][1],
+                    and self.stack[-3][1].get('id') == 'main-content',
                     'Unexpected, hidden or duplicate notice target or wrong main reader wrapper')
             self.title_notice = fields
         depth = self.notice_depth()
