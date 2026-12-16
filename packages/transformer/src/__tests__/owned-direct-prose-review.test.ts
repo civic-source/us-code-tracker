@@ -25,7 +25,7 @@ describe('private gated direct prose renderer',()=>{
     if(!review.ok) throw review.error;
     expect(base.value.sections[0]!.bodyMarkdown).not.toContain('Second paragraph.');
     expect(review.value.baselineBodySha256).toBe(hash(base.value.sections[0]!.bodyMarkdown));
-    expect(review.value.bodyMarkdown).toMatch(/First paragraph\.\n{2,3}  Second paragraph\./);
+    expect(review.value.bodyMarkdown).toMatch(/First paragraph\.\n{2,3} {2}Second paragraph\./);
     expect(review.value.status).toBe('rendered-for-independent-review');
   });
   it('preserves one proof link and exactly one separated authored definition',()=>{
