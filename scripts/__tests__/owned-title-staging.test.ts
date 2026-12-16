@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { stageOwnedTitle, type StageOwnedTitleOptions } from '../lib/owned-title-staging.js';
+
+const fsMock = vi.hoisted(() => ({ failScratchCleanup: false }));
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, rm: (...args: Parameters<typeof real.rm>) => {
+    if (fsMock.failScratchCleanup && String(args[0]).includes('.owned-title-stage-')) {
+      return Promise.reject(new Error('Simulated scratch cleanup failure'));
+    }
+    return real.rm(...args);
+  } };
+});
+
+const fixed = '2026-12-15T00:00:00.000Z';
+const release = 'PL 119-154';
+const source = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0">'
+  + '<meta><docPublicationName>Online@119-154</docPublicationName></meta>'
+  + '<main><title identifier="/us/usc/t26"><num value="26">26</num>'
+  + '<chapter identifier="/us/usc/t26/ch1"><num value="1">1</num>'
+  + '<section id="one" identifier="/us/usc/t26/s1"><num value="1">1</num><heading>Tax imposed</heading></section>'
+  + '<section id="span" identifier="/us/usc/t26/s2...3" status="repealed"><num value="2 to 3">2 to 3</num><heading>Repealed</heading></section>'
+  + '</chapter><section id="unrouted" identifier="/us/usc/t26/s4"><num value="4">4</num><heading>Unrouted</heading></section>'
+  + '</title></main></uscDoc>';
+const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+const inventory = {
+  schema: 'usct.publisher-owner-inventory/v1', sourceSha256: digest(source), title: '26', release,
+  records: [
+    { publisherId: 'one', identifier: '/us/usc/t26/s1', chapterIdentifier: '/us/usc/t26/ch1',
+      label: '1', sourceStatus: null, disposition: 'chapter', path: 'statutes/title-26/chapter-1/section-1.md', members: null },
+    { publisherId: 'span', identifier: '/us/usc/t26/s2...3', chapterIdentifier: '/us/usc/t26/ch1',
+      label: '2 to 3', sourceStatus: 'repealed', disposition: 'range', path: null, members: ['2', '3'] },
+    { publisherId: 'unrouted', identifier: '/us/usc/t26/s4', chapterIdentifier: null,
+      label: '4', sourceStatus: null, disposition: 'chapterless', path: null, members: null },
+  ],
+};
+
+async function fixture(run: (options: StageOwnedTitleOptions) => Promise<void>, manifest: unknown = inventory) {
+  const dir = await mkdtemp(join(tmpdir(), 'owned-stage-test-'));
+  try {
+    const xml = join(dir, 'source.xml');
+    const inventoryPath = join(dir, 'inventory.json');
+    const output = join(dir, 'candidate.json');
+    const text = JSON.stringify(manifest);
+    await Promise.all([writeFile(xml, source), writeFile(inventoryPath, text)]);
+    await run({ xml, inventory: inventoryPath, output, title: '26', release, generatedAt: fixed,
+      sourceSha256: digest(source), inventorySha256: digest(text) });
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+}
+
+describe('candidate-only owner staging', () => {
+  it('writes one deterministic candidate containing routed, chapterless, and notice bodies', async () => {
+    await fixture(async options => {
+      const first = await stageOwnedTitle(options);
+      const next = await stageOwnedTitle({ ...options, output: options.output + '.replay.json' });
+      expect(first).toEqual(next);
+      const payload = await readFile(options.output);
+      expect(digest(payload)).toBe(first.sha256);
+      const candidate = JSON.parse(payload.toString()) as { state: string; records: Array<{ bodyMarkdown: string; path: string | null }> };
+      expect(candidate.state).toBe('candidate-only');
+      expect(candidate.records.map(row => row.path)).toEqual(['statutes/title-26/chapter-1/section-1.md', null, null]);
+      expect(candidate.records.map(row => row.bodyMarkdown)).toEqual([expect.stringContaining('Tax imposed'), expect.stringContaining('Unrouted'), expect.stringContaining('Repealed')]);
+      await expect(stageOwnedTitle(options)).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(await readFile(options.output)).toEqual(payload);
+    });
+  });
+
+  it.each([
+    ['missing owner', { ...inventory, records: inventory.records.slice(0, 2) }],
+    ['duplicate publisher ID', { ...inventory, records: [...inventory.records, inventory.records[0]!] }],
+    ['wrong chapter', { ...inventory, records: [{ ...inventory.records[0]!, chapterIdentifier: '/us/usc/t26/ch2' }, ...inventory.records.slice(1)] }],
+    ['notice given ordinary path', { ...inventory, records: [inventory.records[0]!, { ...inventory.records[1]!, path: 'statutes/title-26/chapter-1/section-3.md' }, inventory.records[2]!] }],
+    ['source status substituted', { ...inventory, records: inventory.records.map(row => ({ ...row, sourceStatus: 'active' })) }],
+  ])('refuses %s before writing any candidate output', async (_label, manifest) => {
+    await fixture(async options => {
+      await expect(stageOwnedTitle(options)).rejects.toThrow(/inventory/i);
+      await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
+    }, manifest);
+  });
+
+  it('reports a committed candidate even when scratch cleanup fails', async () => {
+    await fixture(async options => {
+      fsMock.failScratchCleanup = true;
+      try {
+        const receipt = await stageOwnedTitle(options);
+        const candidate = await readFile(options.output);
+        expect(receipt).toMatchObject({ sha256: digest(candidate), cleanup: 'pending' });
+      } finally {
+        fsMock.failScratchCleanup = false;
+      }
+    });
+  });
+
+  it('refuses unpinned inventory even if its contents would otherwise match', async () => {
+    await fixture(async options => {
+      await expect(stageOwnedTitle({ ...options, inventorySha256: 'a'.repeat(64) })).rejects.toThrow(/inventory.*digest/i);
+      await expect(readFile(options.output)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+});
