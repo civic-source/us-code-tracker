@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { repeatedDirectParagraphs, type PendingNote } from './direct-prose-run.js';
 import type { StructuredNote, StructuredTable } from '@civic-source/types';
 import { USLM_ELEMENTS, INDENT_PER_LEVEL, MAX_NESTING_DEPTH } from './constants.js';
 import { extractTextFromNodes, findElements, getElementName, extractHeading } from './xml-utils.js';
@@ -103,7 +104,8 @@ function walkListElements(
   children: unknown[],
   depth: number,
   lines: string[],
-  emittedTableFingerprints?: Set<string>
+  emittedTableFingerprints?: Set<string>,
+  repeatedNotes?: Map<string, PendingNote>,
 ): void {
   if (depth > MAX_NESTING_DEPTH) return;
 
@@ -139,11 +141,18 @@ function walkListElements(
       : [];
 
     const marker = extractMarker(itemChildren);
-    const text = [extractHeading(itemChildren), extractContent(itemChildren)].filter(Boolean).join(' ');
+    const direct = repeatedNotes ? repeatedDirectParagraphs(itemChildren, repeatedNotes) : undefined;
+    if (direct && !marker) throw new Error('Repeated direct prose requires a numbered list owner');
+    const text = [extractHeading(itemChildren), direct ? '' : extractContent(itemChildren)].filter(Boolean).join(' ');
     const childDepth = depth;
 
     if (marker || text) {
       lines.push(formatListItem(marker, text, childDepth));
+    }
+
+    if (direct) {
+      const indent = ' '.repeat((childDepth + 1) * INDENT_PER_LEVEL);
+      for (const paragraph of direct) lines.push('', indent + paragraph);
     }
 
     const chapeauTables = extractContentChapeauTables(itemChildren, `/section/${elemName}`);
@@ -155,12 +164,27 @@ function walkListElements(
       lines.push('');
     }
 
-    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints);
+    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints, repeatedNotes);
   }
 }
 
 /** Generate markdown body for a single section node (preserveOrder children) */
 export function generateSectionBody(sectionChildren: unknown[]): string {
+  return renderSectionBody(sectionChildren);
+}
+
+/** Candidate-only source-owned body. Production and retained-history renderers stay unchanged. */
+export function generateOwnedSectionBody(sectionChildren: unknown[], projectedIds: Set<string>): string {
+  if (findElements(sectionChildren, USLM_ELEMENTS.chapeau).length > 1) {
+    throw new Error('Repeated direct prose at section root is not qualified');
+  }
+  const notes = new Map<string, PendingNote>();
+  const result = renderSectionBody(sectionChildren, notes);
+  for (const id of notes.keys()) projectedIds.add(id);
+  return result;
+}
+
+function renderSectionBody(sectionChildren: unknown[], repeatedNotes?: Map<string, PendingNote>): string {
   const lines: string[] = [];
 
   // Section heading
@@ -180,7 +204,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
 
   // Walk nested list elements and in-place tables in document order
   const emittedTableFingerprints = new Set<string>();
-  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints);
+  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints, repeatedNotes);
 
   // Any remaining tables not already emitted in-place (USCT-010)
   const tables = extractStructuredTables(sectionChildren).filter(
@@ -217,12 +241,20 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
 
   // Notes
   const notes = findNoteElements(sectionChildren);
+  for (const [id, projected] of repeatedNotes ?? []) {
+    const matching = notes.filter(note => note.attrs['@_id'] === id && note.attrs['@_type'] === 'footnote');
+    if (matching.length !== 1 || matching[0]?.children !== projected.sourceChildren) {
+      throw new Error('Projected footnote definition is missing, duplicated, or not the same source node');
+    }
+  }
   if (notes.length > 0) {
     lines.push('');
     lines.push('## Notes');
     lines.push('');
     for (const note of notes) {
-      const text = extractTextFromNodes(note.children).trim();
+      const projected = note.attrs['@_type'] === 'footnote'
+        ? repeatedNotes?.get(note.attrs['@_id'] ?? '') : undefined;
+      const text = projected ? `\n${projected.definition}\n` : extractTextFromNodes(note.children).trim();
       if (text) lines.push(text);
     }
   }
