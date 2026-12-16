@@ -3,7 +3,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { err, ok, type Result } from '@civic-source/types';
 import { compileOwnedTitle, type OwnedTitleOptions } from './owned-title.js';
 import { getAttributes, getElementName } from './xml-utils.js';
-import { generateOwnedSectionBody } from './markdown-generator.js';
+import { generateOwnedSectionBody } from './review-direct-prose-adapter.js';
 import { parseUslmXml } from './parser.js';
 
 const USLM = 'http://xml.house.gov/schemas/uslm/1.0';

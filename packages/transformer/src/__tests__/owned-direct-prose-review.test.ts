@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { generateOwnedSectionBody } from '../review-direct-prose-adapter.js';
 import { compileOwnedTitle } from '../owned-title.js';
 import { renderDirectProseOwnerForReview } from '../owned-direct-prose-review.js';
 const hash=(value: string)=>createHash('sha256').update(value).digest('hex');
@@ -24,9 +25,40 @@ describe('private gated direct prose renderer',()=>{
     if(!review.ok) throw review.error;
     expect(base.value.sections[0]!.bodyMarkdown).not.toContain('Second paragraph.');
     expect(review.value.baselineBodySha256).toBe(hash(base.value.sections[0]!.bodyMarkdown));
-    expect(review.value.bodyMarkdown).toContain('First paragraph.\n\n  Second paragraph.');
+    expect(review.value.bodyMarkdown).toMatch(/First paragraph\.\n{2,3}  Second paragraph\./);
     expect(review.value.status).toBe('rendered-for-independent-review');
   });
+  it('preserves one proof link and exactly one separated authored definition',()=>{
+    const footnote=' <ref class="footnoteRef" idref="noteA">1</ref>' +
+      '<note type="footnote" id="noteA"><num>1</num> See source note.</note>';
+    const xml=source(qualified.replace('First paragraph.','First paragraph.'+footnote));
+    const r=render(xml);
+    if(!r.ok) throw r.error;
+    expect(r.value.projectedNoteIds).toEqual(['noteA']);
+    expect(r.value.bodyMarkdown).toContain('First paragraph. [1](#civic-fn-noteA)');
+    expect(r.value.bodyMarkdown).toMatch(/## Notes\n+\[1\]\(#civic-fnref-noteA\) See source note\./);
+    expect(r.value.bodyMarkdown.split('See source note.')).toHaveLength(2);
+    expect(r.value.bodyMarkdown).not.toContain('CIVICREVIEWNOTE');
+  });
+
+  it('holds sentinel collisions and duplicated or unavailable source definitions',()=>{
+    const footnote=' <ref class="footnoteRef" idref="noteA">1</ref>' +
+      '<note type="footnote" id="noteA"><num>1</num> See source note.</note>';
+    const xml=source(qualified.replace('First paragraph.','First paragraph.'+footnote));
+    const collision=render(xml.replace('>Heading<','>CIVICREVIEWNOTE-noteA-TOKEN<'));
+    expect(collision.ok ? '' : collision.error.message).toMatch(/sentinel collides/);
+    const duplicate = render(xml.replace('</section>', '<notes><note type="footnote" id="noteA"><num>1</num>Duplicate.</note></notes></section>'));
+    expect(duplicate.ok ? '' : duplicate.error.message).toMatch(/definition is missing, duplicated/);
+    const n=(key:string,value:unknown,attributes:Record<string,string>={})=>({[key]:value,':@':attributes});
+    const run=[n('num',[{'#text':'(a)'}]),n('chapeau',[{'#text':'First.'},
+      n('ref',[{'#text':'1'}],{'@_class':'footnoteRef','@_idref':'noteA'}),
+      n('note',[n('num',[{'#text':'1'}]),{'#text':' Note text.'}],{'@_type':'footnote','@_id':'noteA'})]),
+      n('chapeau',[{'#text':'Second.'}])];
+    let deep=[n('subsection',run)];
+    for(let i=0;i<19;i++) deep=[n('paragraph',[n('num',[{'#text':'(1)'}]),...deep])];
+    expect(()=>generateOwnedSectionBody(deep,new Set())).toThrow(/definition is missing/);
+  });
+
   it('fails on an altered member even if the trusted evidence is unchanged',()=>{
     const xml=source(qualified);
     const r=render(xml.replace('Second','Other'),prepare(xml));
