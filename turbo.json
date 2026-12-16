@@ -30,8 +30,7 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "public/diffs/manifest.json",
-        "public/diffs/changed-sections.json"
+        "public/diffs/**"
       ]
     },
     "@civic-source/web#test": {
