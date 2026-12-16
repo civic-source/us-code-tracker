@@ -60,9 +60,13 @@ def citation(page, base, out):
     if not gap:
         assert 'id="subsec-a-1"' in raw, 'Pinpoint requires a cold HTML anchor'
         assert page.locator('#current-statute-body #subsec-a-1').count() == 1
+        assert page.locator('[data-pinpoint-gap]').count() == 0
     else:
         assert page.locator('#current-statute-body [id^=subsec-]').count() == 0
         assert 'id="subsec-a-1"' not in raw
+        notice = page.locator('[role="status"][data-pinpoint-gap]')
+        assert notice.is_visible(), 'A missing accepted-edition bookmark requires an explicit notice'
+        assert 'does not mean the subsection is absent' in notice.inner_text()
     page.screenshot(path=str(out / 'citation-result.png'), full_page=True)
     return {'href': href, 'source_gap': gap, 'cold_anchor': not gap, 'html_sha256': hashlib.sha256(raw.encode()).hexdigest()}
 

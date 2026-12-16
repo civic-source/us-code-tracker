@@ -166,8 +166,10 @@ const releaseDisplay = getCurrentReleaseDisplay();
   <script>
     import { enhanceRequestedEdition } from '../../lib/slim-reader-history';
     import { enhanceReaderInspector } from '../../lib/slim-reader-inspector';
+    import { enhanceCurrentPinpoint } from '../../lib/slim-reader-pinpoint';
     enhanceRequestedEdition();
     enhanceReaderInspector();
+    enhanceCurrentPinpoint();
   </script>
 </head>
 <body class="bg-[var(--surface-canvas)]">
