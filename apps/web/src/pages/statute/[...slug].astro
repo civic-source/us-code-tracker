@@ -300,11 +300,8 @@ const releaseDisplay = getCurrentReleaseDisplay();
       <div
         id="diff-viewer"
         data-pagefind-ignore
-        class:list={[
-          'not-prose mt-8 scroll-mt-20 rounded-xl border bg-[var(--surface-raised)] p-4 font-sans text-sm leading-relaxed text-[var(--text-secondary)] sm:p-5',
-          '[&_section]:space-y-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--text-primary)] [&_a]:font-semibold [&_a]:text-[var(--civic-action)] [&_a]:underline [&_a]:underline-offset-2',
-          currentSourceUnavailable ? 'border-amber-600' : 'border-[var(--border-default)]',
-        ]}
+        class="not-prose reader-comparison"
+        data-comparison-withheld={currentSourceUnavailable ? '' : undefined}
       >
         {currentSourceUnavailable ? (
           <section data-current-comparison-unavailable aria-label="Comparison source gap">
@@ -392,11 +389,11 @@ const releaseDisplay = getCurrentReleaseDisplay();
       </details>
       </div>
     </article>
-    <footer class="mt-10 border-t border-[var(--border-default)] bg-[var(--surface-sunken)] px-4 py-6 font-sans text-sm leading-relaxed text-[var(--text-secondary)] sm:px-6">
+    <footer class="reader-footer">
       <p>Independent, not affiliated with or endorsed by the U.S. government.</p>
-      <p class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-        <a href="https://uscode.house.gov/download.html" class="text-[var(--civic-action)] underline underline-offset-2">Official editions</a>
-        <a href={`${base}publication-receipt.json`} class="text-[var(--civic-action)] underline underline-offset-2">Publication receipt</a>
+      <p class="reader-footer-links">
+        <a href="https://uscode.house.gov/download.html">Official editions</a>
+        <a href={`${base}publication-receipt.json`}>Publication receipt</a>
       </p>
     </footer>
   </main>
