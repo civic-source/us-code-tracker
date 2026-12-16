@@ -5,8 +5,8 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../components/Breadcrumbs.astro';
 import TitleFilter from '../../components/TitleFilter.svelte';
 import { routeCoordinates } from '../../lib/citation-routes';
-import { officialChapterHeading } from '../../lib/chapter-headings';
-import { getCurrentReleaseDisplay } from '../../lib/release-currency';
+import { chapterLabelParts, officialChapterHeading } from '../../lib/chapter-headings';
+import publicationReceipt from '../../../public/publication-receipt.json';
 import { TITLE_NAMES } from '../../data/title-names';
 
 export async function getStaticPaths() {
@@ -64,25 +64,13 @@ interface ChapterView {
   chapterNum: string;
   activeCount: number;
   inactiveCount: number;
-  chapterHint: string | undefined;
-  officialHeading: string | null;
+  chapterLabel: ReturnType<typeof chapterLabelParts>;
   sections: SectionView[];
 }
 
 const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]) => {
   const activeCount = chapterEntries.filter(e => (e.data.status ?? 'active') === 'active').length;
   const inactiveCount = chapterEntries.length - activeCount;
-  // Derive chapter topic — skip generic titles like "Definitions", "Short title", "Purpose"
-  const genericTitles = /^(Definitions|Short title|Purpose|General provisions|Findings|Congressional|Establishment|Authorization)/i;
-  const activeEntries = chapterEntries.filter(e => (e.data.status ?? 'active') === 'active');
-  const hintEntry = activeEntries.find(e => {
-    const clean = e.data.title.replace(/^Section \S+ - /, '');
-    return !genericTitles.test(clean);
-  }) ?? activeEntries[0];
-  const chapterHint = hintEntry
-    ? hintEntry.data.title.replace(/^Section \S+ - /, '').split(/[;,—]/)[0]?.trim().slice(0, 60)
-    : undefined;
-
   const sections: SectionView[] = chapterEntries.map(entry => {
     const sTitle = entry.data.title;
     const status = entry.data.status ?? 'active';
@@ -98,7 +86,10 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
     return { id: entry.id, uscSection: entry.data.usc_section, displayTitle, isInactive, statusLabel };
   });
 
-  return { chapterNum, activeCount, inactiveCount, chapterHint, sections, officialHeading: officialChapterHeading(getCurrentReleaseDisplay().tag, titleNum, String(chapterNum)) };
+  const chapterLabel = chapterLabelParts(
+    `Ch. ${chapterNum}`, officialChapterHeading(publicationReceipt.acceptedDataTag, titleNum, String(chapterNum)),
+  );
+  return { chapterNum, activeCount, inactiveCount, sections, chapterLabel };
 });
 ---
 
@@ -160,15 +151,15 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
               href={`${base}browse/title-${titleNum}/chapter-${ch.chapterNum}/`}
               class="shrink-0 font-medium text-navy hover:underline dark:text-gray-200"
             >
-              Ch. {ch.chapterNum}
+              {ch.chapterLabel.number}
             </a>
-            {(ch.officialHeading || ch.chapterHint) && (
-              <span class="truncate text-xs text-slate dark:text-gray-400">&mdash; {ch.officialHeading ?? `Example provision: ${ch.chapterHint}`}</span>
+            {ch.chapterLabel.caption && (
+              <span class="min-w-0 break-words text-xs text-slate dark:text-gray-400">{ch.chapterLabel.caption}</span>
             )}
           </span>
-          <span class="ml-auto flex items-center gap-2 text-xs text-gray-400">
+          <span class="ml-auto shrink-0 text-right text-xs text-gray-400">
             {ch.inactiveCount > 0 && (
-              <span class="text-gray-300 dark:text-gray-600">{ch.inactiveCount} inactive</span>
+              <span class="block text-gray-500 dark:text-gray-400">{ch.inactiveCount} inactive</span>
             )}
             <span>{ch.activeCount} section{ch.activeCount !== 1 ? 's' : ''}</span>
           </span>
