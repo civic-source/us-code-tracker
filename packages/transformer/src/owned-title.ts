@@ -38,7 +38,7 @@ function one(children: unknown[], name: string): Element {
   return matches[0];
 }
 
-function sourceTitle(xml: string, options: OwnedTitleOptions): Element {
+function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry): Element {
   if (!/^[1-9][0-9]*[a-z]?$/.test(options.title) || !/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.test(options.release)) {
     throw new Error('Expected exact title and release coordinates');
   }
@@ -51,9 +51,13 @@ function sourceTitle(xml: string, options: OwnedTitleOptions): Element {
   const doc = one(parsed.value.root, 'uscDoc');
   const publication = one(one(doc.children, 'meta').children, 'docPublicationName');
   if (extractTextFromNodes(publication.children) !== `Online@${options.release.slice(3)}`) throw new Error('Publisher release mismatch');
-  const title = one(one(doc.children, 'main').children, 'title');
+  const main = one(doc.children, 'main');
+  const title = one(main.children, 'title');
   if (title.attrs['@_identifier'] !== `/us/usc/t${options.title}` || one(title.children, 'num').attrs['@_value'] !== options.title) {
     throw new Error('Publisher title mismatch');
+  }
+  if (candidate) {
+    for (const authenticated of [doc, main, title]) trackCandidateObject(authenticated, candidate, false);
   }
   return title;
 }
@@ -89,10 +93,69 @@ function group(owner: SourceOwner, prefix: string): NoticeOwner {
 
 type Chapter = { identifier: string; number: string };
 type Context = { parent: string; chapter: Chapter | null };
+type CandidateAncestry = {
+  ids: Set<string>; groupingIds: Set<string>;
+  coordinates: Set<string>; groupingCoordinates: Set<string>;
+};
+
+function trackCandidateObject(element: Element, index: CandidateAncestry, grouping: boolean): void {
+  const id = element.attrs['@_id'];
+  const coordinate = element.attrs['@_identifier'];
+  if (id) {
+    if (index.ids.has(id) && (grouping || index.groupingIds.has(id))) {
+      throw new Error(`Duplicate publisher grouping ID: ${id}`);
+    }
+    index.ids.add(id);
+    if (grouping) index.groupingIds.add(id);
+  }
+  if (coordinate) {
+    if (index.coordinates.has(coordinate) && (grouping || index.groupingCoordinates.has(coordinate))) {
+      throw new Error(`Duplicate publisher grouping coordinate: ${coordinate}`);
+    }
+    index.coordinates.add(coordinate);
+    if (grouping) index.groupingCoordinates.add(coordinate);
+  }
+}
 type SourceEntry = { element: Element; chapter: Chapter | null };
 type TitleState = Omit<OwnedTitle, 'provenance'> & { ids: Set<string>; destinations: Set<string>; noticesSeen: Set<string> };
 
-function containerContext(kind: string, element: Element, ctx: Context): Context {
+const GROUP_LEVEL_CHILDREN = new Set(['heading', 'section', 'part']);
+const PUBLISHER_GROUP_ID = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function candidateGrouping(kind: string, element: Element, ctx: Context): Context | undefined {
+  const identifier = element.attrs['@_identifier'];
+  if (kind === 'level') {
+    const clean = element.children.every(node => {
+      const role = getElementName(node);
+      return role ? GROUP_LEVEL_CHILDREN.has(role) : !extractTextFromNodes([node]).trim();
+    });
+    if (!ctx.chapter || identifier !== undefined || element.attrs['@_status'] !== undefined
+        || !PUBLISHER_GROUP_ID.test(element.attrs['@_id'] ?? '') || !clean
+        || !extractTextFromNodes(one(element.children, 'heading').children).trim()) {
+      throw new Error('Unsupported publisher heading-only level');
+    }
+    // It groups display, not citation coordinates or chapter identity.
+    return ctx;
+  }
+  if (kind === 'division' && identifier?.startsWith(`${ctx.parent}/d`) && !identifier.startsWith(`${ctx.parent}/div`)) {
+    const coordinate = one(element.children, 'num').attrs['@_value'] ?? '';
+    if (!ctx.chapter || element.attrs['@_status'] !== undefined
+        || !/^[A-Za-z0-9][A-Za-z0-9–-]*$/.test(coordinate)
+        || !PUBLISHER_GROUP_ID.test(element.attrs['@_id'] ?? '')
+        || identifier !== `${ctx.parent}/d${coordinate}`) {
+      throw new Error(`Publisher division coordinate mismatch: ${identifier}`);
+    }
+    return { ...ctx, parent: identifier };
+  }
+  return undefined;
+}
+
+function containerContext(kind: string, element: Element, ctx: Context, candidate?: CandidateAncestry): Context {
+  if (candidate) {
+    const qualified = candidateGrouping(kind, element, ctx);
+    trackCandidateObject(element, candidate, qualified !== undefined);
+    if (qualified) return qualified;
+  }
   const identifier = element.attrs['@_identifier'] ?? '';
   if (kind === 'chapter') {
     const number = one(element.children, 'num').attrs['@_value'] ?? '';
@@ -107,14 +170,18 @@ function containerContext(kind: string, element: Element, ctx: Context): Context
   return { ...ctx, parent: identifier };
 }
 
-function* sections(nodes: unknown[], ctx: Context): Generator<SourceEntry> {
+function* sections(nodes: unknown[], ctx: Context, candidate?: CandidateAncestry): Generator<SourceEntry> {
   for (const node of nodes) {
     const kind = getElementName(node);
     if (!kind || OWNED_EDITORIAL.has(kind)) continue;
     const el = findElements([node], kind)[0];
     if (!el) continue;
-    if (kind === 'section') yield { element: el, chapter: ctx.chapter };
-    else if (OWNED_CONTAINERS.has(kind)) yield* sections(el.children, containerContext(kind, el, ctx));
+    if (kind === 'section') {
+      if (candidate) trackCandidateObject(el, candidate, false);
+      yield { element: el, chapter: ctx.chapter };
+    } else if (OWNED_CONTAINERS.has(kind)) {
+      yield* sections(el.children, containerContext(kind, el, ctx, candidate), candidate);
+    }
   }
 }
 
@@ -147,11 +214,26 @@ function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOpt
 
 /** Compile admitted owners separately from editorial groups. Does not publish data. */
 export function compileOwnedTitle(xml: string, options: OwnedTitleOptions): Result<OwnedTitle> {
+  return compile(xml, options);
+}
+
+/** Dormant, explicit route-ancestry experiment; not source fidelity or publication admission. */
+export function compileOwnedTitleCandidateAncestry(
+  xml: string,
+  options: OwnedTitleOptions,
+): Result<OwnedTitle & { candidateOnly: true; releaseEligible: false }> {
+  const result = compile(xml, options, {
+    ids: new Set(), groupingIds: new Set(), coordinates: new Set(), groupingCoordinates: new Set(),
+  });
+  return result.ok ? ok({ ...result.value, candidateOnly: true, releaseEligible: false }) : result;
+}
+
+function compile(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry): Result<OwnedTitle> {
   try {
-    const title = sourceTitle(xml, options);
+    const title = sourceTitle(xml, options, candidate);
     const identifier = `/us/usc/t${options.title}`;
     const state: TitleState = { ids: new Set(), destinations: new Set(), noticesSeen: new Set(), sections: [], notices: [] };
-    for (const entry of sections(title.children, { parent: identifier, chapter: null })) entryToOutput(entry, identifier, options, state);
+    for (const entry of sections(title.children, { parent: identifier, chapter: null }, candidate)) entryToOutput(entry, identifier, options, state);
     if (state.ids.size === 0) throw new Error('Publisher title has no admitted sections or notices');
     return ok({ provenance: { ...options }, sections: state.sections, notices: state.notices });
   } catch (error: unknown) {
