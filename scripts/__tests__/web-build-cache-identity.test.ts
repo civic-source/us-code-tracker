@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /**
- * The derived diffs under apps/web/public/diffs are gitignored, so Turbo leaves
- * them out of the web build hash unless they are named as inputs. Without that,
- * a root `pnpm build` cache hit can restore a dist built against other diffs.
+ * Tracker no longer publishes diffs, but gitignored files left under public/diffs
+ * must invalidate a clean Turbo cache entry so Astro can reject the stale assets.
+ * This includes direct comparison payloads even when their manifest is absent.
  *
  * The plan is computed in a throwaway git workspace holding copies of the real
  * workspace config (turbo.json, manifests, lockfile), so the developer's own
@@ -52,21 +52,21 @@ async function copyWorkspaceConfig(): Promise<void> {
     'commit', '-q', '-m', 'workspace config');
 }
 
-async function writeDiffs(manifest: string, index: string, pairFile = '{"lines":[]}'): Promise<void> {
+async function writeDiffs(manifest: string | null, index: string | null, pairFile = '{"lines":[]}'): Promise<void> {
   const diffs = join(workspace, 'apps', 'web', 'public', 'diffs');
   await rm(diffs, { recursive: true, force: true });
   await mkdir(join(diffs, 'pl-119-1_pl-119-2', 'title-18'), { recursive: true });
-  await writeFile(join(diffs, 'manifest.json'), manifest);
-  await writeFile(join(diffs, 'changed-sections.json'), index);
+  if (manifest !== null) await writeFile(join(diffs, 'manifest.json'), manifest);
+  if (index !== null) await writeFile(join(diffs, 'changed-sections.json'), index);
   await writeFile(join(diffs, 'pl-119-1_pl-119-2', 'title-18', 'section-1.json'), pairFile);
 }
 
 /** The regression only means something while the diffs are gitignored; otherwise $TURBO_DEFAULT$ hashes them. */
-function assertDiffsIgnored(): void {
-  execFileSync('git', ['check-ignore', '-q', 'apps/web/public/diffs/manifest.json'], { cwd: workspace, stdio: 'ignore' });
+function assertDiffsIgnored(path: string): void {
+  execFileSync('git', ['check-ignore', '-q', path], { cwd: workspace, stdio: 'ignore' });
 }
 
-describe('web build cache identity covers derived diffs', () => {
+describe('web build cache identity rejects cached legacy comparisons', () => {
   beforeAll(async () => {
     workspace = await mkdtemp(join(tmpdir(), 'usct-web-cache-'));
     await copyWorkspaceConfig();
@@ -76,18 +76,18 @@ describe('web build cache identity covers derived diffs', () => {
     await rm(workspace, { recursive: true, force: true });
   });
 
-  it('changes the web build hash when the diff manifest or index changes, and only then', async () => {
+  it('changes the web build hash for stale catalogs and direct payloads', async () => {
     const absent = webBuildHash();
 
     await writeDiffs('{"producerVersion":"v","pairs":[1]}', '{"a":["x"]}');
-    assertDiffsIgnored();
+    assertDiffsIgnored('apps/web/public/diffs/manifest.json');
     const v1 = webBuildHash();
     expect(v1).not.toBe(absent);
     expect(webBuildHash()).toBe(v1);
 
-    // Pair files are bound through the manifest's per-pair inventory hash, not hashed directly.
+    // A direct product must invalidate cache reuse independently of the catalogs.
     await writeDiffs('{"producerVersion":"v","pairs":[1]}', '{"a":["x"]}', '{"lines":[{"type":"add"}]}');
-    expect(webBuildHash()).toBe(v1);
+    expect(webBuildHash()).not.toBe(v1);
 
     await writeDiffs('{"producerVersion":"v","pairs":[2]}', '{"a":["x"]}');
     const manifestChanged = webBuildHash();
@@ -95,5 +95,9 @@ describe('web build cache identity covers derived diffs', () => {
 
     await writeDiffs('{"producerVersion":"v","pairs":[2]}', '{"a":["y"]}');
     expect(webBuildHash()).not.toBe(manifestChanged);
+
+    await writeDiffs(null, null);
+    assertDiffsIgnored('apps/web/public/diffs/pl-119-1_pl-119-2/title-18/section-1.json');
+    expect(webBuildHash()).not.toBe(absent);
   }, 120_000);
 });

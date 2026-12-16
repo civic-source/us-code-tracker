@@ -134,7 +134,7 @@
       href="#diff-viewer"
       class="inline-flex items-center gap-1 rounded bg-[var(--civic-action)]/10 px-2 py-0.5 text-xs font-medium text-[var(--civic-action)] hover:bg-[var(--civic-action)]/20 transition-colors"
     >
-      <span>&Delta; Version History</span>
+      <span>Edition comparisons</span>
     </a>
   </div>
 </div>

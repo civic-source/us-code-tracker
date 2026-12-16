@@ -1,5 +1,5 @@
 ---
-import { getCollection, render } from 'astro:content';
+import { getCollection } from 'astro:content';
 import { buildOlrcSectionUrl, compareSectionNumbers } from '@civic-source/shared';
 import BaseLayout from '../../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../../components/Breadcrumbs.astro';
@@ -44,7 +44,7 @@ const titleName = TITLE_NAMES[titleNum] ?? `Title ${titleNum}`;
 // Sort sections using natural legal section comparison
 const sortedSections = entries.sort((a, b) => compareSectionNumbers(a.data.usc_section, b.data.usc_section));
 
-// Pre-compute section metadata (no rendering — that's deferred to toggle)
+// The chapter owns navigation; only the statute page renders operative text.
 const sectionMeta = sortedSections.map((entry) => {
   const status = entry.data.status ?? 'active';
   const isInactive = status !== 'active' ||
@@ -58,23 +58,14 @@ const sectionMeta = sortedSections.map((entry) => {
     entry.data.title.includes('Renumbered') ? 'Renumbered' :
     entry.data.title.includes('Transferred') ? 'Transferred' : null
   );
-  return { entry, isInactive, statusLabel };
+  const currentSourceUnavailable = requiresCurrentSourceFallback({
+    dataCommit: publicationReceipt.acceptedDataCommitSha,
+    title: String(entry.data.usc_title),
+    section: entry.data.usc_section,
+    body: entry.body ?? '',
+  });
+  return { entry, isInactive, statusLabel, currentSourceUnavailable };
 });
-
-// Statically compile all section bodies into the chapter rollup at build time
-const renderedSections = await Promise.all(
-  sectionMeta.map(async ({ entry, isInactive, statusLabel }) => {
-    const { Content } = await render(entry);
-    const currentSourceUnavailable = requiresCurrentSourceFallback({
-      dataCommit: publicationReceipt.acceptedDataCommitSha, title: String(entry.data.usc_title),
-      section: entry.data.usc_section, body: entry.body ?? '',
-    });
-    return { entry, Content, isInactive, statusLabel, currentSourceUnavailable };
-  })
-);
-
-const INLINE_THRESHOLD = 50;
-const isSmallChapter = sortedSections.length <= INLINE_THRESHOLD;
 
 const base = import.meta.env.BASE_URL;
 const activeCount = sectionMeta.filter(s => !s.isInactive).length;
@@ -99,27 +90,17 @@ const activeCount = sectionMeta.filter(s => !s.isInactive).length;
     {titleName} &mdash; {activeCount} active section{activeCount !== 1 ? 's' : ''}{sortedSections.length !== activeCount ? `, ${sortedSections.length - activeCount} inactive` : ''}
   </p>
 
-  <!-- Section index (default view for large chapters) -->
+  <!-- Preserve the section fragments formerly attached to the inline articles. -->
   <div id="section-index" class="my-6">
-    <div class="not-prose mb-3 flex items-center justify-between font-sans">
+    <div class="not-prose mb-3 font-sans">
       <h2 class="text-base font-semibold text-gray-700 dark:text-gray-300">
         Sections in this chapter
       </h2>
-      {!isSmallChapter && (
-        <button
-          id="toggle-full-text"
-          class="rounded-md bg-teal/10 px-3 py-1.5 text-xs font-medium text-teal transition-colors hover:bg-teal/20 dark:text-teal-bright"
-          data-title={titleNum}
-          data-chapter={chapterNum}
-        >
-          Read full chapter
-        </button>
-      )}
     </div>
 
     <ul class="not-prose grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px bg-gray-200 rounded-lg overflow-hidden border border-gray-200 font-sans dark:bg-gray-800 dark:border-gray-800">
-      {sectionMeta.map(({ entry, isInactive, statusLabel }) => (
-        <li class="bg-white dark:bg-gray-900">
+      {sectionMeta.map(({ entry, isInactive, statusLabel, currentSourceUnavailable }) => (
+        <li id={`section-${entry.data.usc_section}`} tabindex="-1" class="scroll-mt-20 bg-white dark:bg-gray-900">
           <a
             href={`${base}statute/${entry.id}/`}
             class:list={[
@@ -131,7 +112,7 @@ const activeCount = sectionMeta.filter(s => !s.isInactive).length;
               &sect; {entry.data.usc_section}
             </span>
             <span class:list={[
-              'flex-1 truncate font-medium text-gray-700 dark:text-gray-300',
+              'min-w-0 flex-1 break-words font-medium text-gray-700 dark:text-gray-300',
               isInactive && 'italic',
             ]}>
               {entry.data.title.replace(/^Section \S+ - /, '')}
@@ -142,48 +123,18 @@ const activeCount = sectionMeta.filter(s => !s.isInactive).length;
               </span>
             )}
           </a>
+          {currentSourceUnavailable && (
+            <p data-current-source-fallback data-pagefind-ignore class="m-0 px-3 pb-3 text-xs text-slate dark:text-gray-300">
+              Current text temporarily unavailable. Tracker’s rendering was withdrawn because it is incomplete.{' '}
+              <a class="underline underline-offset-2" href={buildOlrcSectionUrl(String(entry.data.usc_title), entry.data.usc_section)}>
+                Read this section at the official OLRC source
+              </a>
+              {' · '}<a class="underline underline-offset-2" href={`${base}publication-history.json`}>Retained publication records</a>
+            </p>
+          )}
         </li>
       ))}
     </ul>
-  </div>
-
-  <!-- Full chapter content — statically pre-rendered at build time -->
-  <div id="full-content" class:list={[isSmallChapter ? '' : 'hidden', 'mt-6 space-y-8']}>
-    {renderedSections.map(({ entry, Content, isInactive, statusLabel, currentSourceUnavailable }) => (
-      <article
-        id={`section-${entry.data.usc_section}`}
-        class:list={['scroll-mt-4', isInactive && 'opacity-60']}
-      >
-        <div class="sticky-section-header not-prose mb-2 flex items-start justify-between gap-3">
-          <h2 class="font-serif text-lg font-bold text-navy dark:text-amber">
-            <a href={`${base}statute/${entry.id}/`} class="hover:underline underline-offset-2">
-              &sect; {entry.data.usc_section}. {entry.data.title.replace(/^Section \S+ - /, '')}
-            </a>
-          </h2>
-          <div class="flex shrink-0 items-center gap-2">
-            {statusLabel && (
-              <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-gray-800">{statusLabel}</span>
-            )}
-            <a
-              href={`${base}statute/${entry.id}/`}
-              class="rounded bg-teal/10 px-2 py-0.5 font-sans text-[10px] font-medium text-teal transition-colors hover:bg-teal/20 dark:text-teal-bright"
-            >
-              History &amp; diffs &rarr;
-            </a>
-          </div>
-        </div>
-        <div class="prose prose-gray min-w-0 font-serif dark:prose-invert [&>h1]:hidden">
-          {currentSourceUnavailable ? (
-            <section data-current-source-fallback data-pagefind-ignore class="not-prose rounded-lg border border-amber-600 p-4 font-sans text-sm">
-              <h3>Current text temporarily unavailable</h3>
-              <p>This publication's rendering of {entry.data.classification} is incomplete and has been withdrawn while it is regenerated from independently retained OLRC source.</p>
-              <a href={buildOlrcSectionUrl(String(entry.data.usc_title), entry.data.usc_section)}>Read this section at the official OLRC source</a>
-              {' · '}<a href={`${base}publication-history.json`}>Retained publication records</a>
-            </section>
-          ) : <Content />}
-        </div>
-      </article>
-    ))}
   </div>
 
   <!-- Back to title link -->
@@ -193,79 +144,4 @@ const activeCount = sectionMeta.filter(s => !s.isInactive).length;
     </a>
   </div>
 
-  <!-- Instant client toggle for large chapters: toggles pre-rendered view without network calls -->
-  {!isSmallChapter && (
-    <script is:inline>
-      (function () {
-        var btn = document.getElementById('toggle-full-text');
-        var content = document.getElementById('full-content');
-        if (!btn || !content) return;
-
-        var expanded = false;
-
-        function setExpanded(val) {
-          expanded = val;
-          if (expanded) {
-            content.classList.remove('hidden');
-            btn.textContent = 'Hide full chapter';
-          } else {
-            content.classList.add('hidden');
-            btn.textContent = 'Read full chapter';
-          }
-        }
-
-        btn.addEventListener('click', function () {
-          setExpanded(!expanded);
-          if (!expanded) {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
-        });
-
-        // Deep-linking: if URL contains #section-..., auto-expand full text and scroll to target
-        if (window.location.hash && window.location.hash.startsWith('#section-')) {
-          setExpanded(true);
-          var target = document.querySelector(window.location.hash);
-          if (target) {
-            target.scrollIntoView({ behavior: 'smooth' });
-          }
-        }
-      })();
-    </script>
-  )}
-
-  <!-- Auto-link cross-references across statically rendered articles -->
-  <script is:inline>
-    (function () {
-      var articles = document.querySelectorAll('article .prose');
-      var pattern = /\bsection (\d+[a-z]?)\b/gi;
-      articles.forEach(function (article) {
-        var walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-        var textNodes = [];
-        while (walker.nextNode()) textNodes.push(walker.currentNode);
-        textNodes.forEach(function (node) {
-          if (!node.parentElement || node.parentElement.tagName === 'A' || node.parentElement.tagName === 'H2') return;
-          var text = node.textContent || '';
-          if (!pattern.test(text)) return;
-          pattern.lastIndex = 0;
-          var frag = document.createDocumentFragment();
-          var lastIdx = 0;
-          var m;
-          while ((m = pattern.exec(text)) !== null) {
-            var secNum = m[1];
-            var target = document.getElementById('section-' + secNum);
-            if (!target) continue;
-            if (m.index > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
-            var a = document.createElement('a');
-            a.href = '#section-' + secNum;
-            a.textContent = m[0];
-            a.className = 'text-teal underline underline-offset-2 decoration-teal/30 hover:decoration-teal';
-            frag.appendChild(a);
-            lastIdx = m.index + m[0].length;
-          }
-          if (lastIdx > 0 && lastIdx < text.length) frag.appendChild(document.createTextNode(text.slice(lastIdx)));
-          if (lastIdx > 0) node.parentElement.replaceChild(frag, node);
-        });
-      });
-    })();
-  </script>
 </BaseLayout>
