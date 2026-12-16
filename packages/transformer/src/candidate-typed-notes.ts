@@ -1,0 +1,253 @@
+/** Candidate-only USLM Notes. No default renderer or release admission dependency. */
+import { createHash } from 'node:crypto';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
+
+const NS = 'http://xml.house.gov/schemas/uslm/1.0';
+const ID = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const DIGEST = /^[0-9a-f]{64}$/;
+const LIMIT = 2 * 1024 * 1024;
+const MAX_NODES = 65_536;
+const MAX_DEPTH = 48;
+const DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>';
+const INERT_OLRC_STYLESHEET = '<?xml-stylesheet type="text/css" href="usctitle.css"?>';
+
+type Obj = Record<string, unknown>;
+type Element = { children: unknown[]; attrs: Record<string, string> };
+export type CandidateNoteRun =
+  | { kind: 'text'; text: string }
+  | { kind: 'date'; iso: string; text: string }
+  | { kind: 'locator'; locator: string; text: string };
+export type CandidateNote = {
+  id: string;
+  topic: 'derivation' | 'statutoryNotes' | 'effectiveDate';
+  publisherRole: 'crossHeading' | null;
+  heading: { level: 3 | 4; text: string; strong: boolean };
+  paragraph: CandidateNoteRun[] | null;
+};
+export type CandidateNotes = {
+  owner: string; identifier: string; edition: string; memberSha256: string;
+  chapterIdentifier: string; chapterId: string; wrapper: string; notes: CandidateNote[];
+};
+/** Evidence comes from a separately reviewed publisher-source oracle, not this projector. */
+export type CandidateNotesProof = {
+  owner: string; identifier: string; edition: string; memberSha256: string;
+  chapterIdentifier: string; chapterId: string; projectionSha256: string;
+};
+
+function documentEnvelope(xml: string): string {
+  let body = xml.startsWith(DECLARATION) ? xml.slice(DECLARATION.length).trimStart() : xml.trimStart();
+  // The pinned OLRC file's single known stylesheet declaration is inert metadata:
+  // do not send any processing instruction to the parser or output.
+  if (xml.startsWith(DECLARATION) && body.startsWith(INERT_OLRC_STYLESHEET)) {
+    body = body.slice(INERT_OLRC_STYLESHEET.length).trimStart();
+  }
+  need(/^<uscDoc(?:\s|>)/.test(body) && /<\/uscDoc>\s*$/.test(body)
+    && !body.includes('<?') && !/<!DOCTYPE|<!ENTITY/i.test(body), 'invalid sole USLM root envelope');
+  return body;
+}
+
+function noSourceIdCollision(roots: unknown[], wanted: readonly string[]): void {
+  const counts = new Map(wanted.map((value) => [value, 0]));
+  const pending: { node: unknown; depth: number }[] = roots.map((node) => ({ node, depth: 1 }));
+  let seen = 0;
+  while (pending.length) {
+    const { node, depth } = pending.pop()!;
+    need(++seen <= MAX_NODES && depth <= MAX_DEPTH, 'publisher AST traversal bound');
+    const item = obj(node);
+    if (item[':@'] !== undefined) {
+      for (const [key, value] of Object.entries(obj(item[':@']))) {
+        if (typeof value !== 'string' || !/^@_(?:[^:]+:)?id$/.test(key) || !counts.has(value)) continue;
+        const old = counts.get(value)!;
+        need(old === 0, 'duplicate projected publisher ID anywhere in document');
+        counts.set(value, old + 1);
+      }
+    }
+    for (const [key, children] of Object.entries(item)) {
+      if (key === ':@' || !Array.isArray(children)) continue;
+      need(pending.length + seen + children.length <= MAX_NODES, 'publisher AST traversal bound');
+      for (const child of children) pending.push({ node: child, depth: depth + 1 });
+    }
+  }
+  need([...counts.values()].every((count) => count === 1), 'missing projected publisher ID');
+}
+
+function need(value: unknown, message: string): asserts value {
+  if (!value) throw new Error(message);
+}
+function obj(value: unknown): Obj {
+  need(value !== null && typeof value === 'object' && !Array.isArray(value), 'invalid preserve-order node');
+  return value as Obj;
+}
+function exactKeys(input: object, keys: readonly string[]): boolean {
+  const actual = Object.keys(input);
+  return actual.length === keys.length && keys.every((key) => Object.hasOwn(input, key));
+}
+function element(value: unknown, tag: string): Element {
+  const node = obj(value);
+  need(exactKeys(node, Object.hasOwn(node, ':@') ? [tag, ':@'] : [tag]), 'unexpected editorial element');
+  const children = node[tag];
+  need(Array.isArray(children), 'invalid editorial children');
+  const attrs = node[':@'] === undefined ? {} : obj(node[':@']);
+  need(Object.values(attrs).every((x) => typeof x === 'string'), 'invalid editorial attribute value');
+  return { children, attrs: attrs as Record<string, string> };
+}
+function find(nodes: unknown[], tag: string): Element[] {
+  return nodes.filter((node) => Object.hasOwn(obj(node), tag)).map((node) => element(node, tag));
+}
+function only<T>(nodes: T[], what: string): T {
+  need(nodes.length === 1, 'expected unique ' + what);
+  return nodes[0]!;
+}
+function structural(nodes: unknown[]): unknown[] {
+  return nodes.filter((node) => {
+    const v = obj(node);
+    if (!Object.hasOwn(v, '#text')) return true;
+    need(exactKeys(v, ['#text']) && typeof v['#text'] === 'string' && !v['#text'].trim(), 'unexpected mixed structural text');
+    return false;
+  });
+}
+function literal(nodes: unknown[]): string {
+  const value = obj(only(nodes, 'source literal'));
+  need(exactKeys(value, ['#text']) && typeof value['#text'] === 'string' && value['#text'].length > 0, 'unsupported inline literal');
+  return value['#text'];
+}
+function attr(el: Element, allowed: Record<string, string>): void {
+  need(exactKeys(el.attrs, Object.keys(allowed)) && Object.entries(allowed).every(([k, v]) => el.attrs[k] === v),
+    'unsupported editorial attributes, role or provenance');
+}
+function shell(el: Element, allowed: readonly string[], sourceStyle?: string): void {
+  need(Object.keys(el.attrs).every((key) => allowed.includes(key)), 'unsupported source owner shell attribute');
+  need(el.attrs['@_style'] === undefined || el.attrs['@_style'] === sourceStyle, 'unsupported source owner shell style');
+}
+function id(el: Element): string {
+  const value = el.attrs['@_id'] ?? '';
+  need(ID.test(value), 'invalid publisher editorial ID');
+  return value;
+}
+function digest(v: Uint8Array | string): string {
+  return createHash('sha256').update(v).digest('hex');
+}
+function locateDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(v);
+  return !Number.isNaN(d.valueOf()) && d.toISOString().slice(0, 10) === v;
+}
+
+function inline(p: Element, derivation: boolean): CandidateNoteRun[] {
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  const lane: string[] = [];
+  const runs: CandidateNoteRun[] = [];
+  for (const node of p.children) {
+    const v = obj(node);
+    if (Object.hasOwn(v, '#text')) {
+      runs.push({ kind: 'text', text: literal([v]) });
+    } else if (Object.hasOwn(v, 'date')) {
+      const leaf = element(v, 'date'), iso = leaf.attrs['@_date'] ?? '';
+      attr(leaf, { '@_date': iso });
+      need(locateDate(iso), 'invalid printed note date');
+      lane.push('date');
+      runs.push({ kind: 'date', iso, text: literal(leaf.children) });
+    } else {
+      const leaf = element(v, 'ref'), locator = leaf.attrs['@_href'] ?? '';
+      attr(leaf, { '@_href': locator });
+      const role = /^\/us\/act\/\d{4}-\d{2}-\d{2}\/ch\d+\/s\d+$/.test(locator) ? 'act'
+        : /^\/us\/stat\/\d+\/\d+$/.test(locator) ? 'stat'
+        : /^\/us\/pl\/\d+\/\d+\/s\d+$/.test(locator) ? 'pl'
+        : /^\/us\/usc\/t\d+\/s\d+[a-z]?$/.test(locator) ? 'usc' : '';
+      need(role, 'unsupported inert locator class');
+      lane.push(role);
+      runs.push({ kind: 'locator', locator, text: literal(leaf.children) });
+    }
+  }
+  const pattern = lane.join(',');
+  need(derivation ? pattern === 'act,stat' : pattern === 'date,pl,usc' || pattern === 'date,date,pl,usc',
+    'unsupported source note run order');
+  return runs;
+}
+
+function note(item: unknown, topic: CandidateNote['topic']): CandidateNote {
+  const el = element(item, 'note'), noteId = id(el);
+  const cross = topic === 'statutoryNotes';
+  const nested = cross ? { '@_role': 'crossHeading' } : {};
+  attr(el, { '@_id': noteId, '@_topic': topic, '@_style': '-uslm-lc:I74', ...nested });
+  const parts = structural(el.children);
+  need(parts.length === (cross ? 1 : 2), 'unsupported source note block count');
+  const h = element(parts[0], 'heading');
+  attr(h, { '@_class': cross ? 'centered' : 'centered smallCaps' });
+  const bold = cross ? element(only(h.children, 'cross heading emphasis'), 'b') : h;
+  if (cross) attr(bold, {});
+  return {
+    id: noteId, topic, publisherRole: cross ? 'crossHeading' : null,
+    heading: { level: topic === 'effectiveDate' ? 4 : 3, text: literal(bold.children), strong: cross },
+    paragraph: cross ? null : inline(element(parts[1], 'p'), topic === 'derivation'),
+  };
+}
+
+/** Variant v1: digest of ordered field construction and literal text, with no HTML concatenation. */
+export function candidateNotesProjectionSha256(value: CandidateNotes): string {
+  return digest(JSON.stringify(value));
+}
+
+/** Do not use a namespace-stripping legacy parser at this source boundary. */
+export function projectCandidateNotes(raw: Uint8Array, proof: CandidateNotesProof): CandidateNotes {
+  need(raw.byteLength > 0 && raw.byteLength <= LIMIT && DIGEST.test(proof.memberSha256)
+    && DIGEST.test(proof.projectionSha256) && digest(raw) === proof.memberSha256, 'untrusted source member');
+  need(ID.test(proof.owner) && /^\/us\/usc\/t\d+\/s\d+[a-z]?$/.test(proof.identifier)
+    && /^PL \d+-\d+$/.test(proof.edition), 'invalid owner/edition proof');
+  const titleIdentifier = proof.identifier.slice(0, proof.identifier.lastIndexOf('/s'));
+  need(ID.test(proof.chapterId) && proof.chapterIdentifier.startsWith(titleIdentifier + '/')
+    && /^ch[0-9]+[A-Za-z]?$/.test(proof.chapterIdentifier.slice(titleIdentifier.length + 1)),
+  'invalid independent title/chapter proof');
+  const xml = documentEnvelope(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+  need(XMLValidator.validate(xml) === true, 'unapproved source XML');
+  const parsed: unknown = new XMLParser({
+    ignoreAttributes: false, attributeNamePrefix: '@_', preserveOrder: true, trimValues: false,
+    parseTagValue: false, removeNSPrefix: false, processEntities: { maxEntityCount: 128 },
+  }).parse(xml);
+  need(Array.isArray(parsed), 'invalid publisher document');
+  const doc = element(only(parsed, 'sole USLM source root'), 'uscDoc');
+  need(doc.attrs['@_xmlns'] === NS, 'foreign USLM namespace');
+  shell(doc, ['@_xmlns', '@_xmlns:xsi', '@_xmlns:dc', '@_xmlns:dcterms', '@_xml:lang', '@_identifier', '@_xsi:schemaLocation']);
+  need(doc.attrs['@_identifier'] === titleIdentifier, 'wrong publisher document title');
+  const meta = only(find(doc.children, 'meta'), 'publisher metadata');
+  const epoch = only(find(meta.children, 'docPublicationName'), 'publisher edition');
+  shell(meta, []);
+  shell(epoch, []);
+  need(literal(epoch.children) === 'Online@' + proof.edition.slice(3), 'foreign or wrong source edition');
+  const main = only(find(doc.children, 'main'), 'publisher main');
+  const title = only(find(main.children, 'title'), 'publisher title');
+  shell(main, []);
+  shell(title, ['@_id', '@_identifier']);
+  need(title.attrs['@_identifier'] === titleIdentifier, 'wrong physical source title');
+  const matches: Element[] = [];
+  for (const chapter of find(title.children, 'chapter')) {
+    for (const section of find(chapter.children, 'section')) {
+      if (section.attrs['@_id'] !== proof.owner && section.attrs['@_identifier'] !== proof.identifier) continue;
+      shell(chapter, ['@_id', '@_identifier', '@_style'], '-uslm-lc:I81');
+      shell(section, ['@_id', '@_identifier', '@_style'], '-uslm-lc:I80');
+      need(chapter.attrs['@_identifier'] === proof.chapterIdentifier && chapter.attrs['@_id'] === proof.chapterId,
+        'wrong physical source chapter');
+      need(section.attrs['@_id'] === proof.owner && section.attrs['@_identifier'] === proof.identifier,
+      'wrong or ambiguous publisher owner');
+      matches.push(section);
+    }
+  }
+  const section = only(matches, 'candidate section owner');
+  need(!section.children.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
+    'foreign Notes wrapper');
+  const wrapper = only(find(section.children, 'notes'), 'candidate source Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
+  const children = structural(wrapper.children);
+  need(children.length === 1 || children.length === 2, 'unsupported candidate note wrapper count');
+  const notes = children.length === 1 ? [note(children[0], 'derivation')]
+    : [note(children[0], 'statutoryNotes'), note(children[1], 'effectiveDate')];
+  need(new Set([wrapperId, ...notes.map((n) => n.id)]).size === notes.length + 1, 'duplicate publisher editorial ID');
+  noSourceIdCollision(parsed, [proof.owner, proof.chapterId, wrapperId, ...notes.map((n) => n.id)]);
+  const result = {
+    owner: proof.owner, identifier: proof.identifier, edition: proof.edition, memberSha256: proof.memberSha256,
+    chapterIdentifier: proof.chapterIdentifier, chapterId: proof.chapterId, wrapper: wrapperId, notes,
+  };
+  need(candidateNotesProjectionSha256(result) === proof.projectionSha256, 'independent literal note witness mismatch');
+  return result;
+}
