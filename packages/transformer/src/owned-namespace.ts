@@ -1,0 +1,95 @@
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
+import { findElements, getElementName } from './xml-utils.js';
+
+const USLM = 'http://xml.house.gov/schemas/uslm/1.0';
+const IDENTITY_ATTRIBUTES = new Set(['identifier', 'id', 'value', 'status']);
+export const OWNED_CONTAINERS: ReadonlySet<string> = new Set([
+  'chapter', 'division', 'level', 'part', 'subchapter', 'subdivision', 'subpart', 'subtitle',
+]);
+export const OWNED_EDITORIAL: ReadonlySet<string> = new Set([
+  'num', 'heading', 'subheading', 'note', 'notes', 'sourceCredit', 'toc',
+]);
+const DOCUMENT = new Set(['uscDoc']);
+const DOC_CHILDREN = new Set(['meta', 'main']);
+const PUBLICATION = new Set(['docPublicationName']);
+const TITLES = new Set(['title']);
+const NUMBER = new Set(['num']);
+const OWNERS = new Set([...OWNED_CONTAINERS, ...OWNED_EDITORIAL, 'section']);
+
+type Scope = ReadonlyMap<string, string>;
+type Element = ReturnType<typeof findElements>[number];
+
+function splitQName(name: string): [string, string] {
+  const at = name.indexOf(':');
+  return at < 0 ? ['', name] : [name.slice(0, at), name.slice(at + 1)];
+}
+
+function elementScope(parent: Scope, attrs: Element['attrs']): Scope {
+  let scope: Map<string, string> | undefined;
+  for (const [key, uri] of Object.entries(attrs)) {
+    if (key !== '@_xmlns' && !key.startsWith('@_xmlns:')) continue;
+    scope ??= new Map(parent);
+    scope.set(key === '@_xmlns' ? '' : key.slice(8), uri);
+  }
+  return scope ?? parent;
+}
+
+function checkAttributes(attrs: Element['attrs']): void {
+  for (const name of Object.keys(attrs)) {
+    const [prefix, local] = splitQName(name.slice(2));
+    if (prefix && prefix !== 'xmlns' && IDENTITY_ATTRIBUTES.has(local)) {
+      throw new Error(`Qualified publisher identity attribute is unsupported: ${prefix}:${local}`);
+    }
+  }
+}
+
+function expectedChildren(role: string): ReadonlySet<string> | null {
+  if (role === 'uscDoc') return DOC_CHILDREN;
+  if (role === 'meta') return PUBLICATION;
+  if (role === 'main') return TITLES;
+  if (role === 'section') return NUMBER;
+  if (role === 'title' || OWNED_CONTAINERS.has(role)) return OWNERS;
+  return null;
+}
+
+function hasPublisherShapedSection(nodes: unknown[]): boolean {
+  for (const node of nodes) {
+    const name = getElementName(node);
+    if (!name) continue;
+    if (splitQName(name)[1] === 'section') return true;
+    const element = findElements([node], name)[0];
+    if (element && hasPublisherShapedSection(element.children)) return true;
+  }
+  return false;
+}
+
+function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>): void {
+  for (const node of nodes) {
+    const name = getElementName(node);
+    if (!name) continue;
+    const [prefix, local] = splitQName(name);
+    const element = findElements([node], name)[0];
+    if (!element) continue;
+    if (!accepted.has(local)) {
+      if (accepted !== NUMBER && (local === 'section' || hasPublisherShapedSection(element.children))) {
+        throw new Error(`Unsupported section container: ${name}`);
+      }
+      continue;
+    }
+    const scope = elementScope(parent, element.attrs);
+    if (scope.get(prefix) !== USLM) throw new Error(`Expected USLM namespace for ${local}`);
+    checkAttributes(element.attrs);
+    const childRoles = expectedChildren(local);
+    if (childRoles) scan(element.children, scope, childRoles);
+  }
+}
+
+/** Check expanded names of the owner spine before using the legacy prefix-stripped body renderer. */
+export function assertOwnerNamespaces(xml: string): void {
+  const validity = XMLValidator.validate(xml);
+  if (validity !== true) throw new Error('Publisher XML is not well formed');
+  const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
+  const nodes: unknown = parser.parse(xml);
+  if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
+  scan(nodes, new Map(), DOCUMENT);
+}
