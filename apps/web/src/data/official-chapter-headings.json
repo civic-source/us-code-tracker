@@ -67,7 +67,10 @@
         "228a": "POST-CONVICTION DNA TESTING",
         "229": "POSTSENTENCE ADMINISTRATION",
         "23": "CONTRACTS",
-        "231": "REPEALED]",
+        "231": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "232": "MISCELLANEOUS SENTENCING PROVISIONS",
         "232a": "SPECIAL FORFEITURE OF COLLATERAL PROFITS OF CRIME",
         "233": "CONTEMPTS",
@@ -84,11 +87,20 @@
         "305": "COMMITMENT AND TRANSFER",
         "306": "TRANSFER TO OR FROM FOREIGN COUNTRIES",
         "307": "EMPLOYMENT",
-        "309": "REPEALED]",
+        "309": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "31": "EMBEZZLEMENT AND THEFT",
-        "311": "REPEALED]",
+        "311": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "313": "OFFENDERS WITH MENTAL DISEASE OR DEFECT",
-        "314": "REPEALED]",
+        "314": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "315": "DISCHARGE AND RELEASE PAYMENTS",
         "317": "INSTITUTIONS FOR WOMEN",
         "319": "NATIONAL INSTITUTE OF CORRECTIONS",
@@ -98,7 +110,10 @@
         "39": "EXPLOSIVES AND OTHER DANGEROUS ARTICLES",
         "40": "IMPORTATION, MANUFACTURE, DISTRIBUTION AND STORAGE OF EXPLOSIVE MATERIALS",
         "401": "GENERAL PROVISIONS",
-        "402": "REPEALED]",
+        "402": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "403": "JUVENILE DELINQUENCY",
         "41": "EXTORTION AND THREATS",
         "42": "EXTORTIONATE CREDIT TRANSACTIONS",
@@ -121,7 +136,10 @@
         "63": "MAIL FRAUD AND OTHER FRAUD OFFENSES",
         "65": "MALICIOUS MISCHIEF",
         "67": "MILITARY AND NAVY",
-        "68": "REPEALED]",
+        "68": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "69": "NATIONALITY AND CITIZENSHIP",
         "7": "ASSAULT",
         "71": "OBSCENITY",
@@ -136,7 +154,10 @@
         "85": "PRISON-MADE GOODS",
         "87": "PRISONS",
         "88": "PRIVACY",
-        "89": "REPEALED]",
+        "89": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "9": "BANKRUPTCY",
         "90": "PROTECTION OF TRADE SECRETS",
         "90a": "PROTECTION OF UNBORN CHILDREN",
@@ -145,7 +166,10 @@
         "95": "RACKETEERING",
         "96": "RACKETEER INFLUENCED AND CORRUPT ORGANIZATIONS",
         "97": "RAILROAD CARRIERS AND MASS TRANSPORTATION SYSTEMS ON LAND, ON WATER, OR THROUGH THE AIR",
-        "99": "REPEALED]"
+        "99": {
+          "label": "REPEALED",
+          "bracketed": true
+        }
       }
     }
   },
@@ -217,7 +241,10 @@
         "228a": "POST-CONVICTION DNA TESTING",
         "229": "POSTSENTENCE ADMINISTRATION",
         "23": "CONTRACTS",
-        "231": "REPEALED]",
+        "231": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "232": "MISCELLANEOUS SENTENCING PROVISIONS",
         "232a": "SPECIAL FORFEITURE OF COLLATERAL PROFITS OF CRIME",
         "233": "CONTEMPTS",
@@ -234,11 +261,20 @@
         "305": "COMMITMENT AND TRANSFER",
         "306": "TRANSFER TO OR FROM FOREIGN COUNTRIES",
         "307": "EMPLOYMENT",
-        "309": "REPEALED]",
+        "309": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "31": "EMBEZZLEMENT AND THEFT",
-        "311": "REPEALED]",
+        "311": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "313": "OFFENDERS WITH MENTAL DISEASE OR DEFECT",
-        "314": "REPEALED]",
+        "314": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "315": "DISCHARGE AND RELEASE PAYMENTS",
         "317": "INSTITUTIONS FOR WOMEN",
         "319": "NATIONAL INSTITUTE OF CORRECTIONS",
@@ -248,7 +284,10 @@
         "39": "EXPLOSIVES AND OTHER DANGEROUS ARTICLES",
         "40": "IMPORTATION, MANUFACTURE, DISTRIBUTION AND STORAGE OF EXPLOSIVE MATERIALS",
         "401": "GENERAL PROVISIONS",
-        "402": "REPEALED]",
+        "402": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "403": "JUVENILE DELINQUENCY",
         "41": "EXTORTION AND THREATS",
         "42": "EXTORTIONATE CREDIT TRANSACTIONS",
@@ -271,7 +310,10 @@
         "63": "MAIL FRAUD AND OTHER FRAUD OFFENSES",
         "65": "MALICIOUS MISCHIEF",
         "67": "MILITARY AND NAVY",
-        "68": "REPEALED]",
+        "68": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "69": "NATIONALITY AND CITIZENSHIP",
         "7": "ASSAULT",
         "71": "OBSCENITY",
@@ -286,7 +328,10 @@
         "85": "PRISON-MADE GOODS",
         "87": "PRISONS",
         "88": "PRIVACY",
-        "89": "REPEALED]",
+        "89": {
+          "label": "REPEALED",
+          "bracketed": true
+        },
         "9": "BANKRUPTCY",
         "90": "PROTECTION OF TRADE SECRETS",
         "90a": "PROTECTION OF UNBORN CHILDREN",
@@ -295,7 +340,10 @@
         "95": "RACKETEERING",
         "96": "RACKETEER INFLUENCED AND CORRUPT ORGANIZATIONS",
         "97": "RAILROAD CARRIERS AND MASS TRANSPORTATION SYSTEMS ON LAND, ON WATER, OR THROUGH THE AIR",
-        "99": "REPEALED]"
+        "99": {
+          "label": "REPEALED",
+          "bracketed": true
+        }
       }
     }
   }

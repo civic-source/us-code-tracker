@@ -24,7 +24,21 @@ SOURCES = {
 OUTPUT = Path(__file__).resolve().parents[1] / "apps/web/src/data/official-chapter-headings.json"
 
 
-def read_headings(archive: Path, archive_sha: str, member_sha: str) -> dict[str, str]:
+def source_label(number: str, label: str) -> str | dict[str, str | bool]:
+    """USLM may open a bracket in the chapter number and close it in the heading."""
+    if not label:
+        return ""
+    bracketed = number.startswith("[")
+    if bracketed:
+        if not label.endswith("]"):
+            return ""
+        label = label[:-1].rstrip()
+    if not label or label.count("[") != label.count("]"):
+        return ""
+    return {"label": label, "bracketed": True} if bracketed else label
+
+
+def read_headings(archive: Path, archive_sha: str, member_sha: str) -> dict[str, str | dict[str, str | bool]]:
     with archive.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != archive_sha:
             raise ValueError(f"Unexpected OLRC archive digest: {archive.name}")
@@ -42,7 +56,7 @@ def read_headings(archive: Path, archive_sha: str, member_sha: str) -> dict[str,
     chapters = title.findall("./u:chapter", NS) + title.findall("./u:part/u:chapter", NS)
     if not chapters:
         raise ValueError("No direct structural chapters found")
-    headings: dict[str, list[str]] = {}
+    headings: dict[str, list[str | dict[str, str | bool]]] = {}
     for chapter in chapters:
         number = chapter.find("./u:num", NS)
         value = number.get("value", "") if number is not None else ""
@@ -53,7 +67,8 @@ def read_headings(archive: Path, archive_sha: str, member_sha: str) -> dict[str,
             raise ValueError(f"Unexpected chapter owner: {identifier}")
         heading = chapter.find("./u:heading", NS)
         label = " ".join("".join(heading.itertext()).split()) if heading is not None else ""
-        headings.setdefault(value.lower(), []).append(label)
+        number_text = "".join(number.itertext()).strip() if number is not None else ""
+        headings.setdefault(value.lower(), []).append(source_label(number_text, label))
     return {k: labels[0] for k, labels in sorted(headings.items()) if len(labels) == 1 and labels[0]}
 
 

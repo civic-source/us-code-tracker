@@ -5,7 +5,7 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../components/Breadcrumbs.astro';
 import TitleFilter from '../../components/TitleFilter.svelte';
 import { routeCoordinates } from '../../lib/citation-routes';
-import { officialChapterHeading } from '../../lib/chapter-headings';
+import { chapterLabelParts, officialChapterHeading } from '../../lib/chapter-headings';
 import publicationReceipt from '../../../public/publication-receipt.json';
 import { TITLE_NAMES } from '../../data/title-names';
 
@@ -64,7 +64,7 @@ interface ChapterView {
   chapterNum: string;
   activeCount: number;
   inactiveCount: number;
-  officialHeading: string | null;
+  chapterLabel: ReturnType<typeof chapterLabelParts>;
   sections: SectionView[];
 }
 
@@ -86,7 +86,10 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
     return { id: entry.id, uscSection: entry.data.usc_section, displayTitle, isInactive, statusLabel };
   });
 
-  return { chapterNum, activeCount, inactiveCount, sections, officialHeading: officialChapterHeading(publicationReceipt.acceptedDataTag, titleNum, String(chapterNum)) };
+  const chapterLabel = chapterLabelParts(
+    `Ch. ${chapterNum}`, officialChapterHeading(publicationReceipt.acceptedDataTag, titleNum, String(chapterNum)),
+  );
+  return { chapterNum, activeCount, inactiveCount, sections, chapterLabel };
 });
 ---
 
@@ -148,10 +151,10 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
               href={`${base}browse/title-${titleNum}/chapter-${ch.chapterNum}/`}
               class="shrink-0 font-medium text-navy hover:underline dark:text-gray-200"
             >
-              Ch. {ch.chapterNum}
+              {ch.chapterLabel.number}
             </a>
-            {ch.officialHeading && (
-              <span class="min-w-0 break-words text-xs text-slate dark:text-gray-400">&mdash; {ch.officialHeading}</span>
+            {ch.chapterLabel.caption && (
+              <span class="min-w-0 break-words text-xs text-slate dark:text-gray-400">{ch.chapterLabel.caption}</span>
             )}
           </span>
           <span class="ml-auto shrink-0 text-right text-xs text-gray-400">
