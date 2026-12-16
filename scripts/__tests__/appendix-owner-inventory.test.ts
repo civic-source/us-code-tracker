@@ -2,10 +2,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 
-test('appendix owner inventory accepts the pinned source shape and rejects owner drift', () => {
-  const folder = fileURLToPath(new URL('../python/', import.meta.url));
-  const result = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s', folder, '-p',
-    'test_appendix_owner_inventory.py'], {
+test('appendix source inventory and candidate reconciliation reject owner drift', () => {
+  const cwd = fileURLToPath(new URL('../python/', import.meta.url));
+  const result = spawnSync('python3', [
+    '-B', '-m', 'unittest', 'test_appendix_owner_inventory', 'test_appendix_owner_reconciliation',
+  ], {
+    cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 12_000,
