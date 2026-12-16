@@ -460,3 +460,76 @@ ins.diff-add {
   .site-menu-toggle { margin-bottom: .75rem; }
   .site-menu-panel { position: static; max-height: none; padding: 0; border: 0; background: transparent; box-shadow: none; }
 }
+
+/* Keep a historical request from displaying current statute text while its module loads. */
+  html:not([data-historical-request]) [data-historical-slot] { display: none; }
+  html[data-historical-request] #current-statute-body,
+html[data-historical-request] [data-current-edition] { display: none; }
+
+/* Shared rules keep the per-statute HTML small on the static reader. */
+.reader-comparison,
+.reader-footer {
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: .875rem;
+  line-height: 1.625;
+}
+
+.reader-comparison {
+  margin-block-start: 2rem;
+  scroll-margin-top: 5rem;
+  padding: 1rem;
+  border: 1px solid var(--border-default);
+  border-radius: .75rem;
+  background: var(--surface-raised);
+}
+
+.reader-comparison[data-comparison-withheld] {
+  border-color: var(--legal-caution);
+}
+
+.reader-comparison section > * + * {
+  margin-block-start: .5rem;
+}
+
+.reader-comparison h2 {
+  color: var(--text-primary);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.reader-footer {
+  margin-block-start: 2.5rem;
+  padding: 1.5rem 1rem;
+  border-block-start: 1px solid var(--border-default);
+  background: var(--surface-sunken);
+}
+
+.reader-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  margin-block-start: .25rem;
+}
+
+.reader-comparison a,
+.reader-footer a {
+  color: var(--civic-action);
+  text-decoration: underline;
+  text-underline-offset: .125rem;
+}
+
+.reader-comparison a {
+  font-weight: 600;
+}
+
+.reader-comparison a:focus-visible,
+.reader-footer a:focus-visible {
+  outline: 2px solid var(--civic-action);
+  outline-offset: 2px;
+}
+
+@media (min-width: 40rem) {
+  .reader-comparison { padding: 1.25rem; }
+  .reader-footer { padding-inline: 1.5rem; }
+}

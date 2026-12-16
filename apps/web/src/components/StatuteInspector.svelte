@@ -9,6 +9,7 @@
   import type { ImplementingRegulation, SourceRefreshMeta } from '@civic-source/types';
   import FederalRegisterActivity from './FederalRegisterActivity.svelte';
   import AgencyGuidanceSearch from './AgencyGuidanceSearch.svelte';
+  import { parseRelationshipShard, relationshipIdentity } from '../lib/relationship-neighborhood';
 
   interface Props {
     sectionId: string;
@@ -17,6 +18,8 @@
     annotations?: CaseAnnotation[];
     annotationRefreshStatus?: SourceRefreshMeta;
     regulations?: ImplementingRegulation[];
+    embedded?: boolean;
+    relationshipTag?: string;
     regulationRefreshStatus?: SourceRefreshMeta;
   }
 
@@ -28,6 +31,8 @@
     annotationRefreshStatus,
     regulations = [],
     regulationRefreshStatus,
+    embedded = false,
+    relationshipTag,
   }: Props = $props();
 
   type TabId = 'precedents' | 'regulations' | 'relationships' | 'rulemaking' | 'guidance';
@@ -36,31 +41,7 @@
   let expandedHoldings = $state<Set<number>>(new Set());
   const authorityCount = $derived(annotations.length + regulations.length);
 
-  interface RelationshipEdge {
-    assertionId: string;
-    direction: 'outbound' | 'inbound';
-    relationType: string;
-    peerId: string;
-    peerLabel: string;
-    authorityKind: string;
-    extractionState: string;
-    editorialReview: string;
-    versionAlignmentState: string;
-    propositionText?: string;
-    evidenceExcerpts: string[];
-  }
-
-  interface RelationshipShard {
-    schemaVersion: 'usct.relationship-neighborhood/v1';
-    provisionId: string;
-    citation: string;
-    releaseId: string;
-    edges: RelationshipEdge[];
-    availability?: 'source_gap';
-    sourceCorrection?: { reason: string };
-  }
-
-  let relationshipShard = $state<RelationshipShard | null>(null);
+  let relationshipShard = $state<ReturnType<typeof parseRelationshipShard>>(null);
   let relationshipsLoading = $state(false);
   let relationshipsError = $state<string | null>(null);
   let relationshipsLoadedFor = $state<string | null>(null);
@@ -76,22 +57,25 @@
 
   async function loadRelationships(): Promise<void> {
     if (typeof window === 'undefined') return;
-    const urlRelease = new URLSearchParams(window.location.search).get('release')?.trim() || 'pl-119-73';
-    const key = `${urlRelease}/${uscTitle}-${uscSection}`;
-    if (relationshipsLoadedFor === key) return;
-    relationshipsLoadedFor = key;
+    const identity = relationshipIdentity(relationshipTag ?? null, uscTitle, uscSection);
+    if (!identity) {
+      relationshipShard = null;
+      relationshipsError = 'No relationship data is qualified for this section and edition.';
+      return;
+    }
+    if (relationshipsLoadedFor === identity.path) return;
+    relationshipsLoadedFor = identity.path;
+    relationshipShard = null;
     relationshipsLoading = true;
     relationshipsError = null;
     try {
-      const res = await fetch(`${getInspectorBaseUrl()}neighborhoods/${key}.json`);
-      if (!res.ok) {
-        relationshipShard = null;
-        relationshipsError = `No static relationship neighborhood shard available for ${uscTitle} U.S.C. § ${uscSection} in ${urlRelease}.`;
+      const response = await fetch(`${getInspectorBaseUrl()}neighborhoods/${identity.path}`);
+      const shard = response.ok ? parseRelationshipShard(await response.json(), identity) : null;
+      if (!shard) {
+        relationshipsError = `No verified relationship data for this section in ${identity.releaseId}.`;
         return;
       }
-      const shard = (await res.json()) as RelationshipShard;
       if (shard.availability === 'source_gap') {
-        relationshipShard = null;
         relationshipsError = shard.sourceCorrection?.reason ?? 'Historical relationship source unavailable.';
         return;
       }
@@ -181,11 +165,12 @@
 
 <!-- Inline collapsible disclosure card below XL; docked sticky right rail on XL+ -->
 <aside
-  id="statute-inspector"
+  id={embedded ? undefined : "statute-inspector"}
   tabindex="-1"
-  class="font-sans w-full border border-[var(--border-default)] rounded-xl bg-[var(--surface-raised)] shadow-2xs overflow-hidden scroll-mt-20 focus:outline-none xl:w-80 2xl:w-96 xl:sticky xl:top-6 xl:self-start xl:shrink-0"
+  class="font-sans w-full border border-[var(--border-default)] rounded-xl bg-[var(--surface-raised)] shadow-2xs overflow-hidden scroll-mt-20 focus:outline-none {embedded ? '' : 'xl:w-80 2xl:w-96 xl:sticky xl:top-6 xl:self-start xl:shrink-0'}"
   aria-label="Statutory Authority & Precedent Inspector"
 >
+  {#if !embedded}
   <div
     class={`xl:sticky xl:top-0 xl:z-10 bg-[var(--surface-sunken)] p-3 ${
       open ? 'border-b border-[var(--border-subtle)]' : 'xl:border-b xl:border-[var(--border-subtle)]'
@@ -243,7 +228,9 @@
     </div>
   </div>
 
-  <div id="statute-inspector-panel" class={open ? 'block' : 'hidden xl:block'}>
+  {/if}
+
+  <div id="statute-inspector-panel" class={open || embedded ? 'block' : 'hidden xl:block'}>
     <div class="bg-[var(--surface-sunken)] border-b border-[var(--border-subtle)] px-3 py-2">
       <!-- Tab Navigation -->
       <nav class="flex gap-1 overflow-x-auto text-xs" aria-label="Inspector tabs">

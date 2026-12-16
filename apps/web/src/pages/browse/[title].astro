@@ -5,8 +5,8 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../components/Breadcrumbs.astro';
 import TitleFilter from '../../components/TitleFilter.svelte';
 import { routeCoordinates } from '../../lib/citation-routes';
-import { officialChapterHeading } from '../../lib/chapter-headings';
-import { getCurrentReleaseDisplay } from '../../lib/release-currency';
+import { chapterLabelParts, officialChapterHeading } from '../../lib/chapter-headings';
+import publicationReceipt from '../../../public/publication-receipt.json';
 import { TITLE_NAMES } from '../../data/title-names';
 
 export async function getStaticPaths() {
@@ -30,23 +30,6 @@ export async function getStaticPaths() {
 
 const { titleNum, entries } = Astro.props;
 const titleName = TITLE_NAMES[titleNum] ?? `Title ${titleNum}`;
-
-// Load per-section change index
-let changedSections: Record<string, string[]> = {};
-try {
-  const { readFile } = await import('node:fs/promises');
-  const { join } = await import('node:path');
-  const diffsDir = process.cwd() + '/apps/web/public/diffs';
-  const raw = await readFile(join(diffsDir, 'changed-sections.json'), 'utf8');
-  changedSections = JSON.parse(raw) as Record<string, string[]>;
-} catch {
-  // No change data available yet
-}
-
-function sectionChangedIn(section: string): string[] {
-  const key = `title-${titleNum}/${section}`;
-  return changedSections[key] ?? [];
-}
 
 // Group entries by chapter, sort sections within each
 const byChapter = new Map<string, typeof entries>();
@@ -75,33 +58,19 @@ interface SectionView {
   displayTitle: string;
   isInactive: boolean;
   statusLabel: string | null;
-  lastChange: string | null;
-  lastChangeLabel: string | null;
 }
 
 interface ChapterView {
   chapterNum: string;
   activeCount: number;
   inactiveCount: number;
-  chapterHint: string | undefined;
-  officialHeading: string | null;
+  chapterLabel: ReturnType<typeof chapterLabelParts>;
   sections: SectionView[];
 }
 
 const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]) => {
   const activeCount = chapterEntries.filter(e => (e.data.status ?? 'active') === 'active').length;
   const inactiveCount = chapterEntries.length - activeCount;
-  // Derive chapter topic — skip generic titles like "Definitions", "Short title", "Purpose"
-  const genericTitles = /^(Definitions|Short title|Purpose|General provisions|Findings|Congressional|Establishment|Authorization)/i;
-  const activeEntries = chapterEntries.filter(e => (e.data.status ?? 'active') === 'active');
-  const hintEntry = activeEntries.find(e => {
-    const clean = e.data.title.replace(/^Section \S+ - /, '');
-    return !genericTitles.test(clean);
-  }) ?? activeEntries[0];
-  const chapterHint = hintEntry
-    ? hintEntry.data.title.replace(/^Section \S+ - /, '').split(/[;,—]/)[0]?.trim().slice(0, 60)
-    : undefined;
-
   const sections: SectionView[] = chapterEntries.map(entry => {
     const sTitle = entry.data.title;
     const status = entry.data.status ?? 'active';
@@ -113,14 +82,14 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
       sTitle.includes('Renumbered') ? 'Renumbered' :
       sTitle.includes('Transferred') ? 'Transferred' : null
     );
-    const changes = sectionChangedIn(`section-${entry.data.usc_section}`);
-    const lastChange = changes.length > 0 ? changes[changes.length - 1] ?? null : null;
-    const lastChangeLabel = lastChange ? lastChange.replace('pl-', 'PL ').replace('-', '-') : null;
     const displayTitle = sTitle.replace(/^Section \S+ - /, '');
-    return { id: entry.id, uscSection: entry.data.usc_section, displayTitle, isInactive, statusLabel, lastChange, lastChangeLabel };
+    return { id: entry.id, uscSection: entry.data.usc_section, displayTitle, isInactive, statusLabel };
   });
 
-  return { chapterNum, activeCount, inactiveCount, chapterHint, sections, officialHeading: officialChapterHeading(getCurrentReleaseDisplay().tag, titleNum, String(chapterNum)) };
+  const chapterLabel = chapterLabelParts(
+    `Ch. ${chapterNum}`, officialChapterHeading(publicationReceipt.acceptedDataTag, titleNum, String(chapterNum)),
+  );
+  return { chapterNum, activeCount, inactiveCount, sections, chapterLabel };
 });
 ---
 
@@ -142,7 +111,7 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
     {entries.length} section{entries.length !== 1 ? 's' : ''} across {sortedChapters.length} chapter{sortedChapters.length !== 1 ? 's' : ''}.
   </p>
   <p class="not-prose text-xs text-gray-400 dark:text-gray-500 font-sans">
-    Click a chapter to expand its sections, or click a section to view its full text and change history.
+    Click a chapter to expand its sections, or click a section to view its full text. Edition comparisons are available for selected provisions.
   </p>
 
   {entries.length > 20 && (
@@ -182,15 +151,15 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
               href={`${base}browse/title-${titleNum}/chapter-${ch.chapterNum}/`}
               class="shrink-0 font-medium text-navy hover:underline dark:text-gray-200"
             >
-              Ch. {ch.chapterNum}
+              {ch.chapterLabel.number}
             </a>
-            {(ch.officialHeading || ch.chapterHint) && (
-              <span class="truncate text-xs text-slate dark:text-gray-400">&mdash; {ch.officialHeading ?? `Example provision: ${ch.chapterHint}`}</span>
+            {ch.chapterLabel.caption && (
+              <span class="min-w-0 break-words text-xs text-slate dark:text-gray-400">{ch.chapterLabel.caption}</span>
             )}
           </span>
-          <span class="ml-auto flex items-center gap-2 text-xs text-gray-400">
+          <span class="ml-auto shrink-0 text-right text-xs text-gray-400">
             {ch.inactiveCount > 0 && (
-              <span class="text-gray-300 dark:text-gray-600">{ch.inactiveCount} inactive</span>
+              <span class="block text-gray-500 dark:text-gray-400">{ch.inactiveCount} inactive</span>
             )}
             <span>{ch.activeCount} section{ch.activeCount !== 1 ? 's' : ''}</span>
           </span>
@@ -206,11 +175,6 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
                   s.isInactive && 'opacity-50',
                 ]}
               >
-                {s.lastChange ? (
-                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-teal" title={`Changed in ${s.lastChangeLabel}`} aria-label="Recently changed"></span>
-                ) : (
-                  <span class="h-1.5 w-1.5 shrink-0"></span>
-                )}
                 <span class="w-12 shrink-0 text-right font-mono text-[11px] font-semibold text-slate dark:text-gray-400">
                   &sect; {s.uscSection}
                 </span>
@@ -223,10 +187,6 @@ const chapters: ChapterView[] = sortedChapters.map(([chapterNum, chapterEntries]
                 {s.statusLabel ? (
                   <span class="ml-auto shrink-0 rounded bg-gray-100 px-1 py-0.5 text-[9px] font-medium text-gray-500 dark:bg-gray-800 dark:text-gray-500">
                     {s.statusLabel}
-                  </span>
-                ) : s.lastChangeLabel ? (
-                  <span class="ml-auto shrink-0 rounded bg-teal/10 px-1 py-0.5 font-mono text-[9px] text-teal dark:text-teal-bright">
-                    {s.lastChangeLabel}
                   </span>
                 ) : null}
               </a>

@@ -60,9 +60,13 @@ def citation(page, base, out):
     if not gap:
         assert 'id="subsec-a-1"' in raw, 'Pinpoint requires a cold HTML anchor'
         assert page.locator('#current-statute-body #subsec-a-1').count() == 1
+        assert page.locator('[data-pinpoint-gap]').count() == 0
     else:
         assert page.locator('#current-statute-body [id^=subsec-]').count() == 0
         assert 'id="subsec-a-1"' not in raw
+        notice = page.locator('[role="status"][data-pinpoint-gap]')
+        assert notice.is_visible(), 'A missing accepted-edition bookmark requires an explicit notice'
+        assert 'does not mean the subsection is absent' in notice.inner_text()
     page.screenshot(path=str(out / 'citation-result.png'), full_page=True)
     return {'href': href, 'source_gap': gap, 'cold_anchor': not gap, 'html_sha256': hashlib.sha256(raw.encode()).hexdigest()}
 
@@ -70,19 +74,29 @@ def citation(page, base, out):
 def rollup_containment(page, base):
     results = []
     for chapter, section in [('1', '19'), ('7', '111'), ('47', '1001')]:
-        page.goto(base + f'browse/title-18/chapter-{chapter}/', wait_until='networkidle')
-        content = page.locator('#full-content')
-        if not content.is_visible():
-            page.get_by_role('button', name='Read full chapter', exact=True).click()
-        article = page.locator(f'article#section-{section}')
-        gap = article.locator('[data-current-source-fallback]')
-        assert gap.count() == 1, f'Known faulty {section} is exposed in the chapter rollup'
+        page.goto(base + f'browse/title-18/chapter-{chapter}/#section-{section}', wait_until='networkidle')
+        assert page.locator('#full-content, #toggle-full-text').count() == 0
+        row = page.locator(f'#section-index li#section-{section}')
+        assert row.count() == 1
+        assert page.locator(f'li#section-{section}:target').count() == 1
+        gap = row.locator('[data-current-source-fallback]')
+        assert gap.count() == 1, f'Chapter index does not disclose the known source gap for {section}'
         assert gap.is_visible()
-        assert article.locator('.prose ul, .prose ol').count() == 0
+        assert 'Tracker’s rendering was withdrawn' in gap.inner_text()
+        assert gap.get_by_role('link', name='Retained publication records').count() == 1
         assert gap.get_by_role('link', name='Read this section at the official OLRC source').count() == 1
         if chapter == '1':
-            assert page.locator('article#section-2 .prose').inner_text().find('Whoever') >= 0
-            assert page.locator('article#section-2 [data-current-source-fallback]').count() == 0
+            control = page.locator('#section-index li#section-2')
+            assert control.locator('[data-current-source-fallback]').count() == 0
+            page.goto(base + 'browse/title-18/chapter-1/#section-2', wait_until='networkidle')
+            control_link = control.locator('a[href$="/section-2/"]')
+            page.keyboard.press('Tab')
+            assert control_link.evaluate('element => element === document.activeElement')
+            page.keyboard.press('Enter')
+            page.wait_for_url('**/statute/title-18/chapter-1/section-2/')
+            assert 'Whoever' in page.locator('#current-statute-body').inner_text()
+            page.go_back(wait_until='networkidle')
+            assert page.locator('#section-index li#section-2:target').count() == 1
         results.append({'chapter': chapter, 'section': section, 'known_body_withheld': True})
     return results
 
@@ -93,16 +107,17 @@ def alphanumeric_navigation(page, base):
     hydrated(page)
     crumb = page.locator('nav[aria-label="Breadcrumb"] a[href$="/browse/title-12/chapter-6a/"]')
     assert crumb.count() == 1
-    source = page.locator('astro-island[component-url*="DiffViewer"]').get_attribute('props')
-    source_path = json.loads(source)['sectionPath'][1]
-    assert source_path == 'statutes/title-12/chapter-6A/section-635t.md', source_path
+    comparisons = page.locator('#diff-viewer')
+    assert comparisons.count() == 1
+    assert comparisons.locator('a[href="https://civic-source.github.io/us-code-compare/"]').count() == 1
+    assert page.locator('astro-island[component-url*="DiffViewer"]').count() == 0
     chapter_link = crumb.get_attribute('href')
     crumb.click()
     page.wait_for_load_state('networkidle')
     assert urlparse(page.url).path.endswith('/browse/title-12/chapter-6a/')
     assert page.locator('a[href$="/statute/title-12/chapter-6a/section-635t/"]').count() >= 1
     assert page.locator('a[href*="NaN"]').count() == 0
-    return {'chapter_href': chapter_link, 'source_path': source_path, 'literal_chapter_preserved': True}
+    return {'chapter_href': chapter_link, 'comparison_handoff': True, 'literal_chapter_preserved': True}
 
 
 def cold_rollups(browser, base):
@@ -143,7 +158,7 @@ def chapter_and_gap(page, base):
     assert page.locator('#chapter-7 summary').inner_text().find('ASSAULT') >= 0
     page.goto(base + 'browse/title-18/chapter-7/', wait_until='networkidle')
     assert page.get_by_role('heading', name='Title 18, Chapter 7 — ASSAULT', exact=True).count() == 1
-    assert page.locator('[id="subsec-a"]').count() == 0, 'Chapter rollups must not duplicate standalone anchors'
+    assert page.locator('[id="subsec-a"]').count() == 0, 'Chapter indexes must not duplicate standalone anchors'
     hydrated(page)
     page.locator('#search-input').fill('18 USC 999999999')
     page.get_by_text('Section unavailable in this edition.', exact=False).wait_for(state='visible')
