@@ -14,7 +14,7 @@ function plainName(signature: Element): string {
   if (Object.keys(signature.attrs).length || !name || Object.keys(name.attrs).length ||
       name.children.some(node => getElementName(node))) throw new Error('Unsupported editorial signature shape');
   const text = extractTextFromNodes(name.children);
-  if (!text || /[<>\[\]*_`\\]/.test(text)) throw new Error('Unsupported editorial signature text');
+  if (!text || /[<>[\]*_`\\]/.test(text)) throw new Error('Unsupported editorial signature text');
   return text;
 }
 

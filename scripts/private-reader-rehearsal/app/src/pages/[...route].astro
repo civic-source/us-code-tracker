@@ -1,0 +1,32 @@
+---
+import {loadContext} from '../lib/context.mjs';
+import PrivateCandidateLayout from '../layouts/PrivateCandidateLayout.astro';
+export function getStaticPaths() {
+  return loadContext().pages.map(p=>({params:{route:p.route},props:{p}}));
+}
+const {p}=Astro.props;
+const base=import.meta.env.BASE_URL.replace(/\/$/,'');
+const trail=p.kind==='statute'&&p.state==='chapterless'
+ ? [{label:'Title 26',href:base+'/browse/title-26/'},{label:p.title}]
+ : [{label:p.title}];
+---
+<PrivateCandidateLayout title={p.title} trail={trail}>
+
+{p.kind==='statute' && <article data-pagefind-body class="reader">
+  <div id="current-statute-body" data-statute-route={p.route.slice('statute/'.length)} data-publisher-identifier={p.owner}
+    data-publisher-id={p.id} data-statute-edition="PL 119-154" data-statute-status="active"
+    data-source-sha256={p.sourceSha} data-candidate-route-state={p.state} data-publisher-chapter={p.chapter ?? undefined} set:html={p.html} />
+</article>}
+{p.kind==='appendix' && <article data-pagefind-body class="reader" data-appendix-edition="PL 119-154" data-publisher-id={p.id}
+  data-publisher-identifier={p.owner} data-appendix-route={p.route.slice('appendix/'.length)}
+  data-source-sha256={p.sourceSha} data-appendix-context-owner={p.contextOwner} data-appendix-owner={p.appendixOwner}>
+  <h1>{p.title}</h1><p data-pagefind-ignore>{p.contextHeading}</p><section data-appendix-operative set:html={p.html}/>
+  <section data-appendix-credit data-pagefind-ignore set:html={p.creditHtml}/>
+  <section data-appendix-editorial data-pagefind-ignore set:html={p.editorialHtml}/>
+</article>}
+{p.kind==='navigation' && <section data-pagefind-ignore><h1>{p.title}</h1><ul>
+  {p.links.map(l=><li><a href={base+'/'+l.route+'/'}>{l.label}</a></li>)}
+</ul></section>}
+
+
+</PrivateCandidateLayout>

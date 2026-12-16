@@ -1,0 +1,41 @@
+---
+import '../styles/global.css';
+import '@fontsource/public-sans/400.css';
+import '@fontsource/public-sans/500.css';
+import '@fontsource/public-sans/600.css';
+import Breadcrumbs from '../components/Breadcrumbs.astro';
+import ThemeToggle from '../components/ThemeToggle.svelte';
+import BackToTop from '../components/BackToTop.svelte';
+
+const {title,trail}=Astro.props;
+const base=import.meta.env.BASE_URL;
+---
+<!doctype html>
+<html lang="en" class="h-full">
+<head>
+<meta charset="utf-8" />
+<meta name="robots" content="noindex,nofollow" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="candidate-edition" content="pl-119-154" />
+<link rel="canonical" href={new URL(Astro.url.pathname,Astro.site).href} />
+<title>{title} | Private proposed PL119-154</title>
+<link rel="icon" href={base+'favicon.svg'}/>
+<link rel="alternate" type="application/rss+xml" href={base+'feed.xml'}/>
+</head>
+<body class="flex min-h-screen flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)] antialiased">
+<a href="#main-content" class="sr-only focus:not-sr-only">Skip to content</a>
+<header class="site-header p-4 font-sans">
+ <p class="font-semibold">Private proposed edition PL119-154</p>
+ <p>Verification sample only. Not a published or accepted edition.</p>
+ <nav aria-label="Private candidate navigation">
+   <a href={base+'browse/title-26/'}>Title 26</a>
+   <a href={base+'citation/26/9500/'}>26 U.S.C. § 9500</a>
+ </nav>
+ <ThemeToggle client:load />
+</header>
+<main id="main-content" tabindex="-1" class="min-h-0 flex-1 overflow-y-auto p-6 prose prose-lg prose-gray mx-auto max-w-3xl font-serif dark:prose-invert">
+  <Breadcrumbs items={trail} />
+  <slot />
+</main>
+<BackToTop client:load />
+</body></html>
