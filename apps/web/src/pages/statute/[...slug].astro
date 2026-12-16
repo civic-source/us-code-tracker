@@ -297,9 +297,17 @@ const releaseDisplay = getCurrentReleaseDisplay();
       </nav>
       <div data-current-edition>
       <!-- Keep old reader bookmarks useful, without bundling comparison data. -->
-      <div id="diff-viewer" data-pagefind-ignore class="not-prose mt-8 scroll-mt-20">
+      <div
+        id="diff-viewer"
+        data-pagefind-ignore
+        class:list={[
+          'not-prose mt-8 scroll-mt-20 rounded-xl border bg-[var(--surface-raised)] p-4 font-sans text-sm leading-relaxed text-[var(--text-secondary)] sm:p-5',
+          '[&_section]:space-y-2 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-[var(--text-primary)] [&_a]:font-semibold [&_a]:text-[var(--civic-action)] [&_a]:underline [&_a]:underline-offset-2',
+          currentSourceUnavailable ? 'border-amber-600' : 'border-[var(--border-default)]',
+        ]}
+      >
         {currentSourceUnavailable ? (
-          <section data-current-comparison-unavailable class="rounded-lg border border-amber-600 p-4 font-sans text-sm" aria-label="Comparison source gap">
+          <section data-current-comparison-unavailable aria-label="Comparison source gap">
             <h2>Comparison temporarily unavailable</h2>
             <p>This publication's incomplete section text is withheld from comparisons until an independently accepted correction is published.</p>
             <p>Prior Git objects and publication records remain retained; this notice does not assert that the law was unchanged.</p>
@@ -384,8 +392,12 @@ const releaseDisplay = getCurrentReleaseDisplay();
       </details>
       </div>
     </article>
-    <footer>
-      <p>Independent, not affiliated with or endorsed by the U.S. government. <a href="https://uscode.house.gov/download.html">Official editions</a> · <a href={`${base}publication-receipt.json`}>Publication receipt</a></p>
+    <footer class="mt-10 border-t border-[var(--border-default)] bg-[var(--surface-sunken)] px-4 py-6 font-sans text-sm leading-relaxed text-[var(--text-secondary)] sm:px-6">
+      <p>Independent, not affiliated with or endorsed by the U.S. government.</p>
+      <p class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+        <a href="https://uscode.house.gov/download.html" class="text-[var(--civic-action)] underline underline-offset-2">Official editions</a>
+        <a href={`${base}publication-receipt.json`} class="text-[var(--civic-action)] underline underline-offset-2">Publication receipt</a>
+      </p>
     </footer>
   </main>
 </body>
