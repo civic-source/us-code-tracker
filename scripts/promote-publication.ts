@@ -29,6 +29,8 @@ import {
   err,
 } from '@civic-source/types';
 
+import { checkAnnotationCollection } from './lib/annotation-collection-admission.js';
+
 const execFileAsync = promisify(execFile);
 
 export interface DataCandidateValidation {
@@ -40,6 +42,8 @@ export interface DataCandidateValidation {
   manifestDigest: string;
 }
 
+export type AnnotationCandidate = Readonly<Pick<DataCandidateValidation, 'commitSha' | 'treeSha' | 'tagName'>>;
+
 export interface PromotePublicationOptions {
   trackerRepoPath: string;
   dataRepoPath: string;
@@ -47,6 +51,7 @@ export interface PromotePublicationOptions {
   receiptPath?: string | undefined;
   historyPath?: string | undefined;
   updateSubmoduleWorkingTree?: boolean | undefined;
+  requireAnnotationPreflight?: true;
   nowIso?: string | undefined;
 }
 
@@ -419,6 +424,20 @@ export async function promoteValidatedDataCandidate(
     // Disposable non-git fixture tracker dir fallback
   }
 
+  if (options.requireAnnotationPreflight === true) {
+    try {
+      const identity: AnnotationCandidate = Object.freeze({
+        commitSha: candidate.commitSha,
+        treeSha: candidate.treeSha,
+        tagName: candidate.tagName,
+      });
+      const evidence = await checkAnnotationCollection(options.trackerRepoPath, options.dataRepoPath, identity);
+      console.log('Verified candidate annotations: ' + JSON.stringify(evidence));
+    } catch (error: unknown) {
+      return err(error instanceof Error ? error : new Error('Annotation validation did not complete'));
+    }
+  }
+
   // Update the gitlink index entry AND checked-out submodule working tree in trackerRepoPath
   if (options.updateSubmoduleWorkingTree !== false) {
     await syncSubmoduleWorkingTree(
@@ -771,6 +790,7 @@ async function main() {
       dataRepoPath,
       targetRef: values.ref,
       receiptPath: values.receipt,
+      requireAnnotationPreflight: true,
     });
     if (!res.ok) {
       console.error(`Promotion rejected: ${res.error.message}`);
