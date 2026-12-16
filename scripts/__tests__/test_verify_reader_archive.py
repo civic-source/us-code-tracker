@@ -78,6 +78,12 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "statute owner"):
                 self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),))
 
+    def test_rejects_self_closing_nonvoid_ancestor_browsers_leave_open(self):
+        changed = HTML.replace("<article data-pagefind-body>",
+                               "<article data-pagefind-body><div hidden/>")
+        with self.assertRaisesRegex(ValueError, "self-closing non-void HTML"):
+            self.run_archive(pages=((f"statute/{SLUG}/index.html", changed),))
+
     def test_rejects_duplicate_attributes_before_browser_and_verifier_can_disagree(self):
         for changed in (HTML.replace('id="current-statute-body"', 'ID="other" id="current-statute-body"'),
                         HTML.replace('name="accepted-release"', 'name="other" name="accepted-release"'),

@@ -144,9 +144,11 @@ class StatuteHTML(HTMLParser):
         self.backlink = None
 
     def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
+        # HTML browsers ignore the slash on non-void elements. Reject the
+        # ambiguous spelling rather than let the audited DOM diverge.
         if tag not in VOID:
-            self.handle_endtag(tag)
+            raise ValueError("unsupported self-closing non-void HTML element")
+        self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
         index = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i][0] == tag), None)
