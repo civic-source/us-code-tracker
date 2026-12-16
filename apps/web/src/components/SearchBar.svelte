@@ -3,6 +3,7 @@
   import { searchEditionScope } from "../lib/search-edition";
   import { publishedCitation, retainedCitation } from "../lib/published-citation";
   import { parseCitation } from "../lib/citation-parser";
+  import { createSearchRun } from "../lib/search-run";
 
   // Pagefind types for the dynamically imported module
   interface PagefindResult {
@@ -79,7 +80,6 @@
   let activeIndex = $state(-1);
   let pagefind = $state<PagefindModule | null>(null);
   let devMode = $state(false);
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   const shardCache = new Map<string, HistoricalSearchShard>();
 
   let citationJump = $derived(parseCitation(query));
@@ -134,7 +134,6 @@
     }
     document.addEventListener('keydown', onGlobalKeydown);
     return () => {
-      if (debounceTimer !== undefined) clearTimeout(debounceTimer);
       document.removeEventListener('keydown', onGlobalKeydown);
     };
   });
@@ -173,31 +172,34 @@
     }
   }
 
-  // Debounced search triggered by query or selectedRelease changes
+  // Each query/scope pair owns its result state, even if an older request finishes last.
   $effect(() => {
     const q = query;
     const rel = selectedRelease;
-    if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+    results = [];
+    historicalWarning = null;
+    activeIndex = -1;
+    loading = q.length > 0;
+    showResults = q.length > 0;
+    if (!q.length) return;
 
-    if (q.length === 0) {
-      results = [];
-      historicalWarning = null;
-      showResults = false;
-      return;
-    }
-
-    loading = true;
-    showResults = true;
-    debounceTimer = setTimeout(() => {
+    const run = createSearchRun(() => query === q && selectedRelease === rel);
+    const timer = setTimeout(() => {
+      if (!run.isCurrent()) return;
       if (rel === 'current') {
-        performSearch(q);
+        void performSearch(q, run);
       } else {
-        performHistoricalSearch(q, rel);
+        void performHistoricalSearch(q, rel, run);
       }
     }, 300);
+
+    return () => {
+      run.dispose();
+      clearTimeout(timer);
+    };
   });
 
-  async function performSearch(q: string): Promise<void> {
+  async function performSearch(q: string, run: ReturnType<typeof createSearchRun>): Promise<void> {
     historicalWarning = null;
     if (!pagefind || q.length === 0) {
       results = [];
@@ -211,11 +213,11 @@
       const loaded = await Promise.all(
         response.results.slice(0, 10).map((r) => r.data())
       );
-      results = loaded;
+      run.publish(() => { results = loaded; });
     } catch {
-      results = [];
+      run.publish(() => { results = []; });
     } finally {
-      loading = false;
+      run.publish(() => { loading = false; });
     }
   }
 
@@ -223,7 +225,7 @@
    * USCT-036: Query bounded static historical release search shards without ever falling back
    * to current-release Pagefind text when a historical shard or release is unavailable.
    */
-  async function performHistoricalSearch(q: string, releaseId: string): Promise<void> {
+  async function performHistoricalSearch(q: string, releaseId: string, run: ReturnType<typeof createSearchRun>): Promise<void> {
     results = [];
     historicalWarning = null;
     if (!historicalManifest) {
@@ -259,11 +261,13 @@
         let shard = shardCache.get(shardKey);
         if (!shard) {
           const res = await fetch(`${getBaseUrl()}${shardMeta.shardPath}`);
+          if (!run.isCurrent()) return;
           if (!res.ok) {
             failedShards.push(`title-${title} (HTTP ${res.status})`);
             continue;
           }
           const loadedShard = (await res.json()) as HistoricalSearchShard;
+          if (!run.isCurrent()) return;
           if (shardMeta.shardDigest && (!loadedShard.shardDigest || shardMeta.shardDigest !== loadedShard.shardDigest)) {
             failedShards.push(`title-${title} (digest mismatch or missing digest)`);
             continue;
@@ -284,17 +288,21 @@
         }
       }
 
-      if (failedShards.length > 0) {
-        historicalWarning = `Incomplete historical shards for ${relMeta.label} (${failedShards.join(', ')}); current law is not substituted.`;
-      } else if (relMeta.coverageState !== 'complete') {
-        historicalWarning = `Historical release ${relMeta.label} coverage is ${relMeta.coverageState}.`;
-      }
-      results = matched.slice(0, 10);
+      run.publish(() => {
+        if (failedShards.length > 0) {
+          historicalWarning = `Incomplete historical shards for ${relMeta.label} (${failedShards.join(', ')}); current law is not substituted.`;
+        } else if (relMeta.coverageState !== 'complete') {
+          historicalWarning = `Historical release ${relMeta.label} coverage is ${relMeta.coverageState}.`;
+        }
+        results = matched.slice(0, 10);
+      });
     } catch {
-      historicalWarning = `Failed to load historical search shard for ${releaseId}; current law is not substituted.`;
-      results = [];
+      run.publish(() => {
+        historicalWarning = `Failed to load historical search shard for ${releaseId}; current law is not substituted.`;
+        results = [];
+      });
     } finally {
-      loading = false;
+      run.publish(() => { loading = false; });
     }
   }
 
