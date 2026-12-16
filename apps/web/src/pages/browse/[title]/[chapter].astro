@@ -7,7 +7,6 @@ import { requiresCurrentSourceFallback } from '../../../lib/source-withdrawal';
 import publicationReceipt from '../../../../public/publication-receipt.json';
 import { routeCoordinates } from '../../../lib/citation-routes';
 import { officialChapterHeading } from '../../../lib/chapter-headings';
-import { getCurrentReleaseDisplay } from '../../../lib/release-currency';
 import { TITLE_NAMES } from '../../../data/title-names';
 
 export async function getStaticPaths() {
@@ -38,7 +37,7 @@ export async function getStaticPaths() {
 }
 
 const { titleNum, chapterNum, entries } = Astro.props;
-const chapterHeading = officialChapterHeading(getCurrentReleaseDisplay().tag, titleNum, String(chapterNum));
+const chapterHeading = officialChapterHeading(publicationReceipt.acceptedDataTag, titleNum, String(chapterNum));
 const titleName = TITLE_NAMES[titleNum] ?? `Title ${titleNum}`;
 
 // Sort sections using natural legal section comparison
