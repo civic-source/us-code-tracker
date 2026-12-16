@@ -3,9 +3,10 @@ import rehypeSanitize from 'rehype-sanitize';
 import { err, ok } from '@civic-source/types';
 import type { Result } from '@civic-source/types';
 import subsectionAnchors from './subsection-anchors.js';
+import sourceCreditLinks from './source-credit-links.js';
 
 export const statuteMarkdown = unified({ rehypePlugins: [rehypeSanitize] });
-const anchoredMarkdown = unified({ rehypePlugins: [rehypeSanitize, subsectionAnchors] });
+const anchoredMarkdown = unified({ rehypePlugins: [rehypeSanitize, sourceCreditLinks, subsectionAnchors] });
 let renderer: ReturnType<typeof anchoredMarkdown.createRenderer> | undefined;
 
 interface RenderedEntry { body?: string; rendered?: { html: string } }
