@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Mapping
 import hashlib
 import json
 import re
@@ -13,6 +14,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
+from types import MappingProxyType
 
 
 SOURCE_BLOCKS = {
@@ -260,6 +262,16 @@ def read_bounded(path: Path, limit: int) -> bytes:
 class PreparedSource:
     document: ET.Element
     sha256: str
+    _by_identifier: Mapping[str, ET.Element | None]
+    _by_publisher_id: Mapping[str, ET.Element | None]
+
+    def section(self, identifier: str, *, publisher_id: str | None = None) -> ET.Element:
+        element = self._by_identifier.get(identifier)
+        if element is None:
+            raise ValueError("Source section identity is missing or nonunique")
+        if publisher_id is not None and self._by_publisher_id.get(publisher_id) is not element:
+            raise ValueError("Source section publisher ID is missing, nonunique, or mismatched")
+        return element
 
 
 def prepare_source(path: Path, expected_sha256: str) -> PreparedSource:
@@ -273,17 +285,25 @@ def prepare_source(path: Path, expected_sha256: str) -> PreparedSource:
         raise ValueError("Source XML encoding must be UTF-8") from error
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml_text, re.IGNORECASE):
         raise ValueError("DTD and entity declarations are prohibited")
-    return PreparedSource(ET.fromstring(xml_text), source_sha)
+    document = ET.fromstring(xml_text)
+    by_identifier: dict[str, ET.Element | None] = {}
+    by_publisher_id: dict[str, ET.Element | None] = {}
+    for element in document.iter():
+        if local(element) != "section":
+            continue
+        # Preserve the original lookup scope, including nested/foreign sections.
+        # A second occurrence makes the key unusable; never choose the first one.
+        for attribute, index in (("identifier", by_identifier), ("id", by_publisher_id)):
+            key = element.get(attribute)
+            if key is not None:
+                index[key] = None if key in index else element
+    return PreparedSource(document, source_sha, MappingProxyType(by_identifier), MappingProxyType(by_publisher_id))
 
 
 def verify_prepared(source: PreparedSource, section_id: str, html_path: Path, fragment: bool) -> dict[str, object]:
-    document = source.document
     source_sha = source.sha256
     html = read_bounded(html_path, 16 * 1024 * 1024)
-    matches = [e for e in document.iter() if local(e) == "section" and e.get("identifier") == section_id]
-    if len(matches) != 1:
-        raise ValueError("Source section identity is missing or nonunique")
-    section = matches[0]
+    section = source.section(section_id)
     parents = {child: parent for parent in section.iter() for child in parent}
     parser = PageParser()
     parser.feed(html.decode("utf-8"))

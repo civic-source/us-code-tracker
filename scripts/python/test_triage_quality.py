@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +43,31 @@ class ScoringTests(unittest.TestCase):
         lanes = [{i["lane"] for i in rows[k]["witness"]["issues"] if i["reason"] == "text_mismatch"}
                  for k in ("hold-a", "hold-b")]
         self.assertEqual(lanes, [{"editorial_notes"}, {"operative", "editorial_notes"}])
+
+    def test_live_oracle_import_cannot_change_frozen_cli(self):
+        program = (
+            "import runpy, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            'sys.modules["uslm_fidelity"] = None\n'
+            "script = sys.argv[2]\n"
+            "sys.argv = sys.argv[2:]\n"
+            'runpy.run_path(script, run_name="__main__")\n'
+        )
+        raw = subprocess.check_output([
+            sys.executable, "-B", "-c", program, str(scorer.HERE),
+            str(scorer.HERE / "triage_quality.py"), "--deterministic-only",
+        ])
+        self.assertEqual(raw, self.run_cli("--deterministic-only"))
+
+    def test_modified_frozen_oracle_refuses_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixtures = Path(tmp) / "fixtures"
+            shutil.copytree(scorer.FIXTURES, fixtures)
+            path = fixtures / "uslm_fidelity_412.py"
+            path.write_bytes(path.read_bytes() + b"\n")
+            with patch.object(scorer, "FIXTURES", fixtures):
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: uslm_fidelity_412.py"):
+                    scorer.replay()
 
     def test_draft_absent_or_invalid_leaves_baseline_intact(self):
         expected = json.loads(self.run_cli("--deterministic-only"))

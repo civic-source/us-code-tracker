@@ -4,6 +4,8 @@ The unit of review is a named comparison between source evidence and an observed
 
 [Corpus and labels](corpus.json), [split](split.json), [baseline and reviewer rubric](rubric.json), and [frozen SHA-256 values](freeze.json) identify the experiment. Every referenced input has its own byte digest. The fixed rubric also pins the independent oracle. A different corpus, split, rubric or baseline version requires another freeze before scoring. Related variants share their split; no source file or group is shared between calibration and holdout.
 
+[`uslm_fidelity_412.py`](uslm_fidelity_412.py) is the exact original evaluator pinned by the rubric. The frozen replay verifies those bytes before importing that module; it never imports the active fidelity verifier. Do not edit this archived evaluator. A different evaluator requires a separately reviewed cohort version and freeze, not a hash update to this one.
+
 | Cases | Origin and independently assigned truth |
 | --- | --- |
 | cal-a, cal-b | Authored queue example. The clean output preserves two short paragraphs. The mutation swaps their order. Both remain calibration-only. |
