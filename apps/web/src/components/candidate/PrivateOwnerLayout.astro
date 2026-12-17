@@ -253,7 +253,8 @@ const allowed: Readonly<Record<string, string[]>> = {"h1":["id"],"h2":["id"],"h3
 let publisherWrapper: unknown;
 if (sourceNotesRequested) {
   const grant = props.sourceNotesWrapper;
-  const mixed = singleFrame && grant?.token === Symbol.for('usct.private-reader-app-owned-mixed-source-notes/v1');
+  const mixed = (singleFrame && grant?.token === Symbol.for('usct.private-reader-app-owned-mixed-source-notes/v1'))
+    || (chapterFrame && grant?.token === Symbol.for('usct.private-reader-app-owned-chapter-mixed-source-notes/v1'));
   const lane = grant && Number.isSafeInteger(grant.position) && grant.position >= 0 ? content?.[grant.position] : undefined;
   const wrapper = lane && 'tag' in lane && lane.tag === 'div' && lane.attrs['data-editorial-lane'] === 'notes'
     && lane.attrs['data-pagefind-ignore'] === 'all' && lane.children.length === (mixed ? 2 : 1) ? lane.children[mixed ? 1 : 0] : undefined;

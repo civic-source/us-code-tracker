@@ -28,6 +28,9 @@ ROUTE = re.compile(r"statute/title-[1-9][0-9]*/chapter-[1-9][0-9]*/section-[1-9]
 BASE = "/us-code-tracker/"
 SCHEMA = "usct.private-reader-shard-capsule/v1"
 CHAPTER_SCHEMA = "usct.private-reader-chapter-capsule/v1"
+MIXED_CHAPTER_SCHEMA = "usct.private-reader-chapter-capsule/v2"
+MIXED_AUTHORITY = "usct.private-reader-chapter-authority/v4"
+MIXED_PROFILE = "chapter-owned-mixed-notes-v1"
 LETTERED_SCHEMA = "usct.private-reader-lettered-capsule/v1"
 LETTERED_ROUTE = re.compile(r"statute/title-27/chapter-[1-9][0-9]*/section-[1-9][0-9]*[a-z]/")
 COMPONENTS = (
@@ -67,12 +70,13 @@ def chapter_context(path, expected):
     need(len(raw) == before.st_size and SHA256.fullmatch(expected) and digest(raw) == expected,
          "independently trusted chapter authority bytes differ")
     model = json.loads(raw)
+    extras = {"mixedOwnedNotes"} if type(model) is dict and model.get("schema") == MIXED_AUTHORITY else set()
     need(type(model) is dict and wire(model) == raw and model.keys() == {
         "schema", "edition", "memberSha256", "titleId", "chapterId", "chapterIdentifier",
         "heading", "chapterNotes", "owners"
-    } and model["schema"] in ("usct.private-reader-chapter-authority/v1",
+    } | extras and model["schema"] in ("usct.private-reader-chapter-authority/v1",
                               "usct.private-reader-chapter-authority/v2",
-                              "usct.private-reader-chapter-authority/v3"),
+                              "usct.private-reader-chapter-authority/v3", MIXED_AUTHORITY),
          "invalid private chapter authority")
     return model
 
@@ -91,7 +95,7 @@ def chapter_browse(capsule, source):
     chapter_notes = source["chapterNotes"]
     content = browse["content"]
     notes_role, notes_id = "none", None
-    if source["schema"] == "usct.private-reader-chapter-authority/v3":
+    if source["schema"] in ("usct.private-reader-chapter-authority/v3", MIXED_AUTHORITY):
         need(type(chapter_notes) is dict and chapter_notes.keys() == {"role", "id", "notesIds", "contentSha256"}
              and chapter_notes["role"] == "chapter-amendments"
              and type(content) is dict and content.keys() == {"id", "notes"}
@@ -175,16 +179,52 @@ def chapter_browse(capsule, source):
     return ordered
 
 
+def mixed_chapter_contract(capsule, source):
+    seal = source.get("mixedOwnedNotes")
+    decl = capsule.get("mixedOwnedNotes")
+    fields = {"profile","route","owner","wrapper","position","sourceWrapperSlot",
+              "sourceNotesModelSha256","expectedNotesLaneSha256"}
+    need(type(seal) is dict and seal.keys() == fields | {"sourceNotesReceiptSha256"}
+         and type(decl) is dict and decl.keys() == fields
+         and all(decl[k] == seal[k] for k in fields) and seal["profile"] == MIXED_PROFILE
+         and all(type(seal[k]) is str and SHA256.fullmatch(seal[k]) for k in
+                 ("sourceNotesModelSha256","expectedNotesLaneSha256","sourceNotesReceiptSha256"))
+         and all(type(seal[k]) is int and 0 <= seal[k] <= 63 for k in ("position","sourceWrapperSlot"))
+         and type(seal["route"]) is str and type(seal["owner"]) is str
+         and type(seal["wrapper"]) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",seal["wrapper"]),
+         "independent chapter mixed Notes declaration mismatch")
+    record = capsule["bodies"].get(seal["route"])
+    need(type(record) is dict and record["selected"]["owner"] == seal["owner"]
+         and seal["position"] < len(record["content"]), "mixed Notes owner or projected position mismatch")
+    lane = record["content"][seal["position"]]
+    need(type(lane) is dict and digest(wire(lane)) == seal["expectedNotesLaneSha256"],
+         "independent chapter mixed Notes lane differs")
+    return seal
+
+
+def mixed_chapter_projection(model):
+    relative = "scripts/private_single_owner_prepare.py"
+    raw = snapshot_checkout_payloads({}, ((relative, relative),), cap=16*1024)[relative]
+    need(digest(raw) == "2fed6c998664e8eced5e808ca04bf89edc9264acd9705c45ddf7e6068b14e09e",
+         "exact reviewed mixed Notes projector bytes required")
+    scope = {"__file__":relative, "__name__":"_reviewed_private_mixed_projection"}
+    exec(compile(raw,relative,"exec"),scope)
+    return scope["mixed_notes_lane"](model)
+
+
 def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None):
     need(0 < len(raw) <= CAP and SHA256.fullmatch(expected) and digest(raw) == expected,
          "capsule byte envelope or independent pin mismatch")
     val = json.loads(raw)
     keys = {"schema", "contextSha256", "partition", "releaseEligible", "bodies"}
+    mixed = source_chapter is not None and source_chapter.get("schema") == MIXED_AUTHORITY
     if source_chapter is not None:
         keys.add("browse")
+    if mixed:
+        keys.add("mixedOwnedNotes")
     need(type(val) is dict and val.keys() == keys
          and wire(val) == raw, "noncanonical or unexpected capsule")
-    schema = CHAPTER_SCHEMA if source_chapter is not None else LETTERED_SCHEMA if lettered else SCHEMA
+    schema = MIXED_CHAPTER_SCHEMA if mixed else CHAPTER_SCHEMA if source_chapter is not None else LETTERED_SCHEMA if lettered else SCHEMA
     grammar = LETTERED_ROUTE if lettered else ROUTE
     need(val["schema"] == schema and SHA256.fullmatch(context) and val["contextSha256"] == context
          and val["releaseEligible"] is False and type(val["partition"]) is str
@@ -201,6 +241,9 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
     need(len(editions) == 1, "mixed capsule editions")
     if source_chapter is not None:
         chapter_browse(val, source_chapter)
+        if mixed:
+            need(digest(wire(source_chapter)) == context, "exact independent mixed chapter authority bytes required")
+            mixed_chapter_contract(val, source_chapter)
     return val
 
 
@@ -330,7 +373,7 @@ def source_notes_lane(model):
 
 
 def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model):
-    need(type(context) is dict and capsule["schema"] == CHAPTER_SCHEMA
+    need(type(context) is dict and capsule["schema"] in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
          and 0 < len(raw_receipt) <= 64 * 1024 and 0 < len(raw_model) <= 8 * 1024
          and SHA256.fullmatch(expected_receipt) and digest(raw_receipt) == expected_receipt,
          "independent source Notes receipt or chapter frame differs")
@@ -367,14 +410,25 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
          and record["selected"]["owner"] == model["owner"] and record["selected"]["identifier"] == model["identifier"]
          and record["selected"]["memberSha256"] == model["memberSha256"]
          and digest(wire(record["content"])) == row["bodySha256"], "source Notes rendered owner differs")
-    lane = source_notes_lane(model)
+    mixed = capsule["schema"] == MIXED_CHAPTER_SCHEMA
+    seal = mixed_chapter_contract(capsule,context) if mixed else None
+    if mixed:
+        need(seal["route"] == route and seal["owner"] == model["owner"]
+             and seal["wrapper"] == model["wrapper"] and seal["sourceWrapperSlot"] == model["wrapperSlot"]
+             and seal["sourceNotesReceiptSha256"] == expected_receipt
+             and seal["sourceNotesModelSha256"] == digest(raw_model),
+             "independent mixed Notes receipt/model/slot mismatch")
+        lane = mixed_chapter_projection(model)
+    else:
+        lane = source_notes_lane(model)
     positions = [i for i, n in enumerate(record["content"]) if type(n) is dict and type(n.get("attrs")) is dict
                  and n["attrs"].get("data-editorial-lane") == "notes"]
     need(len(positions) == 1 and wire(record["content"][positions[0]]) == wire(lane),
          "full native source Notes lane differs")
     return {"route": route, "edition": context["edition"], "owner": model["owner"],
             "memberSha256": model["memberSha256"], "identifier": model["identifier"],
-            "position": positions[0], "wrapper": model["wrapper"]}
+            "position": positions[0], "wrapper": model["wrapper"],
+            **({"profile": MIXED_PROFILE, "notesLaneSha256": seal["expectedNotesLaneSha256"]} if mixed else {})}
 
 
 def put(root, relative, raw):
@@ -565,10 +619,11 @@ class ChapterGraphPage(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None):
+    def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None, mixed_note_lane=False):
         super().__init__(convert_charrefs=True)
         self.plain_nav_labels = plain_nav_labels
         self.chapter_note_id = chapter_note_id
+        self.mixed_note_lane = mixed_note_lane
         self.note_events = []
         self.note_depth = None
         self.stack = []
@@ -611,6 +666,10 @@ class ChapterGraphPage(HTMLParser):
         nodes = [t for t, _ in self.stack]
         need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
              "chapter browse navigation requires a direct text link label")
+        if self.mixed_note_lane and a.get("data-editorial-lane") == "notes":
+            need(self.note_depth is None and not self.note_events and tag == "div"
+                 and nodes == ["html","body","main","article","div"], "wrong mixed Notes document parent")
+            self.note_depth = len(self.stack)
         if self.chapter_note_id is not None and a.get("id") == self.chapter_note_id:
             need(self.note_depth is None and not self.note_events and tag == "section"
                  and nodes == ["html", "body", "main"], "wrong chapter Notes document parent")
@@ -618,6 +677,9 @@ class ChapterGraphPage(HTMLParser):
         if self.chapter_note_id is not None and self.note_depth is None:
             need(not {"data-note-topic", "data-note-role", "data-source-locator", "data-editorial-notes"} & a.keys(),
                  "publisher chapter Notes marker outside authenticated region")
+        if self.mixed_note_lane and self.note_depth is None:
+            need(not {"data-note-topic","data-note-role","data-editorial-notes"} & a.keys(),
+                 "mixed Notes marker outside exact lane")
         if self.note_depth is not None:
             need(not hidden and tag not in self.VOID and tag != "a", "hidden or active chapter Notes content")
             self.note_events.append(("start", tag, a))
@@ -740,12 +802,43 @@ def chapter_note_events(content):
     return note_events(out)
 
 
+def mixed_note_dom_events(tree):
+    out = []
+    def visit(n):
+        if "text" in n:
+            out.append(("text",n["text"]))
+        else:
+            out.append(("start",n["tag"],n["attrs"]))
+            for child in n["children"]:
+                visit(child)
+            out.append(("end",n["tag"]))
+    visit(tree)
+    return note_events(out)
+
+
 def check_chapter_output(raw, route, capsule):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
+    mixed = capsule.get("mixedOwnedNotes")
+    mixed_scope = type(mixed) is dict and mixed["route"] == route
     page = ChapterGraphPage(raw, plain_nav_labels=route == path,
-                            chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None)
+                            chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
+                            mixed_note_lane=mixed_scope)
+    if mixed_scope:
+        actual = note_events(page.note_events)
+        expected = mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]])
+        wrapper = ("start", "div", {"id": mixed["wrapper"], "data-editorial-notes": "", "data-pagefind-ignore": ""})
+        # Astro may minimize these empty data attributes. Equate the spellings
+        # only at the authenticated wrapper's expected event, never in the HTML or ledger.
+        for i, (observed, wanted) in enumerate(zip(actual, expected)):
+            if wanted == wrapper and observed[:2] == wanted[:2] and observed[2].get("id") == mixed["wrapper"]:
+                attrs = observed[2].copy()
+                for marker in ("data-editorial-notes", "data-pagefind-ignore"):
+                    if marker in attrs and attrs[marker] is None:
+                        attrs[marker] = ""
+                actual[i] = (*observed[:2], attrs)
+        need(actual == expected, "physical mixed Notes tree differs")
     need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
     need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
     if route == path:
@@ -789,7 +882,7 @@ def check_chapter_output(raw, route, capsule):
 def read_dist(root, capsule):
     dist = root / "dist"
     need(dist.is_dir() and not dist.is_symlink(), "missing or redirected output root")
-    chapter = capsule.get("schema") == CHAPTER_SCHEMA
+    chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
     expected = {p+"index.html" for p in capsule["bodies"]}
     if chapter:
         expected.add(capsule["browse"]["route"] + "index.html")
@@ -817,6 +910,18 @@ def read_dist(root, capsule):
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
     return files
+
+
+def require_chapter_role_grant(capsule, grant):
+    if capsule["schema"] != MIXED_CHAPTER_SCHEMA:
+        return
+    declaration = capsule["mixedOwnedNotes"]
+    selected = capsule["bodies"][declaration["route"]]["selected"]
+    need(grant == {"profile":MIXED_PROFILE,"route":declaration["route"],"owner":declaration["owner"],
+                   "identifier":selected["identifier"],"edition":capsule["browse"]["edition"],
+                   "memberSha256":selected["memberSha256"],"position":declaration["position"],
+                   "wrapper":declaration["wrapper"],"notesLaneSha256":declaration["expectedNotesLaneSha256"]},
+         "versioned chapter requires its independent mixed Notes grant")
 
 
 def main():
@@ -851,6 +956,7 @@ def main():
             source_model = notes_input(args.source_notes_model, 8 * 1024)
             grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
                                           args.source_notes_receipt_sha256, source_model)
+        require_chapter_role_grant(capsule, grant)
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")

@@ -1,0 +1,148 @@
+"""Proposed maintained Chapter2 prepare regression; synthetic and unstaged.
+
+Run using the existing test bridge: python3 -I -BO fixture.py scripts/render-private-reader-capsule.py.
+The old authenticated v3 fixture must admit. The paired new schema is intended to
+fail baseline at the canonical capsule/authority admission, before any staging.
+"""
+import copy
+import runpy
+import sys
+
+g=runpy.run_path(sys.argv[1])
+W,H=g["wire"],g["digest"]
+BASE="/us-code-tracker/"
+MEMBER="a"*64
+TITLE,CHAPTER,BROWSE="/us/usc/t3","/us/usc/t3/ch2","browse/title-3/chapter-2/"
+def uid(n):return f"id{n:08x}-0000-0000-0000-000000000000"
+def node(tag,attrs,*children):return dict(tag=tag,attrs=attrs,children=list(children))
+def txt(v):return {"text":v}
+def need(ok,msg):
+    if not ok:raise ValueError(msg)
+roles=("editorialNotes","amendments","statutoryNotes","effectiveDateOfAmendment","effectiveDate")
+names=("Editorial Notes","Amendments","Statutory Notes and Related Subsidiaries","Effective Date of 2026 Amendment","Effective Date")
+wrap=uid(30)
+rows=[]
+for i,(topic,label) in enumerate(zip(roles,names,strict=True)):
+    attrs={"id":uid(i+31),"data-note-topic":topic}
+    if i in (0,2):
+        attrs["data-note-role"]="crossHeading"
+        rows.append(node("div",attrs,node("h3",{},node("b",{},txt(label)))))
+    else:
+        rows.append(node("div",attrs,node("h4",{},txt(label)),node("p",{},txt("Synthetic editorial prose."))))
+mixed_lane=node("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+    node("h2",{"id":"notes"},txt("Notes")),
+    node("div",{"id":wrap,"data-editorial-notes":"","data-pagefind-ignore":""},*rows))
+aux={"id":uid(40),"notes":[
+    {"id":uid(41),"heading":"Editorial Notes","topic":"editorialNotes","role":"crossHeading"},
+    {"id":uid(42),"heading":"Amendments","topic":"amendments","role":None,
+     "paragraphs":[[{"kind":"ref","href":"/us/pl/120/2/s2/b/2/A","text":"Synthetic auxiliary citation"}]]},
+]}
+routes=[f"statute/title-3/chapter-2/section-{n}/" for n in (1,2)]
+selectors={r:dict(role="statute",owner=uid(i+3),identifier=f"{TITLE}/s{i+1}",memberSha256=MEMBER,label=f"Fixture {i+1}")
+           for i,r in enumerate(routes)}
+nav={"edition":"pl-120-2","memberSha256":MEMBER,"titleLabel":"Title 3","chapterLabel":"Chapter 2",
+     "routes":{BROWSE:{"role":"browse-chapter","links":routes}}}
+bodies={r:dict(base=BASE,edition="pl-120-2",route=r,selected=selectors[r],navigation=nav,
+              approvedRoutes={k:{**v,"externalHrefs":[]} for k,v in selectors.items()},
+              content=[node("h1",{},txt(selectors[r]["label"])),node("p",{},txt("Synthetic operative text."))]) for r in routes}
+owner_rows=[{"route":r,"owner":selectors[r]["owner"],"identifier":selectors[r]["identifier"],
+             "label":selectors[r]["label"],"browseLabel":f"§ {i+1}. {selectors[r]['label']}",
+             "bodySha256":H(W(bodies[r]["content"])),"hold":None,"sourceStatus":None,"disposition":"chapter"}
+            for i,r in enumerate(routes)]
+context={"schema":"usct.private-reader-chapter-authority/v3","edition":"pl-120-2","memberSha256":MEMBER,
+         "titleId":uid(1),"chapterId":uid(2),"chapterIdentifier":CHAPTER,"heading":"Chapter two",
+         "chapterNotes":{"role":"chapter-amendments","id":aux["id"],"notesIds":[r["id"] for r in aux["notes"]],
+                         "contentSha256":H(W(aux))},"owners":owner_rows}
+browse_rows={r:{"role":"statute","label":owner_rows[i]["browseLabel"]} for i,r in enumerate(routes)}
+browse_rows[BROWSE]={"role":"browse-chapter","label":"Chapter 2","heading":"Chapter two","links":routes,
+                     "notes":"chapter-amendments","notesId":aux["id"]}
+capsule={"schema":"usct.private-reader-chapter-capsule/v1","partition":"synthetic-chapter",
+         "releaseEligible":False,"bodies":bodies,"browse":{"base":BASE,"edition":"pl-120-2","route":BROWSE,
+         "content":aux,"approved":{"edition":"pl-120-2","memberSha256":MEMBER,"routes":browse_rows}}}
+def parse(c,a):
+    raw=W({**c,"contextSha256":H(W(a))})
+    return g["parse_capsule"](raw,H(raw),H(W(a)),source_chapter=a)
+need(parse(capsule,context)["browse"]["content"]==aux,"legacy complete chapter changed")
+new=copy.deepcopy(capsule); authority=copy.deepcopy(context)
+new["schema"]="usct.private-reader-chapter-capsule/v2"
+authority["schema"]="usct.private-reader-chapter-authority/v4"
+r=routes[1]
+new["bodies"][r]["content"].append(mixed_lane)
+authority["owners"][1]["bodySha256"]=H(W(new["bodies"][r]["content"]))
+declaration={"profile":"chapter-owned-mixed-notes-v1","route":r,"owner":selectors[r]["owner"],
+             "wrapper":wrap,"position":2,"sourceWrapperSlot":4,"sourceNotesModelSha256":"b"*64,
+             "expectedNotesLaneSha256":H(W(mixed_lane))}
+authority["mixedOwnedNotes"]={**declaration,"sourceNotesReceiptSha256":"c"*64}
+new["mixedOwnedNotes"]=declaration
+# First red: paired schema and separately pinned authority stay mandatory. This test never calls
+# prepare_payloads/build/CLI and carries synthetic digest literals, not a genuine role grant.
+accepted=parse(new,authority)
+need(accepted["mixedOwnedNotes"]==declaration and accepted["browse"]["content"]==aux,
+     "versioned chapter declaration detached from graph")
+def reject(c,a):
+    try:parse(c,a)
+    except ValueError:return
+    raise ValueError("accepted synthetic declaration downgrade or removal")
+reduced=copy.deepcopy(new);del reduced["mixedOwnedNotes"];reject(reduced,authority)
+legacy=copy.deepcopy(reduced);legacy["schema"]=capsule["schema"];reject(legacy,authority)
+def refused(fn, phrase):
+    try:fn()
+    except ValueError as e:need(phrase in str(e),"wrong refusal: "+str(e))
+    else:raise ValueError("synthetic mixed authority mutation admitted")
+g["require_chapter_role_grant"](parse(capsule,context),None)
+refused(lambda:g["require_chapter_role_grant"](accepted,None),"requires its independent mixed Notes grant")
+grant={"profile":declaration["profile"],"route":r,"owner":declaration["owner"],"identifier":selectors[r]["identifier"],
+       "edition":nav["edition"],"memberSha256":MEMBER,"position":declaration["position"],"wrapper":wrap,
+       "notesLaneSha256":declaration["expectedNotesLaneSha256"]}
+g["require_chapter_role_grant"](accepted,grant)
+for k,v in (("position",4),("wrapper",uid(80)),("route",routes[0]),("notesLaneSha256","d"*64)):
+    refused(lambda:g["require_chapter_role_grant"](accepted,{**grant,k:v}),"requires its independent mixed Notes grant")
+wrong=copy.deepcopy(authority)
+wrong["mixedOwnedNotes"]["sourceWrapperSlot"]=2
+raw=W({**new,"contextSha256":H(W(wrong))})
+refused(lambda:g["parse_capsule"](raw,H(raw),H(W(wrong)),source_chapter=wrong),"declaration mismatch")
+raw=W({**new,"contextSha256":H(W(authority))})
+refused(lambda:g["parse_capsule"](raw,H(raw),H(W(authority)),source_chapter=wrong),"separately pinned source authority")
+print("synthetic paired chapter scope, legacy, original-pin and grant negatives; no stage")
+
+# Synthetic physical-only replay through the same checker as read_dist. No stage.
+from html import escape
+
+def markup(n):
+    if "text" in n:
+        return escape(n["text"])
+    attrs="".join(f' {k}="{escape(v, quote=True)}"' for k,v in n["attrs"].items())
+    return f'<{n["tag"]}{attrs}>'+''.join(map(markup,n["children"]))+f'</{n["tag"]}>'
+
+prefix=(
+    '<!doctype html><html><head><meta name="candidate-edition" content="pl-120-2">'
+    '<meta name="robots" content="noindex,nofollow"></head><body>'
+    f'<header><nav aria-label="Source edition browse"><a href="{BASE+BROWSE}">Chapter 2</a></nav></header>'
+    f'<main><article data-publisher-id="{selectors[r]["owner"]}" data-candidate-role="statute" '
+    f'data-source-sha256="{MEMBER}" data-publisher-identifier="{selectors[r]["identifier"]}" '
+    f'data-served-path="{BASE+r}"><div id="current-statute-body" data-title="3" '
+    f'data-chapter="2" data-base="{BASE}"><h1>Fixture 2</h1><p>Synthetic operative text.</p>'
+)
+suffix='</div></article></main></body></html>'
+quoted=markup(mixed_lane)
+empty='data-editorial-notes="" data-pagefind-ignore=""'
+bare='data-editorial-notes data-pagefind-ignore'
+need(quoted.count(empty)==1,"fixture omitted the unique inner marker pair")
+minimized=quoted.replace(empty,bare)
+def physical(html):
+    return g["check_chapter_output"](html.encode("utf-8"),r,accepted)
+physical(prefix+quoted+suffix)
+for label,body,phrase in (
+    ("wrong-wrapper", minimized.replace(wrap,uid(80)), "physical mixed Notes tree differs"),
+    ("out-of-lane", minimized+'<div '+bare+'></div>', "mixed Notes marker outside exact lane"),
+    ("nonempty", minimized.replace(bare,'data-editorial-notes="all" data-pagefind-ignore'),
+     "physical mixed Notes tree differs"),
+    ("duplicate", minimized.replace(bare,bare+' data-pagefind-ignore'), "unexpected chapter output markup"),
+    ("outer-minimized", minimized.replace('data-pagefind-ignore="all"','data-pagefind-ignore'),
+     "physical mixed Notes tree differs"),
+):
+    refused(lambda:physical(prefix+body+suffix),phrase)
+    print("synthetic physical refused "+label)
+print("synthetic physical quoted-empty accepted")
+physical(prefix+minimized+suffix)
+print("synthetic physical minimized accepted")
