@@ -58,7 +58,7 @@ export function adaptAdmittedNumberedProseSlot(
   });
 }
 
-function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'single-dated'|'legal-only') {
+function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'single-dated'|'legal-only', chapterBranch?: {headingId:string}) {
   // Proof and expected route/identity are independent trusted input, not produced by the layout.
   need(keys(proof,'memberSha256,modelSha256,positions')&&raw.length>0&&raw.length<=256*1024&&token(proof.modelSha256,validPin,64)&&token(proof.memberSha256,validPin,64)&&Array.isArray(proof.positions)
     && createHash('sha256').update(raw).digest('hex')===proof.modelSha256,'Independently issued forest pin');
@@ -75,7 +75,11 @@ function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'s
        &&token(o.creditId,uuid)&&text(o.number,128)&&text(o.heading,512),'Source forest owner fields');
     const m=/^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(a.route);
     need(m&&a.owner===o.owner&&a.identifier===o.identifier&&o.identifier==='/us/usc/t'+m[1]+'/s'+m[3]
-      &&JSON.stringify(o.ancestors)===JSON.stringify(a.ancestors)&&a.ancestors.length===2
+      &&JSON.stringify(o.ancestors)===JSON.stringify(a.ancestors)&&a.ancestors.length===(chapterBranch?3:2)
+      &&(!chapterBranch||(a.ancestors[2]?.[0]==='subchapter'
+        &&a.ancestors[2][1].startsWith(a.ancestors[1]![1]+'/sch')
+        &&/^sch[A-Z0-9]{1,8}$/.test(a.ancestors[2][1].slice(a.ancestors[1]![1].length+1))
+        &&new Set(a.ancestors.map(row=>row[2]).concat(o.owner,o.creditId)).size===5))
       &&a.ancestors[0]?.[0]==='title'&&a.ancestors[0]?.[1]==='/us/usc/t'+m[1]
       &&a.ancestors[1]?.[0]==='chapter'&&a.ancestors[1]?.[1]==='/us/usc/t'+m[1]+'/ch'+m[2]
       &&!routeSet.has(a.route)&&!seenOwners.has(o.owner),'Independent exact route/ancestry mismatch');
@@ -97,14 +101,14 @@ function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'s
       });
     };
     const ids=new Set<string>([o.owner,o.creditId]);
-    const bookmarks=new Set<string>([o.owner,o.creditId,'source-credit','current-statute-body']);
+    const bookmarks=new Set<string>([o.owner,o.creditId,'source-credit','current-statute-body',...(chapterBranch?[chapterBranch.headingId]:[])]);
     if(creditMode==='single-dated')need(Array.isArray(o.credit)&&o.credit.every(x=>x&&typeof x==='object')&&o.credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
        &&o.credit.filter(x=>x?.kind==='locator').map(x=>typeof x.locator==='string'?x.locator.split('/')[2]:null).join(',')==='pl,stat'
        &&o.creditId!==o.owner,'Exact dated Source Credit profile');
     const label=o.number+o.heading;
     need(label.trim()&&label.length<=240,'Candidate H1 label limit');
     const selected={role:'statute',owner:o.owner,identifier:o.identifier,memberSha256:proof.memberSha256,label};
-    const content=[e('h1',{id:o.owner},[t(selected.label)]),...renderForestNodes(o.blocks,o.identifier,ids,bookmarks,atoms)];
+    const content=[e('h1',{id:chapterBranch?.headingId??o.owner},[t(selected.label)]),...renderForestNodes(o.blocks,o.identifier,ids,bookmarks,atoms)];
     if(creditMode==='single-dated')content.push(
       e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:o.creditId},
         [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},atoms(o.credit,'credit'))]));
@@ -124,4 +128,26 @@ export function adaptIssuedLegalForest(raw:Uint8Array,proof:ForestProof) {
   const [row]=materializeIssuedForests(raw,proof,'legal-only');
   need(row,'Missing independently issued legal owner');
   return row;
+}
+
+/** Body-only private branch; expectedEnvelopeSha256 must come from the reviewed operator policy,
+ * not the packet or its producer. Notes, Credit, placement and receipt admission are separate.
+ */
+export function adaptIssuedSubchapterLegalForest(
+  raw:Uint8Array, envelope:Uint8Array, expectedEnvelopeSha256:string,
+) {
+  need(envelope.length>0&&envelope.length<=4096&&token(expectedEnvelopeSha256,validPin,64)
+    &&createHash('sha256').update(envelope).digest('hex')===expectedEnvelopeSha256,'Independent subchapter envelope pin');
+  const literal=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(envelope);
+  const a=JSON.parse(literal) as {schema:string;edition:string;headingId:string;forest:ForestProof};
+  need(keys(a,'edition,forest,headingId,schema')&&JSON.stringify(a)===literal
+    &&a.schema==='usct.private-subchapter-legal-forest/v1'&&token(a.edition,/^PL [1-9][0-9]*-[1-9][0-9]*$/,24)
+    &&token(a.headingId,/^-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*$/,128)
+    &&Array.isArray(a.forest?.positions)&&a.forest.positions.length===1,'Exact private subchapter envelope');
+  const route=a.forest.positions[0]?.route;
+  const number=typeof route==='string'?/\/section-([1-9][0-9]*)\/$/.exec(route)?.[1]:undefined;
+  need(number&&a.headingId.startsWith('-'+number+'-'),'Independent heading bookmark coordinate');
+  const [row]=materializeIssuedForests(raw,a.forest,'legal-only',{headingId:a.headingId});
+  need(row,'Missing independently issued subchapter owner');
+  return {edition:a.edition,...row};
 }
