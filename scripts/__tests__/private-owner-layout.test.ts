@@ -1,0 +1,199 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const web = new URL('../../apps/web/', import.meta.url);
+const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
+const worker = String.raw`
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const a = JSON.parse(readFileSync(0, 'utf8'));
+const req = createRequire(a.web);
+const from = name => pathToFileURL(req.resolve(name));
+const astroRequire = createRequire(req.resolve('astro/package.json'));
+const { transform } = await import(pathToFileURL(astroRequire.resolve('@astrojs/compiler-rs')));
+const { experimental_AstroContainer } = await import(from('astro/container'));
+const result = await transform(a.source, {filename:'PrivateOwnerLayout.astro', internalURL:from('astro/runtime/server/index.js').href});
+if (result.diagnostics?.length) throw Error('Astro compile diagnostics');
+const empty = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+if (!empty.test(result.code)) throw Error('Expected assetless component with empty compiler metadata');
+const code=result.code.replace(empty,'').replace(/,\s*createMetadata as \$\$createMetadata/,'');
+const {default: Layout} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const c=await experimental_AstroContainer.create();
+const out=[];
+for(const props of a.cases) {
+ try {out.push({html:await c.renderToString(Layout,{props, request:new Request('https://candidate.invalid'+props.base+props.route)})});}
+ catch(e){out.push({error:e.message});}
+}
+console.log(JSON.stringify(out));
+`;
+
+const base = '/us-code-tracker/';
+const edition = 'pl-119-154';
+const statute = 'statute/title-9/chapter-1/section-1/';
+const appendix = 'appendix/pl-119-154/title-28a/civil-rules/rule-22/';
+const caseRows = {
+  [statute]: { role: 'statute', owner: 'id7c9e5681-76cd-11f0-b8ae-e369934592a4',
+    identifier: '/us/usc/t9/s1', memberSha256: 'a'.repeat(64), label: 'Regular sample' },
+  [appendix]: { role: 'appendix-rule', owner: 'id9f4efa92-f24e-11f1-9014-adf3bfa43731',
+    identifier: '/us/usc/t28a/courtRules/Civil/rule22', memberSha256: 'b'.repeat(64), label: 'Appendix sample' },
+};
+const heading = { tag: 'h1', attrs: { id: 'heading' }, children: [{ text: 'Typed source content' }] };
+const operative = { tag: 'p', attrs: {}, children: [{ text: 'Operative words.' }] };
+const content = [heading, operative];
+const fixtureHrefs = [
+  'https://uscode.house.gov/us/usc/119-154/t5/s580/', 'https://uscode.house.gov/us/usc/119-154/t5/s572/',
+  'https://uscode.house.gov/us/usc/119-154/t9/s3/', 'https://uscode.house.gov/us/usc/119-154/t9/s4/',
+  'https://uscode.house.gov/us/usc/119-154/t9/s206/', 'https://uscode.house.gov/us/usc/119-154/t9/s3/',
+  'https://uscode.house.gov/us/usc/119-154/t9/s4/', 'https://uscode.house.gov/us/usc/119-154/t9/s206/',
+  'https://uscode.house.gov/us/usc/119-154/t9/s2/', 'https://uscode.house.gov/us/usc/119-154/t28/s460/',
+  'https://uscode.house.gov/us/usc/119-154/t9/s203/', 'https://uscode.house.gov/us/usc/119-154/t5/s553/',
+  'https://uscode.house.gov/us/usc/119-154/t18/s2246/',
+];
+const link = (href: string) => ({ tag: 'a', attrs: { href }, children: [{ text: 'Source reference' }] });
+const approvedRoutes = {
+  [statute]: { ...caseRows[statute], externalHrefs: [...new Set(fixtureHrefs)] },
+  [appendix]: { ...caseRows[appendix], externalHrefs: [] },
+};
+const regular = { base, edition, route: statute, peerRoute: appendix, selected: caseRows[statute], approvedRoutes, content };
+const rule = { ...regular, route: appendix, peerRoute: statute, selected: caseRows[appendix] };
+const quote = { tag: 'span', attrs: { class: 'publisher-editorial-quote', role: 'group',
+  'aria-label': 'Publisher editorial quotation', 'data-source-origin': '/us/pl/117/90/s3' },
+  children: [{ text: 'Scoped editorial quote.' }] };
+const credit = { tag: 'div', attrs: { 'data-editorial-lane': 'credit', 'data-pagefind-ignore': 'all' },
+  children: [{ tag: 'section', attrs: { 'aria-label': 'Source Credit' }, children: [operative] }] };
+const notes = { tag: 'div', attrs: { 'data-editorial-lane': 'notes', 'data-pagefind-ignore': 'all' },
+  children: [{ tag: 'section', attrs: { 'aria-label': 'Editorial Notes' },
+    children: [{ tag: 'p', attrs: {}, children: [quote] }] }] };
+const caps = { tag: 'span', attrs: { class: 'publisher-inline-heading' }, children: [{ text: 'Defined term' }] };
+const definitions = { tag: 'ul', attrs: {}, children: [{ tag: 'li', attrs: {}, children: [caps, { text: ': A definition.' }] }] };
+const withCaps = { ...approvedRoutes, [statute]: {
+  ...approvedRoutes[statute], presentation: 'publisher-inline-smallcaps',
+} };
+
+describe('private owner layout, real Astro compiler and container', () => {
+  it('renders two distinct approved roles and rejects all unsafe scope mutations', () => {
+    const cases = [
+      regular, rule, { ...regular, content: [...content, ...fixtureHrefs.map(link)] },
+      { ...regular, content: [...content, link('https://uscode.house.gov/us/usc/119-154/t9/s6/')] },
+      { ...rule, content: [...content, link(fixtureHrefs[0]!)] },
+      { ...regular, selected: { ...regular.selected, externalHrefs: ['https://uscode.house.gov/us/usc/119-154/t9/s6/'] } },
+      ...['https://uscode.house.gov/us//usc/t9/s3/', 'https://uscode.house.gov/us/usc/t9/s3//',
+        'https://uscode.house.gov/us/%2f%2fredirect/', 'https://uscode.house.gov.evil.example/us/usc/t9/s3/',
+        'https://uscode.house.gov/us/../usc/t9/s3/', 'https://uscode.house.gov/us/%2e%2e/usc/t9/s3/'].map(href => ({
+        ...regular, content: [...content, link(href)], approvedRoutes: {
+          ...approvedRoutes, [statute]: { ...approvedRoutes[statute], externalHrefs: [href] },
+        },
+      })),
+      { ...regular, base: '/' },
+      { ...regular, route: base.slice(1) + statute },
+      { ...regular, acceptedRelease: 'pl-119-142' },
+      { ...regular, content: [{ tag: 'meta', attrs: { name: 'accepted-release' }, children: [] }] },
+      { ...regular, selected: { ...regular.selected, owner: rule.selected.owner } },
+      { ...rule, edition: 'pl-119-153' },
+      { ...regular, peerRoute: 'statute/title-9/chapter-1/section-10/' },
+      { ...regular, content: [{ tag: 'a', attrs: { href: '/us-code-tracker/missing/' }, children: [{ text: 'bad' }] }] },
+      { ...regular, content: [{ tag: 'a', attrs: { href: '#missing' }, children: [{ text: 'bad' }] }] },
+      { ...regular, content: [] },
+      { ...regular, content: [heading] },
+      { ...regular, content: [{ ...heading, children: [{ text: ' ' }] }, operative] },
+      { ...regular, content: [...content, { ...heading, attrs: { id: 'second' } }] },
+      { ...regular, content: [...content, { tag: 'a', attrs: {}, children: [{ text: 'bad' }] }] },
+      { ...regular, content: [...content, { tag: 'a', attrs: { href: '#heading' }, children:
+        [{ tag: 'a', attrs: { href: '#heading' }, children: [{ text: 'bad' }] }] }] },
+      { ...regular, content: [...content, { tag: 'a', attrs: { href: 'https://www.govinfo.gov/link/%2e%2e/private' },
+        children: [{ text: 'bad' }] }] },
+      { ...regular, content: [heading, { tag: 'div', attrs: { 'data-editorial-lane': 'notes', 'data-pagefind-ignore': 'all' }, children: [operative] }] },
+      { ...regular, content: [heading, { tag: 'div', attrs: { class: 'hidden' }, children: [operative] }] },
+      { ...regular, approvedRoutes: withCaps, content: [heading, definitions, credit, notes] },
+      { ...regular, content: [...content, quote] },
+      { ...regular, content: [...content, { ...credit, children: [{ ...credit.children[0]!, attrs: { 'aria-label': 'Editorial Notes' } }] }] },
+      { ...regular, content: [...content, { ...notes, attrs: { 'data-editorial-lane': 'notes' } }] },
+      { ...regular, content: [...content, { ...notes, children: [{ ...notes.children[0]!, children: [{ tag: 'p', attrs: {},
+        children: [{ ...quote, attrs: { ...quote.attrs, 'data-source-origin': 'https://example.com/forged' } }] }] }] }] },
+      { ...regular, content: [heading, definitions] },
+      { ...rule, approvedRoutes: { ...approvedRoutes, [appendix]: { ...approvedRoutes[appendix], presentation: 'publisher-inline-smallcaps' } },
+        content: [heading, definitions] },
+      { ...regular, approvedRoutes: withCaps, content: [heading, definitions, { tag: 'style', attrs: {}, children: [{ text: 'body{display:none}' }] }] },
+      { ...regular, content: [...content, { tag: 'span', attrs: { role: 'alert' }, children: [{ text: 'forged role' }] }] },
+    ];
+    const p = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
+      input: JSON.stringify({ source, cases, web: fileURLToPath(new URL('package.json', web)) }) });
+    expect(p.status, p.stderr).toBe(0);
+    const out = JSON.parse(p.stdout) as Array<{html?: string; error?: string}>;
+    const positive = out.slice(0, 2);
+    for (const [idx, entry] of positive.entries()) {
+      expect(entry.html).toContain('name="candidate-edition" content="pl-119-154"');
+      expect(entry.html).toContain('name="robots" content="noindex,nofollow"');
+      expect(entry.html).toContain(`data-candidate-role="${idx === 0 ? 'statute' : 'appendix-rule'}"`);
+      expect(entry.html).toContain(`href="${base}${idx === 0 ? appendix : statute}"`);
+      expect(entry.html).toContain('<h1 id="heading">Typed source content</h1>');
+      expect(entry.html).not.toMatch(/accepted-release|<link|<script/);
+    }
+    for (const href of fixtureHrefs) expect(out[2]?.html).toContain(`href="${href}"`);
+    expect(out[2]?.html?.match(/>Source reference<\/a>/g)).toHaveLength(13);
+    expect(out.slice(3, 12).map(x => x.error)).toEqual([
+      'Candidate external href absent from trusted owner registry',
+      'Candidate external href absent from trusted owner registry',
+      'Invalid typed source owner',
+      ...Array(6).fill('Unproved candidate reference destination'),
+    ]);
+    expect(out.slice(12, -9).map(x => x.error)).toEqual([
+      'Unexpected candidate Pages base', 'Candidate route must be relative to the fixed Pages base',
+      'Unexpected candidate layout props', 'Unsupported candidate content element',
+      'Candidate route and source owner mismatch', 'Invalid candidate appendix route or edition',
+      'Missing distinct approved peer routes', 'Unproved candidate reference destination', 'Missing candidate bookmark target',
+      'Expected one nonempty root-owned heading', 'Missing visible candidate operative body',
+      'Expected one nonempty root-owned heading', 'Expected one nonempty root-owned heading',
+      'Candidate anchor requires a target and cannot nest', 'Candidate anchor requires a target and cannot nest',
+      'Unproved candidate reference destination', 'Missing visible candidate operative body', 'Unsupported candidate content class',
+    ]);
+    expect(out.at(-9)?.html).toContain('.publisher-inline-heading{font-variant-caps:small-caps}');
+    expect(out.at(-9)?.html).toContain('data-source-origin="/us/pl/117/90/s3"');
+    expect(out.slice(-8).map(x => x.error)).toEqual([
+      'Unexpected editorial quotation position or metadata', 'Incompatible editorial section role',
+      'Editorial lane requires hard search exclusion', 'Unexpected editorial quotation position or metadata',
+      'Unproved publisher inline heading', 'Unsupported candidate presentation',
+      'Unsupported candidate content element', 'Unproved candidate semantic attribute',
+    ]);
+  });
+});
+
+describe('private candidate official owner with reciprocal ownerless browse', () => {
+  it('preserves actual destination roles and rejects invented or unscoped routes', () => {
+    const title = 'browse/title-9/';
+    const chapter = title+'chapter-1/';
+    const selected = Object.fromEntries(Object.entries(caseRows[statute]).filter(([k]) => k !== 'externalHrefs'));
+    const navigation = {edition,memberSha256:caseRows[statute].memberSha256,titleLabel:'Title 9',
+      chapterLabel:'Chapter 1',routes:{
+        [title]:{role:'browse-title',links:[chapter]},
+        [chapter]:{role:'browse-chapter',links:[statute]},
+      }};
+    const good = {base,edition,route:statute,selected,approvedRoutes,navigation,content:[
+      {tag:'h1',attrs:{id:'heading'},children:[{text:'Typed source content'}]},
+      {tag:'p',attrs:{},children:[{text:'Legal body'}]},
+    ]};
+    const negatives = [
+      {...good,navigation:{...navigation,edition:'pl-119-142'}},
+      {...good,navigation:{...navigation,memberSha256:'0'.repeat(64)}},
+      {...good,navigation:{...navigation,titleLabel:'Wrong title'}},
+      {...good,navigation:{...navigation,routes:{...navigation.routes,[chapter]:{role:'statute',links:[statute]}}}},
+      {...good,navigation:{...navigation,routes:{...navigation.routes,[chapter]:{role:'browse-chapter',links:[statute,statute]}}}},
+      {...good,navigation:{...navigation,routes:{...navigation.routes,[chapter]:{role:'browse-chapter',links:[statute,'statute/title-9/chapter-1/section-99/']}}}},
+      {...good,navigation:{...navigation,routes:{...navigation.routes,[chapter]:{role:'browse-chapter',links:[statute],owner:selected.owner}}}},
+      {...good,peerRoute:appendix},
+    ];
+    const p = spawnSync(process.execPath,['--input-type=module','-e',worker],{encoding:'utf8',
+      input:JSON.stringify({source,cases:[good,...negatives],web:fileURLToPath(new URL('package.json',web))})});
+    expect(p.status,p.stderr).toBe(0);
+    const [first,...bad] = JSON.parse(p.stdout);
+    expect(first.html).toContain('<nav aria-label="Source edition browse"><a href="'+base+title+'">Title 9</a> <a href="'+base+chapter+'">Chapter 1</a></nav>');
+    expect(first.html).not.toContain('Other verified sample');
+    expect(bad.map(x => x.error)).toEqual([
+      'Unproved browse context or role','Unproved browse context or role',
+      ...Array(5).fill('Missing authenticated reciprocal browse relation'),'Unexpected candidate layout props',
+    ]);
+  });
+});

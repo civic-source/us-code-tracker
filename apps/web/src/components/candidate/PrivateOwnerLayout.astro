@@ -1,0 +1,283 @@
+---
+type Entry = {
+  role: 'statute' | 'appendix-rule';
+  owner: string;
+  identifier: string;
+  memberSha256: string;
+  label: string;
+};
+type ApprovedEntry = Entry & { externalHrefs: readonly string[]; presentation?: 'publisher-inline-smallcaps' };
+type BrowseMap = Readonly<Record<string, { role: 'browse-title' | 'browse-chapter'; links: readonly string[] }>>;
+type Navigation = { edition: string; memberSha256: string; titleLabel: string; chapterLabel: string; routes: BrowseMap };
+type Props = {
+  base: string;
+  edition: string;
+  route: string;
+  peerRoute?: string;
+  navigation?: Navigation;
+  selected: Entry;
+  content: Content[];
+  /** A trusted caller must supply the independently admitted route/owner map. */
+  approvedRoutes: Readonly<Record<string, ApprovedEntry>>;
+};
+
+const props = Astro.props as Props;
+const { base, edition, route, peerRoute, selected, approvedRoutes, content } = props;
+const safeKeys = (v: unknown, keys: string) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v).sort().join(',') === keys;
+const navigation = props.navigation;
+if (!safeKeys(props, navigation
+  ? 'approvedRoutes,base,content,edition,navigation,route,selected'
+  : 'approvedRoutes,base,content,edition,peerRoute,route,selected')) throw new Error('Unexpected candidate layout props');
+if (base !== '/us-code-tracker/') throw new Error('Unexpected candidate Pages base');
+if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');
+const pathFor = (value: string) => {
+  if (!/^[a-z0-9–]+(?:\/[a-z0-9–-]+)*\/$/.test(value) || value.startsWith(base.slice(1))) {
+    throw new Error('Candidate route must be relative to the fixed Pages base');
+  }
+  return base + value;
+};
+const isPublisherHref = (value: string) => {
+  const parts = /^https:\/\/(?:www\.govinfo\.gov|uscode\.house\.gov)\/([A-Za-z0-9./_-]+)(?:\?[A-Za-z0-9=&_-]+)?$/.exec(value);
+  if (!parts?.[1]) return false;
+  // Check once without a single legitimate terminal slash. Emit the original raw href, never a rewrite.
+  const path = parts[1].endsWith('/') ? parts[1].slice(0, -1) : parts[1];
+  return path.split('/').every(x => x && x !== '.' && x !== '..');
+};
+const check = (key: string, entry: Entry, trustedRow = false) => {
+  const keys = trustedRow ? 'externalHrefs,identifier,label,memberSha256,owner,role' : 'identifier,label,memberSha256,owner,role';
+  const hasPresentation = trustedRow && !!entry && Object.hasOwn(entry, 'presentation');
+  const expected = hasPresentation ? keys.replace(',role', ',presentation,role') : keys;
+  if (!safeKeys(entry, expected)
+      || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.owner)
+      || !/^\/us\/usc\/[A-Za-z0-9/-]+$/.test(entry.identifier)
+      || !/^[a-f0-9]{64}$/.test(entry.memberSha256) || typeof entry.label !== 'string'
+      || !entry.label.trim() || entry.label.length > 240) throw new Error('Invalid typed source owner');
+  switch (entry.role) {
+    case 'statute':
+      if (!/^statute\/title-[a-z0-9]+\/chapter-[a-z0-9–-]+\/section-[a-z0-9–-]+\/$/.test(key)) {
+        throw new Error('Invalid candidate statute route');
+      }
+      break;
+    case 'appendix-rule':
+      if (!key.startsWith('appendix/' + edition + '/')
+          || !/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key)) {
+        throw new Error('Invalid candidate appendix route or edition');
+      }
+      break;
+    default:
+      throw new Error('Unsupported candidate source role');
+  }
+};
+const path = pathFor(route);
+if (!approvedRoutes || !Object.hasOwn(approvedRoutes, route)) throw new Error('Missing independently approved route');
+const trusted = approvedRoutes[route];
+check(route, selected);
+check(route, trusted, true);
+let peer: ApprovedEntry | undefined;
+let peerPath: string | undefined;
+let titlePath: string | undefined;
+let chapterPath: string | undefined;
+if (navigation) {
+  if (!safeKeys(navigation, 'chapterLabel,edition,memberSha256,routes,titleLabel')
+      || selected.role !== 'statute' || navigation.edition !== edition
+      || navigation.memberSha256 !== trusted.memberSha256 || !navigation.routes) {
+    throw new Error('Unproved browse context or role');
+  }
+  const relation = /^statute\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/section-[a-z0-9–-]+\/$/.exec(route)!;
+  const titleRoute = 'browse/' + relation[1] + '/';
+  const chapterRoute = titleRoute + relation[2] + '/';
+  const holds = (ownerlessRoute: string, role: string, target: string,
+                 kind: 'chapter' | 'statute') => {
+    if (!Object.hasOwn(navigation.routes, ownerlessRoute)) return false;
+    const row = navigation.routes[ownerlessRoute];
+    if (!safeKeys(row, 'links,role') || row.role !== role
+        || !Array.isArray(row.links) || row.links.length > 128 || !row.links.includes(target)
+        || new Set(row.links).size !== row.links.length) return false;
+    return row.links.every(key => typeof key === 'string' && key.length <= 120 && (
+      kind === 'chapter'
+        ? /^browse\/title-[a-z0-9]+\/chapter-[a-z0-9–-]+\/$/.test(key) && key.startsWith(titleRoute)
+        : /^statute\/title-[a-z0-9]+\/chapter-[a-z0-9–-]+\/section-[a-z0-9–-]+\/$/.test(key)
+          && key.startsWith('statute/' + relation[1] + '/' + relation[2] + '/')
+          && Object.hasOwn(approvedRoutes, key)
+    ));
+  };
+  if (!holds(titleRoute, 'browse-title', chapterRoute, 'chapter')
+      || !holds(chapterRoute, 'browse-chapter', route, 'statute')
+      || (navigation.titleLabel !== 'Title ' + relation[1]!.slice(6))
+      || (navigation.chapterLabel !== 'Chapter ' + relation[2]!.slice(8))) {
+    throw new Error('Missing authenticated reciprocal browse relation');
+  }
+  titlePath = pathFor(titleRoute);
+  chapterPath = pathFor(chapterRoute);
+} else {
+  if (typeof peerRoute !== 'string' || route === peerRoute || !Object.hasOwn(approvedRoutes, peerRoute)) {
+    throw new Error('Missing distinct approved peer routes');
+  }
+  peerPath = pathFor(peerRoute);
+  peer = approvedRoutes[peerRoute];
+  check(peerRoute, peer, true);
+}
+const checkedHrefs = (entry: ApprovedEntry): ReadonlySet<string> => {
+  if (!Array.isArray(entry.externalHrefs) || entry.externalHrefs.length > 128) throw new Error('Bounded trusted external href roster');
+  const hrefs = new Set<string>();
+  for (const href of entry.externalHrefs) {
+    if (typeof href !== 'string' || href.length > 512 || !isPublisherHref(href)) {
+      throw new Error('Unproved candidate reference destination');
+    }
+    if (hrefs.has(href)) throw new Error('Duplicate trusted external href entry');
+    hrefs.add(href);
+  }
+  return hrefs;
+};
+const externalHrefs = checkedHrefs(trusted);
+if (peer) checkedHrefs(peer);
+for (const entry of peer ? [trusted, peer] : [trusted]) {
+  if (Object.hasOwn(entry, 'presentation')
+      && (entry.presentation !== 'publisher-inline-smallcaps' || entry.role !== 'statute')) {
+    throw new Error('Unsupported candidate presentation');
+  }
+}
+const smallCaps = trusted.presentation === 'publisher-inline-smallcaps';
+if (selected.owner !== trusted.owner || selected.identifier !== trusted.identifier || selected.role !== trusted.role
+    || selected.memberSha256 !== trusted.memberSha256 || selected.label !== trusted.label) {
+  throw new Error('Candidate route and source owner mismatch');
+}
+if (peer && selected.owner === peer.owner) throw new Error('Candidate peer must have a different source owner');
+type Content = { text: string } | { tag: string; attrs: Record<string, string>; children: Content[] };
+const allowed: Readonly<Record<string, string[]>> = {"h1":["id"],"h2":["id"],"h3":[],"h4":[],"h5":[],"p":["class"],"strong":[],"em":[],"i":[],"b":[],"ol":["style"],"ul":[],"li":["id"],"a":["href"],"div":["id","class","data-editorial-lane","data-pagefind-body","data-pagefind-ignore","data-editorial-notes","data-note-topic","data-note-role"],"aside":["data-pagefind-ignore","aria-labelledby"],"section":["aria-label"],"span":["class","role","aria-label","data-source-locator","data-source-quote-origin","data-source-origin"],"time":["datetime"]};
+const ids = new Set<string>();
+const fragments: string[] = [];
+let itemCount = 0;
+let textLength = 0;
+let headingCount = 0;
+let headingWords = false;
+let bodyWords = false;
+let smallCapsCount = 0;
+type Lane = { structural: boolean; editorial: boolean; heading: boolean; body: boolean; anchor: boolean;
+  tag?: string; editorialRole?: 'credit' | 'notes'; directLane?: 'credit' | 'notes' };
+const rootLane: Lane = { structural: true, editorial: false, heading: false, body: false, anchor: false };
+const inlineHeading = new Set(['a', 'span', 'em', 'strong', 'b', 'i']);
+function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
+  if (!Array.isArray(nodes) || depth > 10) throw new Error('Candidate content depth limit');
+  for (const node of nodes) {
+    if (++itemCount > 2048) throw new Error('Candidate content node limit');
+    if (safeKeys(node, 'text') && typeof (node as { text: unknown }).text === 'string' && 'text' in node) {
+      textLength += node.text.length;
+      if (node.text.trim()) {
+        if (lane.heading) headingWords = true;
+        if (lane.body && !lane.editorial && !lane.heading) bodyWords = true;
+      }
+      if (textLength > 128 * 1024) throw new Error('Candidate content text limit');
+      continue;
+    }
+    if (!safeKeys(node, 'attrs,children,tag') || !('tag' in node) || depth === 10
+        || !Object.hasOwn(allowed, node.tag) || !node.attrs || Array.isArray(node.attrs)) {
+      throw new Error('Unsupported candidate content element');
+    }
+    const editorial = lane.editorial || node.tag === 'aside'
+      || Object.hasOwn(node.attrs, 'data-editorial-lane') || Object.hasOwn(node.attrs, 'data-editorial-notes')
+      || Object.hasOwn(node.attrs, 'data-pagefind-ignore') || node.attrs.class === 'source-credit';
+    const declaredLane = node.attrs['data-editorial-lane'];
+    if (Object.hasOwn(node.attrs, 'data-editorial-lane') && (node.tag !== 'div' || (declaredLane !== 'credit' && declaredLane !== 'notes')
+        || lane.editorialRole || node.attrs['data-pagefind-ignore'] !== 'all')) {
+      throw new Error('Editorial lane requires hard search exclusion');
+    }
+    if (node.tag === 'section' && node.attrs['aria-label'] !== undefined) {
+      const expectedLabel = lane.directLane === 'credit' ? 'Source Credit' : lane.directLane === 'notes' ? 'Editorial Notes' : undefined;
+      if (!expectedLabel || node.attrs['aria-label'] !== expectedLabel) throw new Error('Incompatible editorial section role');
+    }
+    if (editorial && Object.hasOwn(node.attrs, 'data-pagefind-body')) throw new Error('Editorial lane cannot own search body');
+    const cl = node.attrs.class;
+    if (cl === 'publisher-editorial-quote' || cl === 'editorial-quote') {
+      const grouped = cl === 'publisher-editorial-quote';
+      const key = grouped ? 'data-source-origin' : 'data-source-quote-origin';
+      const source = node.attrs[key];
+      if (node.tag !== 'span' || lane.editorialRole !== 'notes' || lane.tag !== 'p'
+          || !source || !/^\/us\/(?:act|pl)\/[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)*$/.test(source)
+          || !safeKeys(node.attrs, grouped ? 'aria-label,class,data-source-origin,role' : 'class,data-source-quote-origin')
+          || grouped && (node.attrs.role !== 'group' || node.attrs['aria-label'] !== 'Publisher editorial quotation')) {
+        throw new Error('Unexpected editorial quotation position or metadata');
+      }
+    } else if (node.tag === 'span' && ['data-source-origin', 'data-source-quote-origin', 'role', 'aria-label'].some(k => Object.hasOwn(node.attrs, k))) {
+      throw new Error('Unproved candidate semantic attribute');
+    }
+    if (cl === 'publisher-inline-heading') {
+      if (!smallCaps || node.tag !== 'span' || editorial || lane.tag !== 'li'
+          || !safeKeys(node.attrs, 'class') || node.children.length !== 1
+          || !safeKeys(node.children[0], 'text') || !('text' in node.children[0]!) || !node.children[0].text.trim()) {
+        throw new Error('Unproved publisher inline heading');
+      }
+      smallCapsCount++;
+    }
+    if (node.tag === 'h1') {
+      headingCount++;
+      if (!lane.structural || editorial) throw new Error('Expected one nonempty root-owned heading');
+    }
+    if (lane.heading && !inlineHeading.has(node.tag)) throw new Error('Unsupported candidate heading structure');
+    if (node.tag === 'a' && (lane.anchor || !Object.hasOwn(node.attrs, 'href') || !node.attrs.href)) {
+      throw new Error('Candidate anchor requires a target and cannot nest');
+    }
+    for (const [key, value] of Object.entries(node.attrs)) {
+      if (!allowed[node.tag]?.includes(key) || typeof value !== 'string' || value.length > 512) {
+        throw new Error('Unsupported candidate content attribute');
+      }
+      if (key === 'class' && !['operative', 'source-credit', 'editorial-quote', 'publisher-editorial-quote', 'publisher-inline-heading'].includes(value)) {
+        throw new Error('Unsupported candidate content class');
+      }
+      if (key === 'style' && (node.tag !== 'ol' || value !== 'list-style: none')) throw new Error('Unproved inline style');
+      if (key === 'href') {
+        if (value.startsWith('#')) fragments.push(value.slice(1));
+        else {
+          if (!isPublisherHref(value)) throw new Error('Unproved candidate reference destination');
+          if (!externalHrefs.has(value)) throw new Error('Candidate external href absent from trusted owner registry');
+        }
+      }
+      if (key === 'id') {
+        if (!/^[A-Za-z0-9_-]+$/.test(value) || ids.has(value)) throw new Error('Invalid candidate bookmark');
+        ids.add(value);
+      }
+    }
+    checkContent(node.children, depth + 1, {
+      structural: lane.structural && node.tag === 'div',
+      editorial,
+      heading: lane.heading || node.tag === 'h1',
+      body: lane.body || node.tag === 'p' || node.tag === 'li',
+      anchor: lane.anchor || node.tag === 'a',
+      tag: node.tag,
+      ...(declaredLane === 'credit' || declaredLane === 'notes'
+        ? { editorialRole: declaredLane, directLane: declaredLane }
+        : lane.editorialRole ? { editorialRole: lane.editorialRole } : {}),
+    });
+  }
+}
+checkContent(content);
+if (fragments.some(id => !ids.has(id))) throw new Error('Missing candidate bookmark target');
+if (headingCount !== 1 || !headingWords) throw new Error('Expected one nonempty root-owned heading');
+if (!bodyWords) throw new Error('Missing visible candidate operative body');
+if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallcaps authority');
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="base-url" content={base} />
+    <meta name="candidate-edition" content={edition} />
+    <title>{selected.label}</title>{smallCaps && <style is:inline>.publisher-inline-heading{font-variant-caps:small-caps}</style>}
+  </head>
+  <body data-candidate-build="private-proof">
+    <header>
+      <p>Private candidate. Not published or accepted.</p>
+      {peer && <nav aria-label="Other verified sample"><a href={peerPath}>{peer.label}</a></nav>}
+      {navigation && <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a> <a href={chapterPath}>{navigation.chapterLabel}</a></nav>}
+    </header>
+    <main>
+      <article data-candidate-role={selected.role} data-publisher-id={selected.owner}
+        data-publisher-identifier={selected.identifier} data-source-sha256={selected.memberSha256}
+        data-served-path={path}>
+        {content.map(n0 => { if ('text' in n0) return n0.text; const Tag = n0.tag; return <Tag {...n0.attrs}>{n0.children.map(n1 => { if ('text' in n1) return n1.text; const Tag = n1.tag; return <Tag {...n1.attrs}>{n1.children.map(n2 => { if ('text' in n2) return n2.text; const Tag = n2.tag; return <Tag {...n2.attrs}>{n2.children.map(n3 => { if ('text' in n3) return n3.text; const Tag = n3.tag; return <Tag {...n3.attrs}>{n3.children.map(n4 => { if ('text' in n4) return n4.text; const Tag = n4.tag; return <Tag {...n4.attrs}>{n4.children.map(n5 => { if ('text' in n5) return n5.text; const Tag = n5.tag; return <Tag {...n5.attrs}>{n5.children.map(n6 => { if ('text' in n6) return n6.text; const Tag = n6.tag; return <Tag {...n6.attrs}>{n6.children.map(n7 => { if ('text' in n7) return n7.text; const Tag = n7.tag; return <Tag {...n7.attrs}>{n7.children.map(n8 => { if ('text' in n8) return n8.text; const Tag = n8.tag; return <Tag {...n8.attrs}>{n8.children.map(n9 => { if ('text' in n9) return n9.text; const Tag = n9.tag; return <Tag {...n9.attrs}>{n9.children.map(n => 'text' in n ? n.text : null)}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}
+      </article>
+    </main>
+  </body>
+</html>
