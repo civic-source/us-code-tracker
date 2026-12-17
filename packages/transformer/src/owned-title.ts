@@ -317,7 +317,7 @@ const TRACE_FIELDS = ['publisherId', 'identifier', 'chapterIdentifier', 'label',
   'disposition', 'members', 'path'] as const;
 
 export type EditorialTitleTraceProfile =
-  | { profile: 'partial-editorial-quotes'; receipt: QuoteTitleAuthority }
+  | { profile: 'partial-editorial-quotes' | 'partial-inline-editorial-reference-quotes'; receipt: QuoteTitleAuthority }
   | { profile: 'complete-ordered-notes'; receipt: QuoteTitleAuthority };
 
 function readEditorialTitleTraceProfile(value: unknown): EditorialTitleTraceProfile {
@@ -327,7 +327,7 @@ function readEditorialTitleTraceProfile(value: unknown): EditorialTitleTraceProf
     return { profile: 'partial-editorial-quotes', receipt: requireEditorialReceipt(value) };
   }
   const pair = exactObject(value, ['profile', 'receipt']);
-  if (pair.profile !== 'partial-editorial-quotes' && pair.profile !== 'complete-ordered-notes') {
+  if (pair.profile !== 'partial-editorial-quotes' && pair.profile !== 'partial-inline-editorial-reference-quotes' && pair.profile !== 'complete-ordered-notes') {
     throw new Error('Unknown typed editorial profile');
   }
   return { profile: pair.profile, receipt: requireEditorialReceipt(pair.receipt) };
@@ -363,7 +363,9 @@ export function traceOwnedTitleAdmission(
     if (unexpected.length || [independentlyIssuedNotice, independentlyIssuedOperatives, editorialOption]
       .filter((value) => value !== undefined).length > 1) throw new Error('Separate typed candidate decisions required');
     const editorial = editorialOption === undefined ? undefined : readEditorialTitleTraceProfile(editorialOption);
-    const independentlyIssuedEditorialQuotes = editorial?.profile === 'partial-editorial-quotes' ? editorial.receipt : undefined;
+    const inlineEditorialQuotes = editorial?.profile === 'partial-inline-editorial-reference-quotes';
+    const independentlyIssuedEditorialQuotes = editorial?.profile === 'partial-editorial-quotes'
+      || editorial?.profile === 'partial-inline-editorial-reference-quotes' ? editorial.receipt : undefined;
     if (Buffer.byteLength(xml) > TRACE_MAX_BYTES || Buffer.byteLength(independentInventory) > TRACE_MAX_INVENTORY_BYTES) {
       throw new Error('Bounded title-admission byte limit');
     }
@@ -434,7 +436,7 @@ export function traceOwnedTitleAdmission(
       if (independentlyIssuedEditorialQuotes) {
         const identity = { owner: source.publisherId, identifier: source.identifier, chapter: source.chapterIdentifier };
         typedEditorialQuotes.push(reason || source.statusEvidence !== 'unmarked' ? { ...identity, occurrences: [] }
-          : projectEditorialQuoteOwner(entry.element, identity));
+          : projectEditorialQuoteOwner(entry.element, identity, inlineEditorialQuotes));
       }
       if (notePins) {
         const expectedNotes = notePins.get(source.publisherId);
@@ -466,7 +468,7 @@ export function traceOwnedTitleAdmission(
     }
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
     if (independentlyIssuedEditorialQuotes) checkEditorialQuoteAuthority(independentlyIssuedEditorialQuotes,
-      options.sourceSha256, expectedManifestSha256, options.release, typedEditorialQuotes);
+      options.sourceSha256, expectedManifestSha256, options.release, typedEditorialQuotes, inlineEditorialQuotes);
     if (notePins && (completeNotesCount !== notePins.size
         || Buffer.byteLength(JSON.stringify(orderedNotes)) > 128 * 1024)) {
       throw new Error('Missing independently reviewed Notes owner or bounded Notes result');
