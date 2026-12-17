@@ -64,6 +64,7 @@ function hasPublisherShapedSection(nodes: unknown[]): boolean {
 }
 
 const OPERATIVE_TYPED = new Set(['num', 'heading', 'content', 'p', 'sourceCredit', 'ref', 'date']);
+const COMPOSITE_FOREST_TYPED = new Set([...OPERATIVE_TYPED, 'subsection']);
 const NOTICE_TYPED = new Set(['num', 'heading', 'notes', 'note', 'p', 'ref', 'date']);
 
 function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0, profile = NOTICE_TYPED): void {
@@ -89,7 +90,8 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 
 const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date', 'quotedContent']);
 export type TypedOwnerNamespaceScope =
-  | { profile: 'notice' | 'private-composite-owner-v1'; owner: string }
+  | { profile: 'notice'; owner: string }
+  | { profile: 'private-composite-owner-v1'; owner: string; nativeForest?: 'ordered-two-subsections-v1' }
   | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }
   | { profile: 'partial-editorial-quotes' };
 const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
@@ -154,12 +156,14 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
         case 'private-composite-owner-v1':
           if (owner === typed.owner) {
             const direct = element.children.filter((child) => getElementName(child));
-            if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',')
-                !== 'num,heading,content,sourceCredit,notes') {
+            const forest = typed.nativeForest === 'ordered-two-subsections-v1';
+            const order = forest ? 'num,heading,subsection,subsection,sourceCredit,notes' : 'num,heading,content,sourceCredit,notes';
+            if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',') !== order) {
               throw new Error('Unexpected direct composite owner roles');
             }
-            validateTypedNoticeNamespace(direct.slice(0, 4), scope, 0, OPERATIVE_TYPED);
-            validateTypedNoticeNamespace(direct.slice(4), scope, 0, ORDERED_NOTES_TYPED);
+            const notesSlot = forest ? 5 : 4;
+            validateTypedNoticeNamespace(direct.slice(0, notesSlot), scope, 0, forest ? COMPOSITE_FOREST_TYPED : OPERATIVE_TYPED);
+            validateTypedNoticeNamespace(direct.slice(notesSlot), scope, 0, ORDERED_NOTES_TYPED);
           }
           break;
         case 'partial-editorial-quotes':
