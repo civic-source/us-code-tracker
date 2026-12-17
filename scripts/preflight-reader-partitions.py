@@ -1,6 +1,6 @@
 """Manifest-only conservative preflight for a bounded nonpublishing reader rehearsal."""
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 CAP = 1_000_000_000
 MAX_PARTITIONS = 512
@@ -104,3 +104,190 @@ def preflight(plan, partitions):
     require(tar_bytes <= plan["cap"], "bounded USTAR projection exceeds cap")
     return {"releaseEligible": False, "fileBytesVerified": False, "projectedUstarBytes": tar_bytes,
             "ownerCount": len(identities), "fileCount": len(files), "partitionCount": len(seen)}
+
+
+# Versioned opt-in physical ingress. The existing preflight() stays unchanged.
+TYPED_SCHEMA = "usct.reader-partitions-physical/v1"
+TYPED_PATH = {
+    "statute": r"(?:private-reader/{edition}/title9-proof/)?statute/title-[0-9]+/chapter-[a-z0-9-]+/section-[a-z0-9.-]+/index\.html",
+    "browse": r"(?:private-reader/{edition}/title9-proof/)?browse/title-[0-9]+/(?:chapter-[a-z0-9-]+/)?index\.html",
+    "appendix": r"appendix/{edition}/title-(?:5a|11a|18a|28a)/[a-z0-9_.\-/]+/index\.html",
+    "grouped": r"appendix/{edition}/title-(?:5a|18a)/dispositions/index\.html",
+    "notice": r"appendix/{edition}/title-50a/index\.html",
+    "appendix-index": r"appendix/index\.html",
+}
+BINDING = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}")
+INPUT_CAP = 64 * 1024 * 1024
+
+
+def typed_member(path, row, edition):
+    check_path(path)
+    exact_map(row, ("role", "bindings", "file"))
+    role, bindings = row["role"], row["bindings"]
+    require(type(role) is str and role in TYPED_PATH
+            and re.fullmatch(TYPED_PATH[role].format(edition=edition), path), "wrong literal destination role")
+    require(not path.startswith("private-reader/") or "/title-9/" in path,
+            "wrong title in bounded private route")
+    require(role != "appendix" or not path.endswith("/dispositions/index.html"), "wrong literal destination role")
+    require(type(bindings) is list and len(bindings) <= 1024, "invalid owner bindings")
+    check_entry(row["file"])
+    if role in {"browse", "notice", "appendix-index"}:
+        require(not bindings, "non-owner destination has owner bindings")
+    elif role == "grouped":
+        require(len(bindings) >= 2, "missing grouped bindings")
+    else:
+        require(len(bindings) == 1, "ordinary destination needs one owner")
+    owners, fragments, pairs = set(), set(), set()
+    for pair in bindings:
+        require(type(pair) is list and len(pair) == 2, "invalid owner binding")
+        owner, fragment = pair
+        require(type(owner) is str and BINDING.fullmatch(owner) and owner not in owners,
+                "invalid or duplicate owner binding")
+        if role == "grouped":
+            require(type(fragment) is str and BINDING.fullmatch(fragment)
+                    and fragment not in fragments, "invalid or duplicate owner fragment")
+            fragments.add(fragment)
+        else:
+            require(fragment is None, "ordinary destination cannot claim grouped fragment")
+        owners.add(owner)
+        pairs.add((owner, fragment))
+    return role, pairs, row["file"]
+
+
+def typed_plan(plan, claims):
+    exact_map(plan, ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions"))
+    require(plan["schema"] == TYPED_SCHEMA and type(plan["edition"]) is str
+            and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
+            and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
+            and type(plan["archiveSha256"]) is str and SHA.fullmatch(plan["archiveSha256"])
+            and type(plan["cap"]) is int and 0 < plan["cap"] <= CAP, "invalid independent typed plan")
+    edition = plan["edition"].replace("Online@", "pl-")
+    parts = plan["partitions"]
+    require(type(parts) is dict and 0 < len(parts) <= MAX_PARTITIONS and type(claims) is list
+            and len(claims) == len(parts), "wrong typed partition count")
+    files, dirs, seen, owners = {}, set(), set(), set()
+    count = 0
+
+    def register(path, meta, shared):
+        check_path(path)
+        check_entry(meta)
+        parents = {p.as_posix() for p in PurePosixPath(path).parents} - {"."}
+        require(path not in dirs and not parents & files.keys(), "file-vs-directory collision")
+        require(path not in files or (shared and files[path] == meta), "duplicate destination or conflicting shared asset")
+        dirs.update(parents)
+        files[path] = meta
+
+    for claim in claims:
+        exact_map(claim, ("id", "edition", "recipe", "routes", "assets"))
+        name = claim["id"]
+        require(type(name) is str and PARTITION.fullmatch(name) and name in parts
+                and name not in seen, "wrong typed partition identity")
+        seen.add(name)
+        require(claim["edition"] == plan["edition"] and claim["recipe"] == plan["recipe"], "wrong edition or recipe")
+        target = exact_map(parts[name], ("routes", "assets"))
+        for field in ("routes", "assets"):
+            require(type(target[field]) is dict and type(claim[field]) is dict
+                    and target[field].keys() == claim[field].keys(), "typed destination roster mismatch")
+            count += len(target[field])
+        require(bool(target["routes"]) and count <= MAX_CLAIMS, "typed member count limit")
+        for path, row in claim["routes"].items():
+            meta = typed_member(path, row, edition)
+            want = typed_member(path, target["routes"][path], edition)
+            require(meta == want, "typed role, owner, fragment or member mismatch")
+            ids = {owner for owner, _ in want[1]}
+            count += len(ids)
+            require(count <= MAX_CLAIMS and not ids & owners, "owner count limit or repeated source owner")
+            owners.update(ids)
+            register(path, want[2], False)
+        for path, meta in claim["assets"].items():
+            check_path(path)
+            require(ASSET.fullmatch(path) and meta == target["assets"][path], "wrong scoped asset claim")
+            check_entry(target["assets"][path])
+            register(path, meta, True)
+    blocks = 1 + len(dirs) + 2 + sum(1 + (row["bytes"] + 511) // 512 for row in files.values())
+    projected = ((blocks + 19) // 20) * 10240
+    require(projected <= plan["cap"], "bounded USTAR projection exceeds cap")
+    return files, dirs, len(owners), projected
+
+
+def physical_ingress(plan, claims, artifact):
+    """Verify one exact TAR against the external plan and its declared member hashes.
+
+    Edition, ownership and recipe are plan assertions, not facts recovered from
+    the HTML or writer. The projection assumes the chosen GNU-style USTAR writer;
+    measured archiveBytes may differ even when both values satisfy the cap.
+    """
+    import hashlib
+    import os
+    import runpy
+    import stat
+
+    files, dirs, owner_count, projected = typed_plan(plan, claims)
+    reader = runpy.run_path(str(Path(__file__).with_name("verify-reader-search-roster.py")))
+    fd = os.open(artifact, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as archive:
+        before = os.fstat(fd)
+        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= plan["cap"], "wrong physical archive envelope")
+        stream = reader["gate"].HashingStream(archive)
+        seen, seen_files = set(), set()
+        for path, directory, size in reader["physical_members"](stream, before.st_size):
+            require(path not in seen, "duplicate physical destination")
+            seen.add(path)
+            if directory:
+                require(path == "" or path in dirs, "unexpected physical directory")
+                continue
+            require(path in files and size == files[path]["bytes"], "wrong physical member path or size")
+            digest = hashlib.sha256()
+            for left in range(size, 0, -1048576):
+                digest.update(reader["read_exact"](stream, min(left, 1048576)))
+            require(digest.hexdigest() == files[path]["sha256"], "wrong physical member digest")
+            seen_files.add(path)
+        require(seen_files == files.keys() and not stream.read(1), "incomplete physical archive")
+        after = os.fstat(fd)
+        key = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        require(key(before) == key(after) and stream.count == before.st_size, "physical archive changed")
+        require(stream.digest.hexdigest() == plan["archiveSha256"], "wrong sealed archive digest")
+    return {"scope": TYPED_SCHEMA, "releaseEligible": False, "htmlFidelityChecked": False,
+            "sourceIdentityChecked": False, "writerRecipeVerified": False,
+            "fileBytesVerified": True, "fileCount": len(files), "ownerCount": owner_count,
+            "edition": plan["edition"], "archiveSha256": plan["archiveSha256"],
+            "archiveBytes": stream.count, "chosenWriterProjectedUstarBytes": projected}
+
+
+def typed_cli():
+    import argparse
+    import hashlib
+    import json
+    import os
+    import stat
+
+    parser = argparse.ArgumentParser(description="Opt-in typed physical candidate ingress; no HTML or release qualification.")
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("claims", type=Path)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--plan-sha256", required=True)
+    opts = parser.parse_args()
+
+    def pairs(seq):
+        value = dict(seq)
+        require(len(value) == len(seq), "duplicate JSON keys")
+        return value
+
+    def load(path, pin=None):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            require(stat.S_ISREG(os.fstat(fd).st_mode), "not an ordinary JSON input")
+            raw = f.read(INPUT_CAP + 1)
+        require(0 < len(raw) <= INPUT_CAP, "JSON input size limit")
+        if pin is not None:
+            require(SHA.fullmatch(pin) and hashlib.sha256(raw).hexdigest() == pin, "wrong independent plan digest")
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+
+    try:
+        print(json.dumps(physical_ingress(load(opts.plan, opts.plan_sha256), load(opts.claims), opts.archive), sort_keys=True))
+    except (ValueError, OSError, RecursionError) as exc:
+        parser.exit(1, f"Typed candidate refused: {exc}\n")
+
+
+if __name__ == "__main__":
+    typed_cli()
