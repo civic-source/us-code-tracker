@@ -223,3 +223,56 @@ test('composite mixed Notes and two dated Credit groups require all independent 
   }
   refused(readMixed(source.replace(editor+amend+statutory,statutory+amend+editor)), 'unsupported editorial attributes, role or provenance');
 });
+
+test('candidate ordered native subsections require source UUID slots, official numbers and literal tails', () => {
+  const nativeIdA = id(20);
+  const nativeIdB = id(21);
+  const marker = 'ordered-two-subsections-v1';
+  const role = { profile: marker, publisherIds: [nativeIdA, nativeIdB] };
+  const qname = '{http://xml.house.gov/schemas/uslm/1.0}';
+  const forest = (['a', 'b'] as const).map((label, i) => {
+    const slot = 2 + i;
+    return {
+      attrs: { class: 'indent0', id: i === 0 ? nativeIdA : nativeIdB, identifier: first + '/' + label, style: '-uslm-lc:I11' },
+      children: [
+        { attrs: { value: label }, children: [], position: [slot, 0], qname: qname + 'num', tail: null, text: '(' + label + ')' },
+        { attrs: {}, children: [], position: [slot, 1], qname: qname + 'content', tail: '\n', text: i === 0 ? ' First.' : ' Second.' },
+      ], position: [slot], qname: qname + 'subsection', tail: '\n', text: null,
+    };
+  });
+  const part = (label: string, uuid: string, content: string) =>
+    '<subsection class="indent0" id="' + uuid + '" identifier="' + first + '/' + label
+    + '" style="-uslm-lc:I11"><num value="' + label + '">(' + label + ')</num><content>'
+    + content + '</content>\n</subsection>\n';
+  const aa = part('a', nativeIdA, ' First.');
+  const bb = part('b', nativeIdB, ' Second.');
+  const section = (children: string) => xml.replace('<content>' + p + prefix + '<date date="'
+    + iso + '">' + date + '</date>' + tail + '</p></content>', children);
+  const call = (children: string, forestHash = hash(forest), profile: typeof role | null = role) => {
+    const source = section(children);
+    const sourceOptions = { ...options, sourceSha256: sha(source) };
+    const sourceManifest = JSON.stringify({ ...manifest, sourceSha256: sourceOptions.sourceSha256 });
+    const actualInventoryPin = sha(sourceManifest);
+    const receipt = { ...expected, sourceSha256: sourceOptions.sourceSha256, inventorySha256: actualInventoryPin,
+      operativeSha256: forestHash, notesSha256: hash({ ...expectedNotes, wrapperSlot: 5, memberSha256: sourceOptions.sourceSha256 }),
+      ...(profile === null ? {} : { nativeForest: profile }) };
+    return traceOwnedTitleAdmission(source, sourceOptions, sourceManifest, actualInventoryPin, undefined, undefined, fixtureProfile(receipt));
+  };
+  expect(section(aa + bb)).not.toBe(xml);
+  const got = call(aa + bb);
+  if (!got.ok) throw got.error;
+  expect(got.value.compositeOwner?.operative).toEqual({ profile: marker, roots: forest });
+  expect(got.value.compositeOwner?.stageEligible).toBe(false);
+  refused(call(aa + bb, hash(forest), null), 'Unexpected direct composite owner roles');
+  const idsSwapped = structuredClone(forest);
+  idsSwapped[0]!.attrs.id = nativeIdB;
+  idsSwapped[1]!.attrs.id = nativeIdA;
+  refused(call(part('a', nativeIdB, ' First.') + part('b', nativeIdA, ' Second.'), hash(idsSwapped)), 'Native subsection identity');
+  refused(call(bb + aa, hash([...forest].reverse()), { ...role, publisherIds: [nativeIdB, nativeIdA] }), 'Native subsection identity');
+  refused(call(aa.replace('<subsection ', '<subsection xmlns="urn:foreign" ') + bb, hash([...forest, 'foreign'])), 'Unsupported expanded name');
+  refused(call(aa.replace('<num value="a">(a)</num>', '(a)') + bb, hash([...forest, 'bare-label'])), 'Unexpected native subsection structural text');
+  const wrongNumber = structuredClone(forest);
+  wrongNumber[0]!.children[0]!.attrs.value = 'b';
+  refused(call(aa.replace('<num value="a">', '<num value="b">') + bb, hash(wrongNumber)), 'original label or body');
+  refused(call(aa.replace('</content>\n', '</content>\n ') + bb), 'Independent composite operative or Credit roles differ');
+});
