@@ -1,4 +1,4 @@
-import copy,sys
+import copy,json,sys
 from pathlib import Path
 g={"__name__":"mixed_test","__file__":sys.argv[1]}
 exec(compile(Path(sys.argv[1]).read_bytes(),sys.argv[1],"exec"),g)
@@ -71,4 +71,9 @@ for mutate in (lambda w:w.reverse(),lambda w:w[0]["attrs"].update({"data-note-ro
     red(lambda:run(args),"exact independently expected mixed Notes lane")
     red(lambda:run(args,plan(args)),"independent single-owner prepare pin")
 red(lambda:run({**inputs,g["GRANT"]:W({**scope,"position":2,"wrapper":uid(3)})}),"exact source Notes grant required")
-print("synthetic mixed profile: nine in-memory leaves, eight negatives, no stage")
+if sys.argv[2:] == ["--frontmatter-fixture"]:
+    print(json.dumps(dict(input=data,policy=policy,grant=grant),ensure_ascii=False))
+elif sys.argv[2:]:
+    raise ValueError("unknown synthetic fixture mode")
+else:
+    print("synthetic mixed profile: nine in-memory leaves, eight negatives, no stage")
