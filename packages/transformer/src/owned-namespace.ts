@@ -87,6 +87,11 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 }
 
 
+const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date']);
+export type TypedOwnerNamespaceScope =
+  | { profile: 'notice'; owner: string }
+  | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }
+  | { profile: 'partial-editorial-quotes' };
 const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
 
 function editorialQuoteNamespaces(section: Element, parent: Scope): void {
@@ -121,7 +126,7 @@ function editorialQuoteNamespaces(section: Element, parent: Scope): void {
   }
 }
 
-function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string, operativeOwners?: ReadonlySet<string>, editorialQuotes = false): void {
+function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typed?: TypedOwnerNamespaceScope): void {
   for (const node of nodes) {
     const name = getElementName(node);
     if (!name) continue;
@@ -137,24 +142,41 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
     const scope = elementScope(parent, element.attrs);
     if (scope.get(prefix) !== USLM) throw new Error(`Expected USLM namespace for ${local}`);
     checkAttributes(element.attrs);
-    if (local === 'section' && typedOwner && element.attrs['@_id'] === typedOwner) {
-      validateTypedNoticeNamespace(element.children, scope);
+    if (local === 'section' && typed) {
+      const owner = element.attrs['@_id'] ?? '';
+      switch (typed.profile) {
+        case 'notice':
+          if (owner === typed.owner) validateTypedNoticeNamespace(element.children, scope);
+          break;
+        case 'operative':
+          if (typed.owners.has(owner)) validateTypedNoticeNamespace(element.children, scope, 0, OPERATIVE_TYPED);
+          break;
+        case 'partial-editorial-quotes':
+          editorialQuoteNamespaces(element, scope);
+          break;
+        case 'complete-ordered-notes':
+          if (typed.owners.has(owner)) {
+            const wrappers = element.children.filter((child) => splitQName(getElementName(child) ?? '')[1] === 'notes');
+            validateTypedNoticeNamespace(wrappers, scope, 0, ORDERED_NOTES_TYPED);
+          }
+          break;
+      }
     }
-    if (local === 'section' && operativeOwners?.has(element.attrs['@_id'] ?? '')) {
-      validateTypedNoticeNamespace(element.children, scope, 0, OPERATIVE_TYPED);
-    }
-    if (local === 'section' && editorialQuotes) editorialQuoteNamespaces(element, scope);
     const childRoles = expectedChildren(local);
-    if (childRoles) scan(element.children, scope, childRoles, typedOwner, operativeOwners, editorialQuotes);
+    if (childRoles) scan(element.children, scope, childRoles, typed);
   }
 }
 
 /** Check expanded names of the owner spine before using the legacy prefix-stripped body renderer. */
-export function assertOwnerNamespaces(xml: string, typedOwner?: string, operativeOwners?: ReadonlySet<string>, editorialQuotes = false): void {
+export function assertOwnerNamespaces(xml: string, typed?: TypedOwnerNamespaceScope): void {
   const validity = XMLValidator.validate(xml);
   if (validity !== true) throw new Error('Publisher XML is not well formed');
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
   const nodes: unknown = parser.parse(xml);
   if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
-  scan(nodes, new Map(), DOCUMENT, typedOwner, operativeOwners, editorialQuotes);
+  if (typed?.profile === 'complete-ordered-notes' && nodes.filter((node) => {
+    const name = getElementName(node);
+    return name && !name.startsWith('?');
+  }).length !== 1) throw new Error('Expected one USLM source root for ordered Notes');
+  scan(nodes, new Map(), DOCUMENT, typed);
 }
