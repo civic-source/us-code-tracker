@@ -108,6 +108,36 @@ def preflight(plan, partitions):
 
 # Versioned opt-in physical ingress. The existing preflight() stays unchanged.
 TYPED_SCHEMA = "usct.reader-partitions-physical/v1"
+COMPOSED_SCHEMA = "usct.reader-composed-query-physical/v1"
+QUERY_ASSET = re.compile(
+    r"pagefind/(?:pagefind-entry\.json|pagefind\.js|wasm\.en\.pagefind|"
+    r"pagefind\.en_[0-9a-f]+\.pf_meta|fragment/en_[0-9a-f]+\.pf_fragment|index/en_[0-9a-f]+\.pf_index)"
+)
+QUERY_FRAGMENT = re.compile(r"pagefind/fragment/en_[0-9a-f]+\.pf_fragment")
+QUERY_SHARD = re.compile(r"pagefind/index/en_[0-9a-f]+\.pf_index")
+QUERY_ENTRY = "pagefind/pagefind-entry.json"
+QUERY_REQUIRED = {QUERY_ENTRY, "pagefind/pagefind.js", "pagefind/wasm.en.pagefind"}
+QUERY_FILE_CAP = 8 * 1024 * 1024
+QUERY_TOTAL_CAP = 256 * 1024 * 1024
+QUERY_BASE = "/us-code-tracker/"
+
+def composed_search(plan):
+    assets = plan["queryAssets"]
+    require(type(assets) is dict and len(QUERY_REQUIRED) <= len(assets) <= MAX_CLAIMS,
+            "invalid composed query asset roster")
+    total = 0
+    for path, meta in assets.items():
+        check_path(path)
+        require(QUERY_ASSET.fullmatch(path), "unsupported composed query asset")
+        check_entry(meta)
+        cap = 64 * 1024 if path == QUERY_ENTRY else QUERY_FILE_CAP
+        total += meta["bytes"]
+        require(meta["bytes"] <= cap and total <= QUERY_TOTAL_CAP, "composed query byte budget")
+    require(QUERY_REQUIRED <= assets.keys()
+            and sum(bool(QUERY_ASSET.fullmatch(p) and p.endswith(".pf_meta")) for p in assets) == 1
+            and any(QUERY_SHARD.fullmatch(p) for p in assets), "missing composed query dependencies")
+    return assets
+
 TITLE27_CATALOG_ROLE = "title27-nonoperative-catalog"
 TITLE27_STATUS_COUNTS = {"repealed": 15, "omitted": 7, "transferred": 1}
 PUBLISHER_UUID = re.compile(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -175,8 +205,10 @@ def typed_member(path, row, edition):
 
 
 def typed_plan(plan, claims):
-    exact_map(plan, ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions"))
-    require(plan["schema"] == TYPED_SCHEMA and type(plan["edition"]) is str
+    composed = type(plan) is dict and plan.get("schema") == COMPOSED_SCHEMA
+    fields = ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions")
+    exact_map(plan, fields + (("queryAssets",) if composed else ()))
+    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA) and type(plan["edition"]) is str
             and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
             and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
             and type(plan["archiveSha256"]) is str and SHA.fullmatch(plan["archiveSha256"])
@@ -187,6 +219,7 @@ def typed_plan(plan, claims):
             and len(claims) == len(parts), "wrong typed partition count")
     files, dirs, seen, owners = {}, set(), set(), set()
     count = 0
+    indexed = set()
 
     def register(path, meta, shared):
         check_path(path)
@@ -210,6 +243,8 @@ def typed_plan(plan, claims):
                     and target[field].keys() == claim[field].keys(), "typed destination roster mismatch")
             count += len(target[field])
         require(bool(target["routes"]) and count <= MAX_CLAIMS, "typed member count limit")
+        require(not composed or (not claim["assets"] and not target["assets"]),
+                "composed query scope rejects partition assets")
         for path, row in claim["routes"].items():
             meta = typed_member(path, row, edition)
             want = typed_member(path, target["routes"][path], edition)
@@ -219,12 +254,23 @@ def typed_plan(plan, claims):
             require(count <= MAX_CLAIMS and not ids & owners, "owner count limit or repeated source owner")
             owners.update(ids)
             register(path, want[2], False)
+            if composed and row["role"] == "statute":
+                require(path.startswith("statute/"), "composed runtime requires once-based statute destinations")
+                indexed.add(QUERY_BASE + path.removesuffix("index.html"))
         for path, meta in claim["assets"].items():
             check_path(path)
             require(ASSET.fullmatch(path) and meta == target["assets"][path], "wrong scoped asset claim")
             check_entry(target["assets"][path])
             register(path, meta, True)
-    blocks = 1 + len(dirs) + 2 + sum(1 + (row["bytes"] + 511) // 512 for row in files.values())
+    assets = composed_search(plan) if composed else {}
+    require(not composed or (indexed and len(indexed) == sum(bool(QUERY_FRAGMENT.fullmatch(p)) for p in assets)),
+            "composed search coverage does not match operative routes")
+    for path, entry in assets.items():
+        count += 1
+        require(count <= MAX_CLAIMS, "composed member count limit")
+        register(path, entry, False)
+    overhead = 2 if composed else 1 + len(dirs) + 2
+    blocks = overhead + sum(1 + (row["bytes"] + 511) // 512 for row in files.values())
     projected = ((blocks + 19) // 20) * 10240
     require(projected <= plan["cap"], "bounded USTAR projection exceeds cap")
     return files, dirs, len(owners), projected
@@ -244,13 +290,25 @@ def physical_ingress(plan, claims, artifact):
 
     files, dirs, owner_count, projected = typed_plan(plan, claims)
     reader = runpy.run_path(str(Path(__file__).with_name("verify-reader-search-roster.py")))
+    composed = plan["schema"] == COMPOSED_SCHEMA
+    expected_search = None
+    if composed:
+        expected_search = {
+            "assets": {p: row["sha256"] for p, row in plan["queryAssets"].items()},
+            "urls": [QUERY_BASE + p.removesuffix("index.html") for part in plan["partitions"].values()
+                     for p, row in part["routes"].items() if row["role"] == "statute"],
+        }
     fd = os.open(artifact, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as archive:
         before = os.fstat(fd)
         require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= plan["cap"], "wrong physical archive envelope")
+        require(not composed or before.st_size == projected, "wrong exact composed USTAR length")
         stream = reader["gate"].HashingStream(archive)
         seen, seen_files = set(), set()
-        for path, directory, size in reader["physical_members"](stream, before.st_size):
+        members = reader["physical_members"](stream, before.st_size, canonical_regular=True) if composed else (
+            reader["physical_members"](stream, before.st_size)
+        )
+        for path, directory, size in members:
             require(path not in seen, "duplicate physical destination")
             seen.add(path)
             if directory:
@@ -263,15 +321,26 @@ def physical_ingress(plan, claims, artifact):
             require(digest.hexdigest() == files[path]["sha256"], "wrong physical member digest")
             seen_files.add(path)
         require(seen_files == files.keys() and not stream.read(1), "incomplete physical archive")
+        first_count = stream.count
+        require(stream.digest.hexdigest() == plan["archiveSha256"], "wrong sealed archive digest")
+        if composed:
+            # The second bounded pass uses the same open descriptor and exact digest.
+            # Reuse the existing Pagefind generation/fragment reader instead of a new parser.
+            archive.seek(0)
+            stream = reader["gate"].HashingStream(archive)
+            readback, search_assets, _ = reader["inspect"](stream, expected_search, before.st_size)
+            require(not stream.read(1) and stream.digest.hexdigest() == plan["archiveSha256"],
+                    "composed search pass differs from sealed archive")
         after = os.fstat(fd)
         key = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         require(key(before) == key(after) and stream.count == before.st_size, "physical archive changed")
-        require(stream.digest.hexdigest() == plan["archiveSha256"], "wrong sealed archive digest")
-    return {"scope": TYPED_SCHEMA, "releaseEligible": False, "htmlFidelityChecked": False,
+    return {"scope": plan["schema"], "releaseEligible": False, "htmlFidelityChecked": False,
             "sourceIdentityChecked": False, "writerRecipeVerified": False,
             "fileBytesVerified": True, "fileCount": len(files), "ownerCount": owner_count,
             "edition": plan["edition"], "archiveSha256": plan["archiveSha256"],
-            "archiveBytes": stream.count, "chosenWriterProjectedUstarBytes": projected}
+            "archiveBytes": first_count, "chosenWriterProjectedUstarBytes": projected,
+            **({"nativeAssetCount": search_assets, "indexedStatuteCount": readback,
+                "nativePositionsChecked": False, "queryBehaviorChecked": False} if composed else {})}
 
 
 def typed_cli():
