@@ -98,11 +98,11 @@ function only<T>(nodes: T[], what: string): T {
   need(nodes.length === 1, 'expected unique ' + what);
   return nodes[0]!;
 }
-function structural(nodes: unknown[]): unknown[] {
+function structural(nodes: unknown[], onlyXmlWhitespace = false): unknown[] {
   return nodes.filter((node) => {
     const v = obj(node);
     if (!Object.hasOwn(v, '#text')) return true;
-    need(exactKeys(v, ['#text']) && typeof v['#text'] === 'string' && !v['#text'].trim(), 'unexpected mixed structural text');
+    need(exactKeys(v, ['#text']) && typeof v['#text'] === 'string' && (onlyXmlWhitespace ? /^[ \t\r\n]*$/.test(v['#text']) : !v['#text'].trim()), 'unexpected mixed structural text');
     return false;
   });
 }
@@ -165,12 +165,12 @@ function inline(p: Element, derivation: boolean): CandidateNoteRun[] {
   return runs;
 }
 
-function note(item: unknown, topic: CandidateNote['topic']): CandidateNote {
+function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: boolean): CandidateNote {
   const el = element(item, 'note'), noteId = id(el);
   const cross = topic === 'statutoryNotes';
   const nested = cross ? { '@_role': 'crossHeading' } : {};
   attr(el, { '@_id': noteId, '@_topic': topic, '@_style': '-uslm-lc:I74', ...nested });
-  const parts = structural(el.children);
+  const parts = structural(el.children, onlyXmlWhitespace);
   need(parts.length === (cross ? 1 : 2), 'unsupported source note block count');
   const h = element(parts[0], 'heading');
   attr(h, { '@_class': cross ? 'centered' : 'centered smallCaps' });
@@ -233,16 +233,7 @@ export function projectCandidateNotes(raw: Uint8Array, proof: CandidateNotesProo
     }
   }
   const section = only(matches, 'candidate section owner');
-  need(!section.children.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
-    'foreign Notes wrapper');
-  const wrapper = only(find(section.children, 'notes'), 'candidate source Notes wrapper');
-  const wrapperId = id(wrapper);
-  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
-  const children = structural(wrapper.children);
-  need(children.length === 1 || children.length === 2, 'unsupported candidate note wrapper count');
-  const notes = children.length === 1 ? [note(children[0], 'derivation')]
-    : [note(children[0], 'statutoryNotes'), note(children[1], 'effectiveDate')];
-  need(new Set([wrapperId, ...notes.map((n) => n.id)]).size === notes.length + 1, 'duplicate publisher editorial ID');
+  const {wrapper:wrapperId,notes}=projectOrderedNotesChildren(section.children, false);
   noSourceIdCollision(parsed, [proof.owner, proof.chapterId, wrapperId, ...notes.map((n) => n.id)]);
   const result = {
     owner: proof.owner, identifier: proof.identifier, edition: proof.edition, memberSha256: proof.memberSha256,
@@ -250,4 +241,19 @@ export function projectCandidateNotes(raw: Uint8Array, proof: CandidateNotesProo
   };
   need(candidateNotesProjectionSha256(result) === proof.projectionSha256, 'independent literal note witness mismatch');
   return result;
+}
+
+/** Structural projection only; never grants source or renderer admission. */
+export function projectOrderedNotesChildren(nodes: unknown[], onlyXmlWhitespace = true): Pick<CandidateNotes, 'wrapper' | 'notes'> {
+  need(!nodes.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
+    'foreign Notes wrapper');
+  const wrapper = only(find(nodes, 'notes'), 'candidate source Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
+  const children = structural(wrapper.children, onlyXmlWhitespace);
+  need(children.length === 1 || children.length === 2, 'unsupported candidate note wrapper count');
+  const notes = children.length === 1 ? [note(children[0], 'derivation', onlyXmlWhitespace)]
+    : [note(children[0], 'statutoryNotes', onlyXmlWhitespace), note(children[1], 'effectiveDate', onlyXmlWhitespace)];
+  need(new Set([wrapperId, ...notes.map((n) => n.id)]).size === notes.length + 1, 'duplicate publisher editorial ID');
+  return {wrapper:wrapperId,notes};
 }
