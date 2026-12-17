@@ -153,3 +153,77 @@ class TypedPhysicalIngress(unittest.TestCase):
         for partition in (self.parts["appendix"], self.claims[1]):
             partition["routes"][SINGLETON] = self.row(SINGLETON, "grouped", [])
         self.refused(self.run_cli(), "missing grouped bindings")
+
+    def test_title27_catalog_uses_only_ordered_source_bound_nonoperative_roster(self):
+        path = "private-reader/pl-119-154/title27-dispositions/index.html"
+        # Frozen exact publisher UUID and status roster; the enclosure HTML below is synthetic.
+        # Read-only derived ledger pins actual publisher XML and separate catalog fragment readback.
+        owners = [
+            ("idf176ea17-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf176ea22-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b42-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b47-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b4c-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf1795b50-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b60-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b65-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b69-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b6c-d790-11f0-bdae-a8987afac842", "transferred"),
+            ("idf1795b70-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf1795b74-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf17bcc85-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf17bcc8a-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf17bcc8f-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf17bcc94-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf17e15cf-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf17e15dd-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf17e15f9-d790-11f0-bdae-a8987afac842", "repealed"),
+            ("idf17e15fd-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf182f85c-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf182f874-d790-11f0-bdae-a8987afac842", "omitted"),
+            ("idf185429f-d790-11f0-bdae-a8987afac842", "repealed"),
+        ]
+        bindings = [[owner, owner, status] for owner, status in owners]
+        catalog = b"<main>Fixture only. No source rendering or search qualification.</main>"
+        file = {"bytes": len(catalog), "sha256": digest(catalog)}
+        row = {"role": "title27-nonoperative-catalog", "bindings": bindings, "file": file}
+        self.files[path] = catalog
+        self.parts["title27"] = {"routes": {path: deepcopy(row)}, "assets": {}}
+        self.claims.append({**FIXED, "id": "title27", **deepcopy(self.parts["title27"])})
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["ownerCount"], report["fileCount"]), (43, 5))
+        self.assertTrue(report["fileBytesVerified"])
+        for key in ("htmlFidelityChecked", "sourceIdentityChecked", "writerRecipeVerified", "releaseEligible"):
+            self.assertFalse(report[key])
+
+        negatives = []
+        changed = deepcopy(row)
+        changed["bindings"][:2] = reversed(changed["bindings"][:2])
+        negatives.append((changed, "member mismatch"))
+        changed = deepcopy(row)
+        changed["bindings"][0][:2] = ["id00000000-0000-0000-0000-000000000001"] * 2
+        negatives.append((changed, "member mismatch"))
+        changed = deepcopy(row)
+        changed["bindings"][0][1] = changed["bindings"][1][1]
+        negatives.append((changed, "invalid Title 27 owner fragment"))
+        changed = deepcopy(row)
+        first = next(x for x in changed["bindings"] if x[2] == "repealed")
+        other = next(x for x in changed["bindings"] if x[2] == "transferred")
+        first[2], other[2] = other[2], first[2]
+        negatives.append((changed, "member mismatch"))
+        negatives.append(({**row, "role": "grouped"}, "wrong literal destination role"))
+        negatives.append(({**row, "bindings": []}, "wrong Title 27 catalog release or cardinality"))
+        negatives.append(({**row, "sourceIdentityChecked": True}, "invalid manifest fields"))
+        for changed, why in negatives:
+            with self.subTest(why=why):
+                self.claims[-1]["routes"][path] = changed
+                self.refused(self.run_cli(), why)
+
+        # Even independently repinned inputs and a matching physical member cannot mint an alias.
+        wrong = path.replace("title27-dispositions", "title-27-dispositions")
+        self.parts["title27"]["routes"] = {wrong: deepcopy(row)}
+        self.claims[-1]["routes"] = {wrong: deepcopy(row)}
+        self.files[wrong] = self.files.pop(path)
+        self.refused(self.run_cli(), "wrong literal destination role")
