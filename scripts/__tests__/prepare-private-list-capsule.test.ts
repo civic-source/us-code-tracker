@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
-import { adaptIssuedForests } from '../../packages/transformer/src/candidate-private-list-forest.ts';
+import { adaptIssuedForests, adaptIssuedLegalForest } from '../../packages/transformer/src/candidate-private-list-forest.ts';
 
 const id=(n:string)=>'id0000000'+n+'-0000-0000-0000-000000000000';
 const t=(value:string)=>({kind:'text',text:value});
@@ -79,3 +79,19 @@ test('authenticated issued forest preflights real capsule and does not broaden p
     }
   }finally{rmSync(d,{recursive:true,force:true});}
 },30000);
+
+test('sealed legal-only projection cannot accidentally emulate the full prior single-Credit output',()=>{
+  const a=adaptIssuedLegalForest(raw,proof);
+  const old=adaptIssuedForests(raw,proof)[0]!;
+  expect(a.payload).toEqual({...old,content:old.content.slice(0,-1)});
+  expect(a.creditId).toBe(fixedForest[0]!.creditId);
+  expect(JSON.stringify(a.payload)).not.toMatch(/source-credit|data-editorial-lane|1998|data-pagefind-body/);
+  const validFixture=structuredClone(fixedForest);
+  const c=validFixture[0]!.credit;
+  validFixture[0]!.credit=[...c.slice(0,-1),t('; '),...c.slice(1)];
+  const two=Buffer.from(JSON.stringify(validFixture));
+  expect(()=>adaptIssuedForests(two,{...proof,modelSha256:sha(two)})).toThrow(/Exact dated Source Credit profile/);
+  const separate=adaptIssuedLegalForest(two,{...proof,modelSha256:sha(two)});
+  expect(separate).toEqual(a);
+  expect(()=>adaptIssuedLegalForest(two,proof)).toThrow(/Independently issued forest pin/);
+});

@@ -15,9 +15,8 @@ function keys(x:unknown,names:string):boolean {
   return !!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===names;
 }
 function need(v:unknown,m:string): asserts v { if(!v) throw Error(m); }
-export function adaptIssuedForests(raw:Uint8Array, proof:{
-  modelSha256:string;memberSha256:string;positions:Position[];
-}) {
+type ForestProof={modelSha256:string;memberSha256:string;positions:Position[]};
+function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'single-dated'|'legal-only') {
   // Proof and expected route/identity are independent trusted input, not produced by the layout.
   need(keys(proof,'memberSha256,modelSha256,positions')&&raw.length>0&&raw.length<=256*1024&&token(proof.modelSha256,validPin,64)&&token(proof.memberSha256,validPin,64)&&Array.isArray(proof.positions)
     && createHash('sha256').update(raw).digest('hex')===proof.modelSha256,'Independently issued forest pin');
@@ -82,15 +81,30 @@ export function adaptIssuedForests(raw:Uint8Array, proof:{
       }
       flush();return result;
     };
-    need(Array.isArray(o.credit)&&o.credit.every(x=>x&&typeof x==='object')&&o.credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
+    if(creditMode==='single-dated')need(Array.isArray(o.credit)&&o.credit.every(x=>x&&typeof x==='object')&&o.credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
        &&o.credit.filter(x=>x?.kind==='locator').map(x=>typeof x.locator==='string'?x.locator.split('/')[2]:null).join(',')==='pl,stat'
        &&o.creditId!==o.owner,'Exact dated Source Credit profile');
     const label=o.number+o.heading;
     need(label.trim()&&label.length<=240,'Candidate H1 label limit');
     const selected={role:'statute',owner:o.owner,identifier:o.identifier,memberSha256:proof.memberSha256,label};
-    const content=[e('h1',{id:o.owner},[t(selected.label)]),...tree(o.blocks),
+    const content=[e('h1',{id:o.owner},[t(selected.label)]),...tree(o.blocks)];
+    if(creditMode==='single-dated')content.push(
       e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:o.creditId},
-        [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},atoms(o.credit,'credit'))])];
-    return {route:a.route, selected, presentation:caps?'publisher-inline-smallcaps':undefined, content};
+        [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},atoms(o.credit,'credit'))]));
+    return {payload:{route:a.route, selected, presentation:caps?'publisher-inline-smallcaps':undefined, content},
+      creditId:o.creditId};
   });
+}
+
+/** Existing candidate capsule mode: require the exact original single-publication dated Credit. */
+export function adaptIssuedForests(raw:Uint8Array, proof:ForestProof) {
+  return materializeIssuedForests(raw,proof,'single-dated').map(row=>row.payload);
+}
+
+/** Compose only after a separate full owner proof independently binds every editorial role. */
+export function adaptIssuedLegalForest(raw:Uint8Array,proof:ForestProof) {
+  need(Array.isArray(proof?.positions)&&proof.positions.length===1,'One independently issued legal owner');
+  const [row]=materializeIssuedForests(raw,proof,'legal-only');
+  need(row,'Missing independently issued legal owner');
+  return row;
 }
