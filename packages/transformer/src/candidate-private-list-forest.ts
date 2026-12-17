@@ -16,6 +16,48 @@ function keys(x:unknown,names:string):boolean {
 }
 function need(v:unknown,m:string): asserts v { if(!v) throw Error(m); }
 type ForestProof={modelSha256:string;memberSha256:string;positions:Position[]};
+function renderForestNodes(blocks: Block[], root: string, ids: Set<string>, bookmarks: Set<string>,
+  atoms: (runs: Atom[], lane: 'operative'|'credit'|'heading') => Node[]): Node[] {
+  const tree=(rows:Block[],depth=0,parent=root,path:string[]=[]):Node[]=>{
+    need(depth<=3&&Array.isArray(rows)&&rows.length>0&&rows.length<=32,'Source forest depth/width');
+    const result:Node[]=[]; let list:Node[]=[];
+    const flush=()=>{if(list.length){result.push(e('ul',{},list));list=[];}};
+    for(const b of rows){
+      if(b?.kind==='provision') {
+        need(keys(b,'anchor,children,heading,id,identifier,kind,marker')&&token(b.id,uuid)&&!ids.has(b.id)
+           &&token(b.marker,/^\([A-Za-z0-9]{1,8}\)$/,12),'Exact numbered provision');
+        ids.add(b.id);
+        const n=b.marker.slice(1,-1), next=[...path,n];
+        need(b.anchor==='subsec-'+next.join('-')&&b.identifier===parent+'/'+n,'Exact source bookmark');
+        need(!bookmarks.has(b.anchor),'Duplicate source bookmark');
+        bookmarks.add(b.anchor);
+        const hs=b.heading;
+        need(hs===null||(Array.isArray(hs)&&hs.length===3&&hs[0]?.kind==='text'&&hs[0].text===' '
+          &&hs[1]?.kind==='smallcaps'&&hs[2]?.kind==='text'&&hs[2].text==='.—'),'Audited literal smallcaps heading');
+        const heads=hs ? atoms(hs,'heading') : [];
+        list.push(e('li',{id:b.anchor},[e('strong',{},[t(b.marker)]),...heads,...tree(b.children,depth+1,b.identifier,next)]));
+      } else {
+        need(keys(b,'kind,runs')&&['paragraph','chapeau','continuation'].includes(b.kind),'Unadmitted typed source block');
+        flush();result.push(e('p',{},atoms(b.runs,'operative')));
+      }
+    }
+    flush();return result;
+  };
+  return tree(blocks);
+}
+
+/** Render one independently admitted numbered slot, without minting a section, route, or receipt. */
+export function adaptAdmittedNumberedProseSlot(
+  root: string, slot: {id:string;identifier:string;marker:string;anchor:string},
+  paragraphs: {kind:'paragraph';runs:[{kind:'text';text:string}]}[],
+): Node[] {
+  return renderForestNodes([{kind:'provision',...slot,heading:null,children:paragraphs}],root,new Set(),new Set(),runs=>{
+    need(runs.length===1 && runs[0]?.kind==='text' && keys(runs[0],'kind,text') && text(runs[0].text,8192),
+      'Bounded literal paragraph slot');
+    return [t(runs[0].text)];
+  });
+}
+
 function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'single-dated'|'legal-only') {
   // Proof and expected route/identity are independent trusted input, not produced by the layout.
   need(keys(proof,'memberSha256,modelSha256,positions')&&raw.length>0&&raw.length<=256*1024&&token(proof.modelSha256,validPin,64)&&token(proof.memberSha256,validPin,64)&&Array.isArray(proof.positions)
@@ -56,38 +98,13 @@ function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'s
     };
     const ids=new Set<string>([o.owner,o.creditId]);
     const bookmarks=new Set<string>([o.owner,o.creditId,'source-credit','current-statute-body']);
-    const tree=(rows:Block[],depth=0,parent=o.identifier,path:string[]=[]):Node[]=>{
-      need(depth<=3&&Array.isArray(rows)&&rows.length>0&&rows.length<=32,'Source forest depth/width');
-      const result:Node[]=[]; let list:Node[]=[];
-      const flush=()=>{if(list.length){result.push(e('ul',{},list));list=[];}};
-      for(const b of rows){
-        if(b?.kind==='provision') {
-          need(keys(b,'anchor,children,heading,id,identifier,kind,marker')&&token(b.id,uuid)&&!ids.has(b.id)
-             &&token(b.marker,/^\([A-Za-z0-9]{1,8}\)$/,12),'Exact numbered provision');
-          ids.add(b.id);
-          const n=b.marker.slice(1,-1), next=[...path,n];
-          need(b.anchor==='subsec-'+next.join('-')&&b.identifier===parent+'/'+n,'Exact source bookmark');
-          need(!bookmarks.has(b.anchor),'Duplicate source bookmark');
-          bookmarks.add(b.anchor);
-          const hs=b.heading;
-          need(hs===null||(Array.isArray(hs)&&hs.length===3&&hs[0]?.kind==='text'&&hs[0].text===' '
-            &&hs[1]?.kind==='smallcaps'&&hs[2]?.kind==='text'&&hs[2].text==='.—'),'Audited literal smallcaps heading');
-          const heads=hs ? atoms(hs,'heading') : [];
-          list.push(e('li',{id:b.anchor},[e('strong',{},[t(b.marker)]),...heads,...tree(b.children,depth+1,b.identifier,next)]));
-        } else {
-          need(keys(b,'kind,runs')&&['paragraph','chapeau','continuation'].includes(b.kind),'Unadmitted typed source block');
-          flush();result.push(e('p',{},atoms(b.runs,'operative')));
-        }
-      }
-      flush();return result;
-    };
     if(creditMode==='single-dated')need(Array.isArray(o.credit)&&o.credit.every(x=>x&&typeof x==='object')&&o.credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
        &&o.credit.filter(x=>x?.kind==='locator').map(x=>typeof x.locator==='string'?x.locator.split('/')[2]:null).join(',')==='pl,stat'
        &&o.creditId!==o.owner,'Exact dated Source Credit profile');
     const label=o.number+o.heading;
     need(label.trim()&&label.length<=240,'Candidate H1 label limit');
     const selected={role:'statute',owner:o.owner,identifier:o.identifier,memberSha256:proof.memberSha256,label};
-    const content=[e('h1',{id:o.owner},[t(selected.label)]),...tree(o.blocks)];
+    const content=[e('h1',{id:o.owner},[t(selected.label)]),...renderForestNodes(o.blocks,o.identifier,ids,bookmarks,atoms)];
     if(creditMode==='single-dated')content.push(
       e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:o.creditId},
         [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},atoms(o.credit,'credit'))]));
