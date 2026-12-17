@@ -341,6 +341,120 @@ def paths_for(root, raw, *, chapter=False, source_notes=None):
             (REPO / "scripts/private-reader-capsule-browse-route.astro").read_bytes())
 
 
+PREPARE_CAP = 512 * 1024
+
+
+def prepare_payloads(raw, grant):
+    """Snapshot only the fixed checkout sources, after cap preflight on all opened descriptors."""
+    from contextlib import ExitStack
+
+    expected = {"package.json": b'{"private":true,"type":"module"}',
+                "astro.config.mjs": CONFIG.encode(), "src/inputs/capsule.json": raw,
+                "src/inputs/source-notes-grant.json": wire(grant)}
+    paths = [(relative, "apps/web/"+relative) for relative in COMPONENTS]
+    paths.extend([
+        ("src/pages/statute/[...slug].astro", "scripts/private-reader-capsule-route.astro"),
+        ("src/components/candidate/PrivateBrowseLayout.astro",
+         "apps/web/src/components/candidate/PrivateBrowseLayout.astro"),
+        ("src/pages/browse/[...slug].astro", "scripts/private-reader-capsule-browse-route.astro"),
+    ])
+    total = sum(map(len, expected.values()))
+    need(total <= PREPARE_CAP, "prepared input exceeds aggregate cap")
+    dflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+    fflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    def open_leaf(root_fd, relative):
+        parents, name = relative.rsplit("/", 1)
+        parent = os.dup(root_fd)
+        try:
+            for part in parents.split("/"):
+                new = os.open(part, dflags, dir_fd=parent)
+                os.close(parent)
+                parent = new
+            return os.open(name, fflags, dir_fd=parent)
+        finally:
+            os.close(parent)
+    def stamp(st):
+        return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    with ExitStack() as stack:
+        root_fd = os.open(REPO, dflags)
+        stack.callback(os.close,root_fd)
+        pending = []
+        for out, relative in paths:
+            fd = open_leaf(root_fd, relative)
+            stack.callback(os.close,fd)
+            before = os.fstat(fd)
+            need(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= min(128*1024,PREPARE_CAP-total),
+                 "prepared checkout input is nonregular or exceeds byte cap")
+            total += before.st_size
+            pending.append((out,fd,before))
+        # No checkout content is read (and no stage exists) before every bound passes.
+        for out, fd, before in pending:
+            size = before.st_size
+            data = bytearray()
+            while len(data) <= size:
+                byte = os.read(fd, size+1-len(data))
+                if not byte:
+                    break
+                data.extend(byte)
+            need(len(data) == size and stamp(before) == stamp(os.fstat(fd)),
+                 "prepared checkout input changed during bounded read")
+            expected[out] = bytes(data)
+    return expected
+
+
+def prepared_files(root, payloads):
+    """Read back the exact private stage through its owned directory descriptor."""
+    roles = {"package.json": "private-package", "astro.config.mjs": "private-config",
+             "src/inputs/capsule.json": "candidate-capsule",
+             "src/inputs/source-notes-grant.json": "source-notes-grant"}
+    need(sum(map(len,payloads.values())) <= PREPARE_CAP, "prepared source exceeds byte cap")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    root_fd = os.open(root, flags)
+    files = {}
+    try:
+        stage = os.fstat(root_fd)
+        need(stage.st_uid == os.geteuid() and stat.S_IMODE(stage.st_mode) == 0o700,
+             "prepare-only requires a fresh owned private stage")
+        def scan(directory, prefix):
+            before = os.fstat(directory)
+            need(before.st_dev == stage.st_dev, "unexpected prepared source device")
+            planned = {p[len(prefix):].split("/", 1)[0] for p in payloads if p.startswith(prefix)}
+            names = set()
+            with os.scandir(directory) as entries:
+                for e in entries:
+                    need(e.name in planned and e.name not in names, "unexpected prepared source path")
+                    names.add(e.name)
+            need(names == planned, "incomplete prepared source stage")
+            for name in sorted(names):
+                rel = prefix+name
+                if rel not in payloads:
+                    fd = os.open(name, flags, dir_fd=directory)
+                    try:
+                        scan(fd, rel+"/")
+                    finally:
+                        os.close(fd)
+                    continue
+                expected = payloads[rel]
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as f:
+                    st = os.fstat(fd)
+                    need(stat.S_ISREG(st.st_mode) and st.st_dev == stage.st_dev and st.st_nlink == 1
+                         and st.st_size == len(expected), "wrong prepared source kind, device or size")
+                    raw = f.read(len(expected)+1)
+                    end = os.fstat(fd)
+                    need(raw == expected and (st.st_mtime_ns, st.st_ctime_ns) == (end.st_mtime_ns, end.st_ctime_ns),
+                         "changed prepared source bytes")
+                role = roles.get(rel) or ("private-route" if rel.startswith("src/pages/") else "private-component")
+                files[rel] = {"role":role,"bytes":len(raw),"sha256":digest(raw)}
+            after = os.fstat(directory)
+            need((before.st_mtime_ns, before.st_ctime_ns) == (after.st_mtime_ns, after.st_ctime_ns),
+                 "prepared source changed during enumeration")
+        scan(root_fd, "")
+    finally:
+        os.close(root_fd)
+    return dict(sorted(files.items()))
+
+
 def child_limits():
     resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_MAX, OUTPUT_MAX))
 
@@ -650,32 +764,58 @@ def main():
     p.add_argument("--source-notes-receipt", type=Path)
     p.add_argument("--source-notes-receipt-sha256")
     p.add_argument("--source-notes-model", type=Path)
+    p.add_argument("--prepare-only", action="store_true")
     args = p.parse_args()
     stage = None
     success = False
     try:
+        notes_args = (args.source_notes_receipt, args.source_notes_receipt_sha256, args.source_notes_model)
+        if args.prepare_only:
+            need(args.chapter_context is not None and all(x is not None for x in notes_args),
+                 "prepare-only requires an independently qualified chapter and source Notes grant")
         raw = sys.stdin.buffer.read(CAP+1)
         source = chapter_context(args.chapter_context, args.context_sha256) if args.chapter_context else None
         capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256,
                                 lettered=args.lettered_title27, source_chapter=source)
-        notes_args = (args.source_notes_receipt, args.source_notes_receipt_sha256, args.source_notes_model)
         grant = None
+        source_model = None
         if any(x is not None for x in notes_args):
             need(all(x is not None for x in notes_args) and source is not None,
                  "source Notes admission requires all independent chapter inputs")
+            source_model = notes_input(args.source_notes_model, 8 * 1024)
             grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
-                                          args.source_notes_receipt_sha256, notes_input(args.source_notes_model, 8 * 1024))
+                                          args.source_notes_receipt_sha256, source_model)
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")
+        payloads = None
+        if args.prepare_only:
+            parent = scratch.lstat()
+            need(parent.st_uid == os.geteuid() and stat.S_IMODE(parent.st_mode) == 0o700,
+                 "prepare-only scratch must be owned and mode 0700")
+            payloads = prepare_payloads(raw, grant)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
-        paths_for(stage, raw, chapter=source is not None, source_notes=grant)
-        build(stage)
-        output = read_dist(stage, capsule)
-        print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
-                          "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
-                          "contextSha256": args.context_sha256, "stage": str(stage), "files": output},
-                         sort_keys=True))
+        if args.prepare_only:
+            for relative, data in payloads.items():
+                put(stage, relative, data)
+            output = prepared_files(stage, payloads)
+            print(json.dumps({"schema": "usct.private-reader-chapter-input-stage/v1",
+                              "privateDryOnly": True, "releaseEligible": False, "completeSite": False,
+                              "rendered": False, "ownershipReceipt": False, "searchEligible": False,
+                              "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output,
+                              "stageFilesSha256": digest(wire(output)),
+                              "sourceNotesReceiptSha256": args.source_notes_receipt_sha256,
+                              "sourceNotesModelSha256": digest(source_model)},
+                             sort_keys=True))
+        else:
+            paths_for(stage, raw, chapter=source is not None, source_notes=grant)
+            build(stage)
+            output = read_dist(stage, capsule)
+            print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
+                              "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output},
+                             sort_keys=True))
         success = True
     except Refused as exc:
         print(f"Refused: {exc}", file=sys.stderr)
