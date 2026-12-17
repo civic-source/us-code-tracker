@@ -422,14 +422,15 @@ def source_notes_lane(model):
                  for i in ids) and len(set(ids)) == 3, "invalid source Notes identities")
         atoms = amend["paragraph"]
         linked = ("text", "date", "text", "locator", "text", "locator", "text")
+        two_dates = ("text", "date", *linked)
         quoted = ("locator", "text", "date", "text", "locator", "text", "quote", "text", "date", "text")
-        need(type(atoms) is list and len(atoms) in (7, 10)
+        need(type(atoms) is list and len(atoms) in (7, 9, 10)
              and all(type(a) is dict for a in atoms), "unsupported statutory Effective Date paragraph")
         kinds = tuple(a.get("kind") for a in atoms)
-        need(kinds in (linked, quoted), "unsupported statutory Effective Date atom order")
+        need(kinds in (linked, two_dates, quoted), "unsupported statutory Effective Date atom order")
         n = r"[1-9][0-9]*"
         pl = rf"/us/pl/{n}/{n}/s{n}"
-        locator_patterns = iter((pl, rf"/us/usc/t{n}/s{n}") if kinds == linked else (pl, rf"/us/stat/{n}/{n}"))
+        locator_patterns = iter((pl, rf"/us/stat/{n}/{n}") if kinds == quoted else (pl, rf"/us/usc/t{n}/s{n}"))
         leaves = []
         for a in atoms:
             kind = a["kind"]

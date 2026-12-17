@@ -146,3 +146,52 @@ for label,body,phrase in (
 print("synthetic physical quoted-empty accepted")
 physical(prefix+minimized+suffix)
 print("synthetic physical minimized accepted")
+
+# Ordinary statutory Notes preserve both native dates in one paragraph. This
+# test uses no source receipt, authority, or HTML stage; it calls the same
+# pure projection used after those checks in the maintained prepare path.
+statutory_label="Statutory Notes and Related Subsidiaries"
+def statutory_model(atoms):
+    return {"wrapper":uid(90),"notes":[
+        {"id":uid(91),"topic":"statutoryNotes","publisherRole":"crossHeading",
+         "heading":{"level":3,"text":statutory_label,"strong":True},"paragraph":None},
+        {"id":uid(92),"topic":"effectiveDate","publisherRole":None,
+         "heading":{"level":4,"text":"Effective Date","strong":False},"paragraph":atoms},
+    ]}
+def expected_statutory_lane(leaves):
+    return node("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+        node("section",{"id":uid(90),"aria-label":statutory_label},
+             node("div",{"id":uid(91),"data-note-role":"statutoryNotes"},
+                  node("h3",{},node("b",{},txt(statutory_label)))),
+             node("div",{"id":uid(92),"data-note-role":"effectiveDate"},
+                  node("h4",{},txt("Effective Date")),node("p",{},*leaves))))
+one_date=[
+    {"kind":"text","text":"On "},{"kind":"date","iso":"2026-03-05","text":"March 5"},
+    {"kind":"text","text":", see "},{"kind":"locator","locator":"/us/pl/120/2/s3","text":"Synthetic Act"},
+    {"kind":"text","text":", noted under "},
+    {"kind":"locator","locator":"/us/usc/t3/s8","text":"section 8"},{"kind":"text","text":"."},
+]
+one_expected=[txt("On "),node("time",{"datetime":"2026-03-05"},txt("March 5")),txt(", see "),
+              node("span",{"data-source-locator":"/us/pl/120/2/s3"},txt("Synthetic Act")),
+              txt(", noted under "),node("span",{"data-source-locator":"/us/usc/t3/s8"},txt("section 8")),
+              txt(".")]
+two_dates=[{"kind":"text","text":"Published "},{"kind":"date","iso":"2025-08-04","text":"August 4"},
+           {"kind":"text","text":", effective "},*one_date[1:]]
+two_expected=[txt("Published "),node("time",{"datetime":"2025-08-04"},txt("August 4")),
+              txt(", effective "),*one_expected[1:]]
+project=g["source_notes_lane"]
+need(project(statutory_model(one_date))==expected_statutory_lane(one_expected),"ordinary single date changed")
+need(project(statutory_model(two_dates))==expected_statutory_lane(two_expected),"ordinary two-date Notes differ")
+
+bad_order=copy.deepcopy(two_dates)
+bad_order[3],bad_order[5]=bad_order[5],bad_order[3]
+refused(lambda:project(statutory_model(bad_order)),"unsupported statutory Effective Date atom order")
+bad_scalar=copy.deepcopy(two_dates)
+bad_scalar[3]["iso"]=20260305
+refused(lambda:project(statutory_model(bad_scalar)),"invalid Effective Date ISO")
+wrong_family=copy.deepcopy(two_dates)
+wrong_family[5]["locator"],wrong_family[7]["locator"]=wrong_family[7]["locator"],wrong_family[5]["locator"]
+refused(lambda:project(statutory_model(wrong_family)),"invalid Effective Date locator")
+wrong_role=statutory_model(two_dates)
+wrong_role["notes"][0]["publisherRole"]=None
+refused(lambda:project(wrong_role),"unsupported statutory Effective Date headings")
