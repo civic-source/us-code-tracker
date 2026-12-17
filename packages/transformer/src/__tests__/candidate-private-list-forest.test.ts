@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
-import * as forest from '../candidate-private-list-forest';
+import * as forest from '../candidate-private-list-forest.js';
 
 // These two small preflatten records are selected from the authenticated PL119-154
 // retained member. The digests, routes, three ancestor UUIDs and §201 bookmark
