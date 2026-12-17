@@ -110,6 +110,7 @@ def preflight(plan, partitions):
 TYPED_SCHEMA = "usct.reader-partitions-physical/v1"
 COMPOSED_SCHEMA = "usct.reader-composed-query-physical/v1"
 STYLED_SCHEMA = "usct.reader-styled-physical/v1"
+STYLED_SCOPED_SCHEMA = "usct.reader-styled-scoped-physical/v1"
 QUERY_ASSET = re.compile(
     r"pagefind/(?:pagefind-entry\.json|pagefind\.js|wasm\.en\.pagefind|"
     r"pagefind\.en_[0-9a-f]+\.pf_meta|fragment/en_[0-9a-f]+\.pf_fragment|index/en_[0-9a-f]+\.pf_index)"
@@ -251,10 +252,11 @@ def styled_assets(chrome, pages):
 
 def typed_plan(plan, claims):
     composed = type(plan) is dict and plan.get("schema") == COMPOSED_SCHEMA
-    styled = type(plan) is dict and plan.get("schema") == STYLED_SCHEMA
+    scoped = type(plan) is dict and plan.get("schema") == STYLED_SCOPED_SCHEMA
+    styled = scoped or type(plan) is dict and plan.get("schema") == STYLED_SCHEMA
     fields = ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions")
     exact_map(plan, fields + (("queryAssets",) if composed else ("chrome",) if styled else ()))
-    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA, STYLED_SCHEMA) and type(plan["edition"]) is str
+    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA, STYLED_SCHEMA, STYLED_SCOPED_SCHEMA) and type(plan["edition"]) is str
             and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
             and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
             and type(plan["archiveSha256"]) is str and SHA.fullmatch(plan["archiveSha256"])
@@ -300,6 +302,8 @@ def typed_plan(plan, claims):
         require(not styled or not (claim["assets"] or target["assets"]), "styled assets must use shared authority")
         for path, row in claim["routes"].items():
             approved = target["routes"][path]
+            if scoped:
+                require(path != "index.html", "private styled scope forbids a home")
             if styled and path == "index.html":
                 for candidate in (row, approved):
                     exact_map(candidate, ("role", "bindings", "file"))
@@ -323,7 +327,7 @@ def typed_plan(plan, claims):
             require(ASSET.fullmatch(path) and meta == target["assets"][path], "wrong scoped asset claim")
             check_entry(target["assets"][path])
             register(path, meta, True)
-    if styled:
+    if styled and not scoped:
         require("index.html" in files, "missing ownerless styled home")
     assets = composed_search(plan) if composed else styled_assets(plan["chrome"], files) if styled else {}
     require(not composed or (indexed and len(indexed) == sum(bool(QUERY_FRAGMENT.fullmatch(p)) for p in assets)),
@@ -340,6 +344,20 @@ def typed_plan(plan, claims):
 
 
 SOURCE_PLACEMENT_SCHEMA = "usct.reader-independent-source-placement/v1"
+STYLED_SCOPED_PLACEMENT = "usct.reader-independent-source-placement/styled-scoped-v1"
+TITLE9_SCOPED_MEMBER = "817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e"
+TITLE9_SCOPED_INVENTORY = "890a3131a287aa24022e61a29a62b4bdb8cf9939478caf8d60940ccf959c69c3"
+TITLE9_NAV_ARTIFACT = "2774898eb0cfd9c62ee866c6d9d350c73a0c9b7aeebb8b0fd830453f8b2c767a"
+TITLE9_NAV_ORDER = "dc5e1f4f3bfa7fde689d5bb63f21ea54e1167e929899ab3d2166c7f933b11c7e"
+STYLED_SCOPED_ROLES = {
+    "browse/title-9/index.html": "browse",
+    "browse/title-9/chapter-4/index.html": "browse",
+    "statute/title-9/chapter-4/section-402/index.html": "statute",
+    "browse/title-27/index.html": "browse",
+    "browse/title-27/chapter-8/index.html": "browse",
+    "statute/title-27/chapter-8/section-201/index.html": "statute",
+    "private-reader/pl-119-154/title27-dispositions/index.html": "title27-nonoperative-catalog",
+}
 SOURCE_PLACEMENT_CATALOG_SCHEMA = "usct.reader-independent-source-placement/v2"
 TITLE27_SOURCE_MEMBER = "3fb529fc14e35bc45fe4e80d7e3118434f435bb210acb45bc3ed2a6711b70d6e"
 TITLE27_SOURCE_INVENTORY = "bfcb4d80bf94ea412ac4c135015552a0ed6d2ae512d269cabab3a90db7fc60c5"
@@ -385,19 +403,60 @@ def catalog_placement_rows(plan):
     return ownerless, routes, ordered_catalog
 
 
+def scoped_title9_navigation(rows, served):
+    """Check declared browse projection only; no claim about actual HTML visibility."""
+    from hashlib import sha256
+    import json
+
+    exact_map(rows, ("sourceArtifactSha256", "rows"))
+    require(rows["sourceArtifactSha256"] == TITLE9_NAV_ARTIFACT, "wrong independent Title 9 navigation source")
+    tabs = exact_map(rows["rows"], ("browse/title-9/", "browse/title-9/chapter-4/"))
+    ordered = {}
+    for route, entries in tabs.items():
+        require(type(entries) is list and len(entries) == (4 if route == "browse/title-9/" else 2),
+                "missing or additional original navigation row")
+        ordered[route] = []
+        for row in entries:
+            exact_map(row, ("target", "label", "href", "availabilityLabel"))
+            target, label = row["target"], row["label"]
+            require(type(target) is str and target.endswith("/") and type(label) is str and 0 < len(label) <= 256,
+                    "invalid original navigation target or label")
+            ordered[route].append([target, label])
+            active = target + "index.html" in served
+            require(row["href"] == (QUERY_BASE + target if active else None)
+                    and row["availabilityLabel"] == (None if active else "Unavailable in this rehearsal"),
+                    "unserved navigation row must retain visible unavailability without a link")
+    compact = json.dumps(ordered, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    require(sha256(compact).hexdigest() == TITLE9_NAV_ORDER, "original navigation label, target or publisher order mismatch")
+
+
 def source_placement(plan, plan_pin, policy, inventory_loader, *, catalog=False):
     """Join a bounded, externally pinned source roster to the existing physical plan.
 
     The roster and recipe must be issued independently of workers. This gate does
     not authenticate XML, attest a shell, parse HTML, or grant any release rights.
     """
-    exact_map(policy, ("schema", "edition", "physicalPlanSha256", "sourceRecipe",
-                       "assetPolicy", "ownerlessPaths", "members"))
-    schema = SOURCE_PLACEMENT_CATALOG_SCHEMA if catalog else SOURCE_PLACEMENT_SCHEMA
-    require(policy["schema"] == schema and plan["schema"] == TYPED_SCHEMA
+    scoped = plan["schema"] == STYLED_SCOPED_SCHEMA
+    fields = ("schema", "edition", "physicalPlanSha256", "sourceRecipe", "assetPolicy", "ownerlessPaths", "members")
+    exact_map(policy, fields + (("contextSha256", "sourceNavigation") if scoped else ()))
+    require(not scoped or catalog, "styled scoped placement requires explicit catalog source join")
+    schema = STYLED_SCOPED_PLACEMENT if scoped else SOURCE_PLACEMENT_CATALOG_SCHEMA if catalog else SOURCE_PLACEMENT_SCHEMA
+    require(policy["schema"] == schema and (scoped or plan["schema"] == TYPED_SCHEMA)
             and policy["edition"] == plan["edition"] and policy["physicalPlanSha256"] == plan_pin
             and policy["sourceRecipe"] == plan["recipe"]
-            and policy["assetPolicy"] == "private-preindex-html-only", "incompatible pinned source/route/shell/asset policy")
+            and policy["assetPolicy"] == ("private-preindex-styled-scoped" if scoped else "private-preindex-html-only"),
+            "incompatible pinned source/route/shell/asset policy")
+    if scoped:
+        require(policy["contextSha256"] == plan["chrome"]["contextSha256"], "wrong independently pinned scoped chrome context")
+        scoped_routes = {p: row["role"] for part in plan["partitions"].values() for p, row in part["routes"].items()}
+        require(scoped_routes == STYLED_SCOPED_ROLES, "wrong private styled rehearsal route and role roster")
+        scoped_title9_navigation(policy["sourceNavigation"], scoped_routes)
+        require(type(policy["members"]) is dict and set(policy["members"]) == {"usc09.xml", "usc27.xml"},
+                "wrong scoped source member pair")
+        scoped_title9 = exact_map(policy["members"]["usc09.xml"], ("memberSha256", "inventorySha256", "ownerCount", "rows"))
+        require(scoped_title9["memberSha256"] == TITLE9_SCOPED_MEMBER
+                and scoped_title9["inventorySha256"] == TITLE9_SCOPED_INVENTORY
+                and scoped_title9["ownerCount"] == 33, "wrong exact scoped Title 9 source inventory")
     ownerless = unique_list(policy["ownerlessPaths"], "independent ownerless routes")
     if catalog:
         actual_ownerless, routes, physical_catalog = catalog_placement_rows(plan)
@@ -548,11 +607,13 @@ def physical_ingress(plan, claims, artifact, *, source_policy=None, plan_pin=Non
 
     files, dirs, owner_count, projected = typed_plan(plan, claims)
     require(not source_catalog_v2 or source_policy is not None, "V2 requires an independently pinned source policy")
+    require(plan["schema"] != STYLED_SCOPED_SCHEMA or (source_catalog_v2 and source_policy is not None and plan_pin),
+            "styled scoped physical ingress requires independent source and navigation placement")
     placement = (source_placement(plan, plan_pin, source_policy, inventory_loader, catalog=source_catalog_v2)
                  if source_policy is not None else {})
     reader = runpy.run_path(str(Path(__file__).with_name("verify-reader-search-roster.py")))
     composed = plan["schema"] == COMPOSED_SCHEMA
-    styled = plan["schema"] == STYLED_SCHEMA
+    styled = plan["schema"] in (STYLED_SCHEMA, STYLED_SCOPED_SCHEMA)
     expected_search = None
     if composed:
         expected_search = {
@@ -597,7 +658,9 @@ def physical_ingress(plan, claims, artifact, *, source_policy=None, plan_pin=Non
         after = os.fstat(fd)
         key = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         require(key(before) == key(after) and stream.count == before.st_size, "physical archive changed")
-    return {**placement, "scope": plan["schema"], "releaseEligible": False, "htmlFidelityChecked": False,
+    return {**placement, **({"navigationClaimsChecked": True, "navigationHtmlChecked": False,
+                "scopedHomeEmitted": False} if plan["schema"] == STYLED_SCOPED_SCHEMA else {}),
+            "scope": plan["schema"], "releaseEligible": False, "htmlFidelityChecked": False,
             "sourceIdentityChecked": False, "writerRecipeVerified": False,
             "fileBytesVerified": True, "fileCount": len(files), "ownerCount": owner_count,
             "edition": plan["edition"], "archiveSha256": plan["archiveSha256"],
@@ -619,7 +682,9 @@ def typed_cli():
     parser.add_argument("claims", type=Path)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--plan-sha256", required=True)
-    parser.add_argument("--styled", action="store_true", help="Allow only the nonpublishing styled profile.")
+    styled_options = parser.add_mutually_exclusive_group()
+    styled_options.add_argument("--styled", action="store_true", help="Allow only the nonpublishing styled profile.")
+    styled_options.add_argument("--styled-scoped", action="store_true", help="Allow only the no-home private rehearsal.")
     parser.add_argument("--source-placement", type=Path, help="Private preindex approved source-policy join")
     parser.add_argument("--source-placement-sha256")
     parser.add_argument("--source-placement-v2", action="store_true",
@@ -644,7 +709,8 @@ def typed_cli():
 
     try:
         plan = load(opts.plan, opts.plan_sha256)
-        require(opts.styled == (type(plan) is dict and plan.get("schema") == STYLED_SCHEMA),
+        require(opts.styled == (type(plan) is dict and plan.get("schema") == STYLED_SCHEMA)
+                and opts.styled_scoped == (type(plan) is dict and plan.get("schema") == STYLED_SCOPED_SCHEMA),
                 "styled profile requires matching explicit flag")
         require(len({bool(opts.source_placement), bool(opts.source_placement_sha256),
                      bool(opts.source_inventory_directory)}) == 1,
