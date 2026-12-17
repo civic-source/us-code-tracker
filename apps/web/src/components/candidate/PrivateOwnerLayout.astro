@@ -26,6 +26,7 @@ type Props = {
   navigation?: Navigation;
   readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1';
   selected: Entry;
+  sourceNotesWrapper?: Readonly<{ token: symbol; position: number; wrapper: unknown }>;
   content: Content[];
   /** A trusted caller must supply the independently admitted route/owner map. */
   approvedRoutes: Readonly<Record<string, ApprovedEntry>>;
@@ -40,7 +41,9 @@ const hasReaderFrame = Object.hasOwn(props, 'readerFrame');
 const normalKeys = navigation
   ? 'approvedRoutes,base,content,edition,navigation,route,selected'
   : 'approvedRoutes,base,content,edition,peerRoute,route,selected';
-if (!safeKeys(props, hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys)) {
+const frameKeys = hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys;
+const sourceNotesRequested = Object.hasOwn(props, 'sourceNotesWrapper');
+if (!safeKeys(props, sourceNotesRequested ? frameKeys + ',sourceNotesWrapper' : frameKeys)) {
   throw new Error('Unexpected candidate layout props');
 }
 const chapterFrame = props.readerFrame === 'capsule-chapter-statute-v1';
@@ -243,6 +246,21 @@ if (selected.owner !== trusted.owner || selected.identifier !== trusted.identifi
 if (peer && selected.owner === peer.owner) throw new Error('Candidate peer must have a different source owner');
 type Content = { text: string } | { tag: string; attrs: Record<string, string>; children: Content[] };
 const allowed: Readonly<Record<string, string[]>> = {"h1":["id"],"h2":["id"],"h3":[],"h4":[],"h5":[],"p":["class"],"strong":[],"em":[],"i":[],"b":[],"ol":["style"],"ul":[],"li":["id"],"a":["href"],"div":["id","class","data-editorial-lane","data-pagefind-body","data-pagefind-ignore","data-editorial-notes","data-note-topic","data-note-role"],"aside":["data-pagefind-ignore","aria-labelledby"],"section":["aria-label"],"span":["class","role","aria-label","data-source-locator","data-source-quote-origin","data-source-origin"],"time":["datetime"]};
+let publisherWrapper: unknown;
+if (sourceNotesRequested) {
+  const grant = props.sourceNotesWrapper;
+  const lane = grant && Number.isSafeInteger(grant.position) && grant.position >= 0 ? content?.[grant.position] : undefined;
+  const wrapper = lane && 'tag' in lane && lane.tag === 'div' && lane.attrs['data-editorial-lane'] === 'notes'
+    && lane.attrs['data-pagefind-ignore'] === 'all' && lane.children.length === 1 ? lane.children[0] : undefined;
+  if (!chapterFrame || !grant || !safeKeys(grant, 'position,token,wrapper')
+    || grant.token !== Symbol.for('usct.private-reader-app-owned-source-notes/v1')
+    || !wrapper || !('tag' in wrapper) || wrapper.tag !== 'section' || grant.wrapper !== wrapper
+    || !safeKeys(wrapper.attrs, 'aria-label,id') || typeof wrapper.attrs.id !== 'string'
+    || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(wrapper.attrs.id)) {
+    throw new Error('Unapproved source Notes wrapper placement');
+  }
+  publisherWrapper = wrapper;
+}
 const ids = new Set<string>();
 const fragments: string[] = [];
 let itemCount = 0;
@@ -321,7 +339,8 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
       throw new Error('Candidate anchor requires a target and cannot nest');
     }
     for (const [key, value] of Object.entries(node.attrs)) {
-      if (!allowed[node.tag]?.includes(key) || typeof value !== 'string' || value.length > 512) {
+      if ((!allowed[node.tag]?.includes(key) && !(key === 'id' && node === publisherWrapper))
+        || typeof value !== 'string' || value.length > 512) {
         throw new Error('Unsupported candidate content attribute');
       }
       if (key === 'class' && !['operative', 'source-credit', 'editorial-quote', 'publisher-editorial-quote', 'publisher-inline-heading'].includes(value)) {

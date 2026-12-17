@@ -1,6 +1,17 @@
 ---
 import PrivateOwnerLayout from '../../components/candidate/PrivateOwnerLayout.astro';
 import capsule from '../../inputs/capsule.json';
+import stagedNotes from '../../inputs/source-notes-grant.json';
+
+type SourceNotesGrant = {
+  route: string;
+  edition: string;
+  identifier: string;
+  owner: string;
+  memberSha256: string;
+  position: number;
+  wrapper: string;
+};
 
 export function getStaticPaths() {
   return Object.entries(capsule.bodies).map(([route, input]) => ({
@@ -13,5 +24,25 @@ const { input } = Astro.props;
 const frame = capsule.schema === "usct.private-reader-lettered-capsule/v1"
   ? "capsule-lettered-statute-v1" : capsule.schema === "usct.private-reader-chapter-capsule/v1"
   ? "capsule-chapter-statute-v1" : "capsule-statute-v1";
+if (Object.hasOwn(input, 'sourceNotesWrapper')) throw new Error('Untrusted source Notes prop');
+const grant = stagedNotes as SourceNotesGrant | null;
+let sourceNotesWrapper: Readonly<{ token: symbol; position: number; wrapper: unknown }> | undefined;
+if (grant !== null && grant.route === input.route) {
+  const lane = input.content[grant.position];
+  const wrapper = lane?.children?.[0];
+  if (frame !== 'capsule-chapter-statute-v1' || input.base !== '/us-code-tracker/'
+    || Astro.url.pathname !== input.base + grant.route || input.edition !== grant.edition
+    || input.selected.role !== 'statute' || input.selected.owner !== grant.owner
+    || input.selected.memberSha256 !== grant.memberSha256 || input.selected.identifier !== grant.identifier
+    || !Number.isSafeInteger(grant.position) || grant.position < 0 || wrapper?.attrs?.id !== grant.wrapper) {
+    throw new Error('Installed source Notes grant does not match this private owner route');
+  }
+  // The marker cannot be supplied in capsule JSON; only the staged route creates it.
+  sourceNotesWrapper = Object.freeze({
+    token: Symbol.for('usct.private-reader-app-owned-source-notes/v1'), position: grant.position, wrapper,
+  });
+}
 ---
-<PrivateOwnerLayout {...input} readerFrame={frame} />
+{sourceNotesWrapper
+  ? <PrivateOwnerLayout {...input} readerFrame={frame} sourceNotesWrapper={sourceNotesWrapper} />
+  : <PrivateOwnerLayout {...input} readerFrame={frame} />}

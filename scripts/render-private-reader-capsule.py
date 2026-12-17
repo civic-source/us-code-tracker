@@ -204,6 +204,120 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
     return val
 
 
+# The source projection uses producer insertion order (not capsule wire order).
+def source_notes_model_wire(value):
+    return json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+
+
+def notes_input(path, cap):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        a = os.fstat(stream.fileno())
+        need(stat.S_ISREG(a.st_mode) and 0 < a.st_size <= cap, "unbounded Notes input")
+        raw = stream.read(cap + 1)
+        b = os.fstat(stream.fileno())
+    sig = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    need(len(raw) == a.st_size and sig(a) == sig(b), "stale Notes input descriptor")
+    return raw
+
+
+def source_notes_lane(model):
+    def node(tag, attrs, children):
+        return {"tag": tag, "attrs": attrs, "children": children}
+
+    def text(value):
+        need(type(value) is str and 0 < len(value) <= 4096, "invalid Notes source literal")
+        return {"text": value}
+
+    notes = model["notes"]
+    need(type(notes) is list and len(notes) == 2, "unsupported source Notes wrapper")
+    heading, amend = notes
+    keys = {"id", "topic", "publisherRole", "heading", "paragraph"}
+    need(all(type(n) is dict and n.keys() == keys for n in notes), "unknown source Note shape")
+    need(heading["topic"] == "editorialNotes" and heading["publisherRole"] == "crossHeading"
+         and heading["paragraph"] is None and type(heading["heading"]) is dict
+         and type(heading["heading"].get("level")) is int and heading["heading"].get("strong") is True
+         and heading["heading"] == {"level": 2, "text": "Editorial Notes", "strong": True},
+         "unsupported source cross heading")
+    need(amend["topic"] == "amendments" and amend["publisherRole"] is None
+         and type(amend["heading"]) is dict and type(amend["heading"].get("level")) is int
+         and amend["heading"].get("strong") is False
+         and amend["heading"] == {"level": 3, "text": "Amendments", "strong": False},
+         "unsupported amendment heading")
+    ids = [model["wrapper"], heading["id"], amend["id"]]
+    need(all(type(i) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", i) for i in ids)
+         and len(set(ids)) == 3, "invalid source Notes identities")
+    paragraph = amend["paragraph"]
+    need(type(paragraph) is list and 1 <= len(paragraph) <= 24, "unsupported amendment paragraph")
+    leaves = []
+    for atom in paragraph:
+        need(type(atom) is dict, "unsupported editorial atom")
+        if atom.keys() == {"kind", "text"} and atom["kind"] == "text":
+            leaves.append(text(atom["text"]))
+        else:
+            need(atom.keys() == {"kind", "text", "locator"} and atom["kind"] == "locator"
+                 and type(atom["locator"]) is str
+                 and re.fullmatch(r"/us/(?:pl/[1-9][0-9]*/[1-9][0-9]*|usc/t[1-9][0-9]*/s[1-9][0-9]*)", atom["locator"]),
+                 "unsupported inert editorial locator")
+            leaves.append(node("span", {"data-source-locator": atom["locator"]}, [text(atom["text"])]))
+    return node("div", {"data-editorial-lane": "notes", "data-pagefind-ignore": "all"}, [
+        node("section", {"aria-label": heading["heading"]["text"], "id": ids[0]}, [
+            node("div", {"id": ids[1], "data-note-role": heading["topic"]}, [
+                node("h2", {}, [node("b", {}, [text(heading["heading"]["text"])])])]),
+            node("div", {"id": ids[2], "data-note-role": amend["topic"]}, [
+                node("h3", {}, [text(amend["heading"]["text"])]), node("p", {}, leaves)])
+        ])
+    ])
+
+
+def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model):
+    need(type(context) is dict and capsule["schema"] == CHAPTER_SCHEMA
+         and 0 < len(raw_receipt) <= 64 * 1024 and 0 < len(raw_model) <= 8 * 1024
+         and SHA256.fullmatch(expected_receipt) and digest(raw_receipt) == expected_receipt,
+         "independent source Notes receipt or chapter frame differs")
+    receipt, model = json.loads(raw_receipt), json.loads(raw_model)
+    need(source_notes_model_wire(receipt) == raw_receipt and source_notes_model_wire(model) == raw_model
+         and type(receipt) is dict and receipt.keys() == {"schema", "memberSha256", "inventorySha256", "title", "edition", "owners"}
+         and receipt["schema"] == "usct.owned-complete-ordered-notes/v1"
+         and type(receipt["inventorySha256"]) is str and SHA256.fullmatch(receipt["inventorySha256"])
+         and type(model) is dict and model.keys() == {"owner", "identifier", "edition", "memberSha256",
+                 "chapterIdentifier", "chapterId", "titleId", "wrapper", "wrapperSlot", "notes"},
+         "unsupported canonical source Notes projection")
+    permit = receipt["owners"]
+    need(type(permit) is list and 1 <= len(permit) <= 1024
+         and all(type(p) is dict and p.keys() == {"owner", "projectionSha256"}
+                 and type(p["owner"]) is str and type(p["projectionSha256"]) is str
+                 and SHA256.fullmatch(p["projectionSha256"]) for p in permit)
+         and len({p["owner"] for p in permit}) == len(permit)
+         and type(model["owner"]) is str
+         and {p["owner"]: p["projectionSha256"] for p in permit}.get(model["owner"]) == digest(raw_model),
+         "source Notes model is not uniquely bound to independent receipt")
+    candidates = [p for p in context["owners"] if p["owner"] == model["owner"]]
+    need(len(candidates) == 1, "source Notes owner is not in the independent chapter")
+    row, = candidates
+    route = row["route"]
+    coords = ROUTE.fullmatch(route)
+    need(coords and receipt["title"] == route.split("/")[1].removeprefix("title-")
+         and type(model["wrapperSlot"]) is int and 0 <= model["wrapperSlot"] <= 63
+         and receipt["edition"] == model["edition"] == context["edition"].upper().replace("PL-", "PL ", 1)
+         and receipt["memberSha256"] == model["memberSha256"] == context["memberSha256"]
+         and all(model[k] == context[k] for k in ("chapterIdentifier", "chapterId", "titleId"))
+         and model["identifier"] == row["identifier"], "mismatched source Notes identity or ancestry")
+    record = capsule["bodies"][route]
+    need(record["route"] == route and record["base"] == BASE and record["edition"] == context["edition"]
+         and record["selected"]["owner"] == model["owner"] and record["selected"]["identifier"] == model["identifier"]
+         and record["selected"]["memberSha256"] == model["memberSha256"]
+         and digest(wire(record["content"])) == row["bodySha256"], "source Notes rendered owner differs")
+    lane = source_notes_lane(model)
+    positions = [i for i, n in enumerate(record["content"]) if type(n) is dict and type(n.get("attrs")) is dict
+                 and n["attrs"].get("data-editorial-lane") == "notes"]
+    need(len(positions) == 1 and wire(record["content"][positions[0]]) == wire(lane),
+         "full native source Notes lane differs")
+    return {"route": route, "edition": context["edition"], "owner": model["owner"],
+            "memberSha256": model["memberSha256"], "identifier": model["identifier"],
+            "position": positions[0], "wrapper": model["wrapper"]}
+
+
 def put(root, relative, raw):
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,10 +325,11 @@ def put(root, relative, raw):
         f.write(raw)
 
 
-def paths_for(root, raw, *, chapter=False):
+def paths_for(root, raw, *, chapter=False, source_notes=None):
     put(root, "package.json", b'{"private":true,"type":"module"}')
     put(root, "astro.config.mjs", CONFIG.encode())
     put(root, "src/inputs/capsule.json", raw)
+    put(root, "src/inputs/source-notes-grant.json", wire(source_notes))
     for relative in COMPONENTS:
         put(root, relative, (REPO / "apps/web" / relative).read_bytes())
     put(root, "src/pages/statute/[...slug].astro",
@@ -224,6 +339,120 @@ def paths_for(root, raw, *, chapter=False):
         put(root, relative, (REPO / "apps/web" / relative).read_bytes())
         put(root, "src/pages/browse/[...slug].astro",
             (REPO / "scripts/private-reader-capsule-browse-route.astro").read_bytes())
+
+
+PREPARE_CAP = 512 * 1024
+
+
+def prepare_payloads(raw, grant):
+    """Snapshot only the fixed checkout sources, after cap preflight on all opened descriptors."""
+    from contextlib import ExitStack
+
+    expected = {"package.json": b'{"private":true,"type":"module"}',
+                "astro.config.mjs": CONFIG.encode(), "src/inputs/capsule.json": raw,
+                "src/inputs/source-notes-grant.json": wire(grant)}
+    paths = [(relative, "apps/web/"+relative) for relative in COMPONENTS]
+    paths.extend([
+        ("src/pages/statute/[...slug].astro", "scripts/private-reader-capsule-route.astro"),
+        ("src/components/candidate/PrivateBrowseLayout.astro",
+         "apps/web/src/components/candidate/PrivateBrowseLayout.astro"),
+        ("src/pages/browse/[...slug].astro", "scripts/private-reader-capsule-browse-route.astro"),
+    ])
+    total = sum(map(len, expected.values()))
+    need(total <= PREPARE_CAP, "prepared input exceeds aggregate cap")
+    dflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
+    fflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    def open_leaf(root_fd, relative):
+        parents, name = relative.rsplit("/", 1)
+        parent = os.dup(root_fd)
+        try:
+            for part in parents.split("/"):
+                new = os.open(part, dflags, dir_fd=parent)
+                os.close(parent)
+                parent = new
+            return os.open(name, fflags, dir_fd=parent)
+        finally:
+            os.close(parent)
+    def stamp(st):
+        return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    with ExitStack() as stack:
+        root_fd = os.open(REPO, dflags)
+        stack.callback(os.close,root_fd)
+        pending = []
+        for out, relative in paths:
+            fd = open_leaf(root_fd, relative)
+            stack.callback(os.close,fd)
+            before = os.fstat(fd)
+            need(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= min(128*1024,PREPARE_CAP-total),
+                 "prepared checkout input is nonregular or exceeds byte cap")
+            total += before.st_size
+            pending.append((out,fd,before))
+        # No checkout content is read (and no stage exists) before every bound passes.
+        for out, fd, before in pending:
+            size = before.st_size
+            data = bytearray()
+            while len(data) <= size:
+                byte = os.read(fd, size+1-len(data))
+                if not byte:
+                    break
+                data.extend(byte)
+            need(len(data) == size and stamp(before) == stamp(os.fstat(fd)),
+                 "prepared checkout input changed during bounded read")
+            expected[out] = bytes(data)
+    return expected
+
+
+def prepared_files(root, payloads):
+    """Read back the exact private stage through its owned directory descriptor."""
+    roles = {"package.json": "private-package", "astro.config.mjs": "private-config",
+             "src/inputs/capsule.json": "candidate-capsule",
+             "src/inputs/source-notes-grant.json": "source-notes-grant"}
+    need(sum(map(len,payloads.values())) <= PREPARE_CAP, "prepared source exceeds byte cap")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    root_fd = os.open(root, flags)
+    files = {}
+    try:
+        stage = os.fstat(root_fd)
+        need(stage.st_uid == os.geteuid() and stat.S_IMODE(stage.st_mode) == 0o700,
+             "prepare-only requires a fresh owned private stage")
+        def scan(directory, prefix):
+            before = os.fstat(directory)
+            need(before.st_dev == stage.st_dev, "unexpected prepared source device")
+            planned = {p[len(prefix):].split("/", 1)[0] for p in payloads if p.startswith(prefix)}
+            names = set()
+            with os.scandir(directory) as entries:
+                for e in entries:
+                    need(e.name in planned and e.name not in names, "unexpected prepared source path")
+                    names.add(e.name)
+            need(names == planned, "incomplete prepared source stage")
+            for name in sorted(names):
+                rel = prefix+name
+                if rel not in payloads:
+                    fd = os.open(name, flags, dir_fd=directory)
+                    try:
+                        scan(fd, rel+"/")
+                    finally:
+                        os.close(fd)
+                    continue
+                expected = payloads[rel]
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as f:
+                    st = os.fstat(fd)
+                    need(stat.S_ISREG(st.st_mode) and st.st_dev == stage.st_dev and st.st_nlink == 1
+                         and st.st_size == len(expected), "wrong prepared source kind, device or size")
+                    raw = f.read(len(expected)+1)
+                    end = os.fstat(fd)
+                    need(raw == expected and (st.st_mtime_ns, st.st_ctime_ns) == (end.st_mtime_ns, end.st_ctime_ns),
+                         "changed prepared source bytes")
+                role = roles.get(rel) or ("private-route" if rel.startswith("src/pages/") else "private-component")
+                files[rel] = {"role":role,"bytes":len(raw),"sha256":digest(raw)}
+            after = os.fstat(directory)
+            need((before.st_mtime_ns, before.st_ctime_ns) == (after.st_mtime_ns, after.st_ctime_ns),
+                 "prepared source changed during enumeration")
+        scan(root_fd, "")
+    finally:
+        os.close(root_fd)
+    return dict(sorted(files.items()))
 
 
 def child_limits():
@@ -532,25 +761,61 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--lettered-title27", action="store_true")
     mode.add_argument("--chapter-context", type=Path)
+    p.add_argument("--source-notes-receipt", type=Path)
+    p.add_argument("--source-notes-receipt-sha256")
+    p.add_argument("--source-notes-model", type=Path)
+    p.add_argument("--prepare-only", action="store_true")
     args = p.parse_args()
     stage = None
     success = False
     try:
+        notes_args = (args.source_notes_receipt, args.source_notes_receipt_sha256, args.source_notes_model)
+        if args.prepare_only:
+            need(args.chapter_context is not None and all(x is not None for x in notes_args),
+                 "prepare-only requires an independently qualified chapter and source Notes grant")
         raw = sys.stdin.buffer.read(CAP+1)
         source = chapter_context(args.chapter_context, args.context_sha256) if args.chapter_context else None
         capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256,
                                 lettered=args.lettered_title27, source_chapter=source)
+        grant = None
+        source_model = None
+        if any(x is not None for x in notes_args):
+            need(all(x is not None for x in notes_args) and source is not None,
+                 "source Notes admission requires all independent chapter inputs")
+            source_model = notes_input(args.source_notes_model, 8 * 1024)
+            grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
+                                          args.source_notes_receipt_sha256, source_model)
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")
+        payloads = None
+        if args.prepare_only:
+            parent = scratch.lstat()
+            need(parent.st_uid == os.geteuid() and stat.S_IMODE(parent.st_mode) == 0o700,
+                 "prepare-only scratch must be owned and mode 0700")
+            payloads = prepare_payloads(raw, grant)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
-        paths_for(stage, raw, chapter=source is not None)
-        build(stage)
-        output = read_dist(stage, capsule)
-        print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
-                          "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
-                          "contextSha256": args.context_sha256, "stage": str(stage), "files": output},
-                         sort_keys=True))
+        if args.prepare_only:
+            for relative, data in payloads.items():
+                put(stage, relative, data)
+            output = prepared_files(stage, payloads)
+            print(json.dumps({"schema": "usct.private-reader-chapter-input-stage/v1",
+                              "privateDryOnly": True, "releaseEligible": False, "completeSite": False,
+                              "rendered": False, "ownershipReceipt": False, "searchEligible": False,
+                              "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output,
+                              "stageFilesSha256": digest(wire(output)),
+                              "sourceNotesReceiptSha256": args.source_notes_receipt_sha256,
+                              "sourceNotesModelSha256": digest(source_model)},
+                             sort_keys=True))
+        else:
+            paths_for(stage, raw, chapter=source is not None, source_notes=grant)
+            build(stage)
+            output = read_dist(stage, capsule)
+            print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
+                              "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output},
+                             sort_keys=True))
         success = True
     except Refused as exc:
         print(f"Refused: {exc}", file=sys.stderr)

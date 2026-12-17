@@ -118,7 +118,7 @@ for chapter in (False, True):
         stage=Path(temp)
         capsule["paths_for"](stage,payload,chapter=chapter)
         copied=shared | ({mode_browse} if chapter else set())
-        paths=copied | {"package.json","astro.config.mjs","src/inputs/capsule.json",statute_route}
+        paths=copied | {"package.json","astro.config.mjs","src/inputs/capsule.json","src/inputs/source-notes-grant.json",statute_route}
         if chapter:
             paths.add(browse_route)
         files={p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
@@ -131,6 +131,8 @@ for chapter in (False, True):
                 raise ValueError("altered protected staged component: "+path)
         if (stage/"src/inputs/capsule.json").read_bytes()!=payload:
             raise ValueError("staging changed private capsule bytes")
+        if (stage/"src/inputs/source-notes-grant.json").read_bytes()!=b"null":
+            raise ValueError("ordinary stage gained a source Notes grant")
         if (stage/"astro.config.mjs").read_text()!=capsule["CONFIG"]:
             raise ValueError("staging changed private capsule config")
         if (stage/statute_route).read_bytes()!=(entry.parent/"private-reader-capsule-route.astro").read_bytes():
@@ -145,4 +147,248 @@ for chapter in (False, True):
   expect(run.status, run.stderr).toBe(0);
   expect(run.stdout).toBe('');
   expect(run.stderr).toBe('');
+});
+
+test('source Notes grant joins separately pinned native projection to the complete chapter body', () => {
+  // This tiny deterministic profile is mechanics-only; genuine owner authority is not committed.
+  const fixture = String.raw`
+import copy, json, runpy, sys
+g=runpy.run_path(sys.argv[1])
+D=g["digest"]
+W=g["wire"]
+S=g["source_notes_model_wire"]
+def need(x):
+    if not x:
+        raise ValueError("source Notes test failure")
+def uid(n):
+    return "id%08x-0000-0000-0000-000000000000"%n
+def node(tag, attrs, *children):
+    return dict(tag=tag,attrs=attrs,children=list(children))
+owner, wrapper, nh, na, title, chapter=map(uid,range(1,7))
+identifier="/us/usc/t3/s2"
+route="statute/title-3/chapter-1/section-2/"
+citation="/us/pl/120/1"
+member="f"*64
+text=lambda s:{"text":s}
+model={"owner":owner,"identifier":identifier,"edition":"PL 120-1","memberSha256":member,
+    "chapterIdentifier":"/us/usc/t3/ch1","chapterId":chapter,"titleId":title,"wrapper":wrapper,
+    "wrapperSlot":5,"notes":[
+        {"id":nh,"topic":"editorialNotes","publisherRole":"crossHeading",
+         "heading":{"level":2,"text":"Editorial Notes","strong":True},"paragraph":None},
+        {"id":na,"topic":"amendments","publisherRole":None,
+         "heading":{"level":3,"text":"Amendments","strong":False},
+         "paragraph":[{"kind":"text","text":"In "},{"kind":"locator","text":"the Act","locator":citation},
+                      {"kind":"text","text":"."}]}]}
+lane=node("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+    node("section",{"id":wrapper,"aria-label":"Editorial Notes"},
+        node("div",{"id":nh,"data-note-role":"editorialNotes"},
+            node("h2",{},node("b",{},text("Editorial Notes")))),
+        node("div",{"id":na,"data-note-role":"amendments"},
+            node("h3",{},text("Amendments")),
+            node("p",{},text("In "),node("span",{"data-source-locator":citation},text("the Act")),text(".")))))
+receipt={"schema":"usct.owned-complete-ordered-notes/v1","title":"3","edition":"PL 120-1",
+    "inventorySha256":"e"*64,"memberSha256":member,"owners":[{"owner":owner,"projectionSha256":D(S(model))}]}
+pins=D(S(receipt))
+content=[node("h1",{},text("§ 2")),node("p",{},text("Fixture")),lane]
+row={"owner":owner,"identifier":identifier,"route":route,"bodySha256":D(W(content))}
+context={k:model[k] for k in ("memberSha256","titleId","chapterId","chapterIdentifier")}
+context.update(owners=[row],edition="pl-120-1")
+capsule={"schema":g["CHAPTER_SCHEMA"],"bodies":{route:{"base":g["BASE"],"route":route,
+    "edition":"pl-120-1","content":content,"selected":{"owner":owner,"identifier":identifier,
+        "memberSha256":member}}}}
+admit=g["admitted_source_notes"]
+grant=admit(capsule,context,S(receipt),pins,S(model))
+need(grant==dict(route=route,owner=owner,edition="pl-120-1",memberSha256=member,
+    identifier=identifier,position=2,wrapper=wrapper))
+def red(c= capsule,x=context,r=receipt,m=model,why=None):
+    try:
+        admit(c,x,S(r),pins,S(m))
+    except g["Refused"] as e:
+        need(why is None or why in str(e))
+    else:
+        raise ValueError("source Notes mutation accepted")
+old=copy.deepcopy(capsule); old["schema"]=g["SCHEMA"]; red(c=old)
+bad=copy.deepcopy(model); bad["owner"]=uid(7); red(m=bad)
+bad=copy.deepcopy(model); bad["wrapperSlot"]+=1; red(m=bad)
+bad=copy.deepcopy(receipt); bad["owners"][0]["projectionSha256"]="0"*64; red(r=bad)
+for change in ("wrapper", "order", "locator", "omit"):
+    bad=copy.deepcopy(capsule); changed=bad["bodies"][route]["content"]
+    section=changed[2]["children"][0]
+    if change=="wrapper": section["attrs"]["id"]=uid(8)
+    if change=="order": section["children"].reverse()
+    if change=="locator": section["children"][1]["children"][1]["children"][1]["attrs"]["data-source-locator"]="/us/pl/120/2"
+    if change=="omit": changed.pop()
+    # Even with a coherent synthetic body pin, the independent Notes producer must win.
+    x=copy.deepcopy(context); x["owners"][0]["bodySha256"]=D(W(changed))
+    red(c=bad,x=x,why="full native source Notes lane differs")
+`;
+  const run = spawnSync('python3', ['-I', '-BO', '-c', fixture,
+    fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url))],
+  { encoding: 'utf8', timeout: 5000 });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toBe('');
+  expect(run.stderr).toBe('');
+});
+
+test('prepare-only refuses incomplete authority and seals an exact staged input roster without build', () => {
+  const fixture = String.raw`
+import runpy, sys
+g=runpy.run_path(sys.argv[1])
+def need(ok):
+    if not ok:
+        raise ValueError("prepare-only regression")
+def scan_probes(g):
+    from contextlib import nullcontext
+    from io import BytesIO
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    payloads={"astro.config.mjs":b"config","package.json":b"package",
+              "src/inputs/source-notes-grant.json":b"grant","src/inputs/capsule.json":b"capsule",
+              "src/pages/statute/[...slug].astro":b"route","src/components/Owner.astro":b"component"}
+    def run(current, wrong_kind="", fail_link=""):
+        os=g["os"]
+        mapping={1:PurePosixPath("/mock")}
+        dirs={PurePosixPath("/mock"), *(p for k in current for p in (PurePosixPath("/mock")/k).parents if p!=PurePosixPath("/"))}
+        def fake_open(name,_flags,dir_fd=None):
+            dest=(mapping[dir_fd]/name) if dir_fd else PurePosixPath(name)
+            if not (dest==PurePosixPath("/mock") or dest in dirs or dest.relative_to("/mock").as_posix() in current):
+                raise FileNotFoundError(name)
+            if dest.name==fail_link:
+                raise OSError("nofollow")
+            fd=len(mapping)+1
+            mapping[fd]=dest
+            return fd
+        def fake_scan(fd):
+            root=mapping[fd]
+            available={p.relative_to(root).parts[0] for name in current
+                        for p in [PurePosixPath("/mock")/name] if p.is_relative_to(root)}
+            return nullcontext([SimpleNamespace(name=n) for n in sorted(available)])
+        def fake_stat(fd):
+            path=mapping[fd]
+            if path in dirs:
+                mode,size=0o40700,4096
+            else:
+                mode=0o10600 if path.name==wrong_kind else 0o100600
+                size=len(current[path.relative_to("/mock").as_posix()])
+            return SimpleNamespace(st_uid=os.geteuid(),st_mode=mode,st_dev=12,st_nlink=1,st_size=size,st_mtime_ns=42,st_ctime_ns=43)
+        def fake_file(fd,mode):
+            path=mapping[fd]
+            return BytesIO(current[path.relative_to("/mock").as_posix()])
+        with patch.multiple(os,open=fake_open,close=lambda fd:None,scandir=fake_scan,fstat=fake_stat,fdopen=fake_file):
+            return g["prepared_files"]("/mock",payloads)
+    reports=run(payloads)
+    need(list(reports)==sorted(payloads) and reports["src/inputs/source-notes-grant.json"]["role"]=="source-notes-grant"
+         and reports["src/pages/statute/[...slug].astro"]["role"]=="private-route")
+    rejects=[
+        lambda:run({**payloads,"extra.js":b"x"}),
+        lambda:run({k:b for k,b in payloads.items() if k!="src/inputs/source-notes-grant.json"}),
+        lambda:run({**payloads,"src/inputs/source-notes-grant.json":b"xxxxx"}),
+        lambda:run({**payloads,"src/pages/statute/[...slug].astro":b"fault"}),
+        lambda:run(payloads,wrong_kind="capsule.json"),
+        lambda:run(payloads,fail_link="[...slug].astro"),
+    ]
+    for f in rejects:
+        try: f()
+        except (OSError,g["Refused"]): continue
+        raise ValueError("test: prepared payload corruption was accepted")
+    print("prepared file tree: deterministic physical roles and 6 descriptor/tree mutations safe (simulated OS, no writes)")
+scan_probes(g)
+def collector_probes(g, files, payload, grant):
+    from collections import Counter
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    fixed = {
+        "apps/web/src/components/ReaderStatuteBody.astro":"reader",
+        "apps/web/src/components/candidate/PrivateOwnerLayout.astro":"layout",
+        "apps/web/src/components/candidate/ContentNodes.astro":"content-nodes",
+        "scripts/private-reader-capsule-route.astro":"route",
+        "apps/web/src/components/candidate/PrivateBrowseLayout.astro":"browse",
+        "scripts/private-reader-capsule-browse-route.astro":"browse-route",
+    }
+    def run(length_overrides=None, changed=None, unsafe=None, nonregular=None, missing=None, source_payload=payload):
+        length_overrides=length_overrides or {}
+        calls=Counter()
+        os=g["os"]
+        fds={}
+        offsets=Counter()
+        next_fd=100
+        def open_file(value, flags, dir_fd=None):
+            nonlocal next_fd
+            need(flags & os.O_NOFOLLOW)
+            next_fd+=1
+            path=(fds[dir_fd]/value if dir_fd is not None else PurePosixPath(""))
+            calls["open"]+=1
+            if path.as_posix()==unsafe:
+                raise OSError("symlink blocked by nofollow")
+            if path.as_posix()==missing:
+                raise FileNotFoundError("expected source missing")
+            fds[next_fd]=path
+            return next_fd
+        def duplicate(fd):
+            nonlocal next_fd
+            next_fd+=1
+            fds[next_fd]=fds[fd]
+            return next_fd
+        def inspect(fd):
+            path=fds[fd].as_posix()
+            data=files[fixed[path]]
+            calls["stat"]+=1
+            return SimpleNamespace(st_mode=0o10600 if path==nonregular else 0o100644,st_dev=10,
+                st_ino=fd,st_size=length_overrides.get(path,len(data)),st_mtime_ns=7,
+                st_ctime_ns=8+int(path==changed and offsets[fd]>0))
+        def read(fd,limit):
+            calls["read"]+=1
+            path=fds[fd].as_posix()
+            data=files[fixed[path]]
+            o=offsets[fd]
+            offsets[fd]+=limit
+            return data[o:o+limit]
+        with patch.multiple(os,open=open_file,close=lambda fd:fds.pop(fd),dup=duplicate,fstat=inspect,read=read):
+            try:
+                result = g["prepare_payloads"](source_payload,grant)
+            except (OSError,g["Refused"]) as e:
+                return calls,None,str(e)
+            finally:
+                need(not fds)
+        return calls,result,None
+    calls, got, error=run()
+    need(not error and len(got)==10 and got["src/inputs/capsule.json"]==payload
+         and got["src/inputs/source-notes-grant.json"]==g["wire"](grant))
+    for path, field in fixed.items():
+        output=("src/pages/statute/[...slug].astro" if field=="route" else
+                "src/pages/browse/[...slug].astro" if field=="browse-route" else path.removeprefix("apps/web/"))
+        need(got[output]==files[field])
+    check=[
+        (dict(length_overrides={p:524289 for p in fixed}), "exceeds byte cap"),
+        (dict(length_overrides={p:100000 for p in fixed}), "exceeds byte cap"),
+        (dict(unsafe="apps/web/src/components/candidate"), "nofollow"),
+        (dict(nonregular=next(iter(fixed))), "nonregular"),
+        (dict(missing="scripts/private-reader-capsule-route.astro"), "missing"),
+    ]
+    for kwargs, reason in check:
+        counters, result, error=run(**kwargs)
+        need(result is None and reason in error and counters["read"]==0)
+    calls,result,error=run(changed=next(iter(fixed)))
+    need(result is None and "changed" in error and calls["read"]>0)
+    print("bounded source collector: 10 exact files; 5 preflight mutations read none; late descriptor drift refused")
+
+collector_probes(g,{key:("fixture "+key).encode() for key in
+ ("reader","layout","content-nodes","route","browse","browse-route")},b"fixture capsule",{"profile":"fixture only"})
+`;
+  const launcher = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const scan = spawnSync('python3', ['-I', '-BO', '-c', fixture, launcher], {encoding:'utf8',timeout:5000});
+  expect(scan.error).toBeUndefined();
+  expect(scan.status, scan.stderr).toBe(0);
+  expect(scan.stdout).toContain('6 descriptor/tree mutations safe');
+  expect(scan.stdout).toContain('5 preflight mutations read none');
+  const bad = spawnSync('python3', ['-I', '-BO', launcher, '--prepare-only',
+    '--scratch-dir', '/must-not-open', '--capsule-sha256', '0'.repeat(64),
+    '--context-sha256', '0'.repeat(64)], {encoding:'utf8',timeout:5000,input:'not parsed'});
+  expect(bad.error).toBeUndefined();
+  expect(bad.status, bad.stderr).toBe(1);
+  expect(bad.stdout).toBe('');
+  expect(bad.stderr).toContain('prepare-only requires an independently qualified chapter and source Notes grant');
 });
