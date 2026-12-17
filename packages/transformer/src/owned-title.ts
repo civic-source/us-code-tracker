@@ -38,14 +38,15 @@ function one(children: unknown[], name: string): Element {
   return matches[0];
 }
 
-function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry, typedOwner?: string): Element {
+function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry, typedOwner?: string,
+  operativeOwners?: ReadonlySet<string>): Element {
   if (!/^[1-9][0-9]*[a-z]?$/.test(options.title) || !/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.test(options.release)) {
     throw new Error('Expected exact title and release coordinates');
   }
   if (new Date(options.generatedAt).toISOString() !== options.generatedAt) throw new Error('Expected fixed generation timestamp');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   if (createHash('sha256').update(xml).digest('hex') !== options.sourceSha256) throw new Error('Pinned source digest mismatch');
-  assertOwnerNamespaces(xml, typedOwner);
+  assertOwnerNamespaces(xml, typedOwner, operativeOwners);
   const parsed = parseUslmXml(xml);
   if (!parsed.ok) throw parsed.error;
   const doc = one(parsed.value.root, 'uscDoc');
@@ -259,10 +260,11 @@ export type OwnedTitleAdmissionTrace = {
   sourceSha256: string;
   manifestSha256: string;
   typedNotice?: TypedNotice;
+  typedOperatives?: TypedOperative[];
   records: Array<{
     publisherId: string;
     identifier: string;
-    state: 'identity-only' | 'held' | 'typed-notice-only';
+    state: 'identity-only' | 'held' | 'typed-notice-only' | 'typed-operative-only';
     reason: 'typed-grouped-disposition-required' | 'typed-nonoperative-disposition-required' | 'chapterless-routing-required' | null;
   }>;
 };
@@ -308,12 +310,20 @@ function checkTraceIds(title: Element): void {
 const TRACE_FIELDS = ['publisherId', 'identifier', 'chapterIdentifier', 'label', 'sourceStatus',
   'disposition', 'members', 'path'] as const;
 
+/**
+ * Candidate trace only, not issuer authentication. An external caller MUST independently pin the
+ * raw operative-receipt SHA-256 before passing the pair here. The new optional receipt uses the
+ * exact compact UTF-8 JSON.stringify representation (no BOM, indentation or trailing newline);
+ * model hashes use the field insertion order in qualifyTypedOperative and original array order.
+ * Existing inventory and notice receipt byte formats are unchanged.
+ */
 export function traceOwnedTitleAdmission(
   xml: string,
   options: OwnedTitleOptions,
   independentInventory: string,
   expectedManifestSha256: string,
   independentlyIssuedNotice?: { json: string; sha256: string },
+  independentlyIssuedOperatives?: { json: string; sha256: string },
 ): Result<OwnedTitleAdmissionTrace> {
   try {
     if (Buffer.byteLength(xml) > TRACE_MAX_BYTES || Buffer.byteLength(independentInventory) > TRACE_MAX_INVENTORY_BYTES) {
@@ -331,8 +341,13 @@ export function traceOwnedTitleAdmission(
       throw new Error('Independent publisher inventory scope mismatch');
     }
     const noticeReceipt = independentlyIssuedNotice ? readNoticeReceipt(independentlyIssuedNotice, options.sourceSha256, expectedManifestSha256) : undefined;
+    if (noticeReceipt && independentlyIssuedOperatives) throw new Error('Separate typed candidate decisions required');
+    const operativeReceipts = independentlyIssuedOperatives ?
+      readOperativeReceipts(independentlyIssuedOperatives, options.sourceSha256, expectedManifestSha256) : undefined;
+    const typedOperatives: TypedOperative[] = [];
     let typedNotice: TypedNotice | undefined;
-    const title = sourceTitle(xml, options, undefined, noticeReceipt?.owner);
+    const title = sourceTitle(xml, options, undefined, noticeReceipt?.owner,
+      operativeReceipts ? new Set(operativeReceipts.keys()) : undefined);
     checkTraceIds(title);
     const identifier = `/us/usc/t${options.title}`;
     const prefix = `${identifier}/s`;
@@ -340,7 +355,7 @@ export function traceOwnedTitleAdmission(
     const paths = new Set<string>();
     const atomic = new Set<string>();
     const ancestry: Context = { parent: identifier, chapter: null };
-    if (noticeReceipt) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
+    if (noticeReceipt || operativeReceipts) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
     for (const entry of sections(title.children, ancestry)) {
       const source = sectionOwner(entry.element, identifier, entry.chapter);
       const index = records.length;
@@ -371,7 +386,15 @@ export function traceOwnedTitleAdmission(
       }
       const reason = grouped ? 'typed-grouped-disposition-required' : source.status !== 'active'
         ? 'typed-nonoperative-disposition-required' : path ? null : 'chapterless-routing-required';
-      if (noticeReceipt?.owner === source.publisherId) {
+      const operative = operativeReceipts?.get(source.publisherId);
+      if (operative) {
+        if (reason || source.statusEvidence !== 'unmarked' || !entry.chapter) {
+          throw new Error('Unsupported typed operative owner disposition');
+        }
+        const model = qualifyTypedOperative(entry, source, operative);
+        typedOperatives.push(model);
+        records.push({ publisherId: source.publisherId, identifier: source.identifier, state: 'typed-operative-only', reason: null });
+      } else if (noticeReceipt?.owner === source.publisherId) {
         if (grouped?.kind !== 'list' || grouped.status !== 'repealed' || grouped.members.length !== 2) {
           throw new Error('Unsupported typed notice disposition');
         }
@@ -383,9 +406,14 @@ export function traceOwnedTitleAdmission(
     }
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
     if (noticeReceipt && !typedNotice) throw new Error('Independently reviewed notice owner missing');
+    if (operativeReceipts && typedOperatives.length !== operativeReceipts.size) {
+      throw new Error('Independently reviewed operative owner missing');
+    }
+    if (operativeReceipts && Buffer.byteLength(JSON.stringify(typedOperatives)) > 128 * 1024) throw new Error('Bounded typed operative result');
     return ok({ candidateOnly: true, releaseEligible: false, title: options.title, release: options.release,
       sourceSha256: options.sourceSha256, manifestSha256: expectedManifestSha256, records,
-      ...(typedNotice ? { typedNotice } : {}) });
+      ...(typedNotice ? { typedNotice } : {}),
+      ...(operativeReceipts ? { typedOperatives } : {}) });
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error(String(error)));
   }
@@ -504,6 +532,95 @@ function qualifyTypedNotice(entry: SourceEntry, owner: NoticeOwner, receipt: Not
   };
   if (createHash('sha256').update(JSON.stringify(model)).digest('hex') !== receipt.modelSha256) {
     throw new Error('Independent exact typed notice atoms mismatch');
+  }
+  return model;
+}
+
+type TypedOperative = {
+  owner: string; identifier: string; ancestors: readonly Ancestor[];
+  number: string; heading: string; paragraph: string; creditOwner: string;
+  credit: NoticeAtom[]; searchEligible: false;
+};
+type OperativeReceipt = { owner: string; identifier: string; ancestors: unknown[]; modelSha256: string };
+
+function readOperativeReceipts(receipt: { json: string; sha256: string }, sourceSha256: string,
+  publisherInventorySha256: string): ReadonlyMap<string, OperativeReceipt> {
+  if (Buffer.byteLength(receipt.json) > 24 * 1024 || !SHA256.test(receipt.sha256)
+      || createHash('sha256').update(receipt.json).digest('hex') !== receipt.sha256) {
+    throw new Error('Independent typed operative receipt digest mismatch');
+  }
+  const decoded: unknown = JSON.parse(receipt.json);
+  // New opt-in receipt bytes only: compact ECMAScript JSON.stringify form, not the legacy inventory contract.
+  // Exact round-trip rejects repeated keys (even equal-valued ones) without adding a second JSON parser.
+  if (JSON.stringify(decoded) !== receipt.json) throw new Error('Expected compact duplicate-free typed operative receipt');
+  const r = exactObject(decoded, ['sourceSha256', 'publisherInventorySha256', 'owners']);
+  if (r.sourceSha256 !== sourceSha256 || r.publisherInventorySha256 !== publisherInventorySha256
+      || !Array.isArray(r.owners) || r.owners.length < 1 || r.owners.length > 22) {
+    throw new Error('Typed operative receipt source, inventory or scope mismatch');
+  }
+  const out = new Map<string, OperativeReceipt>();
+  for (const row of r.owners) {
+    const o = exactObject(row, ['owner','identifier','ancestors','modelSha256']);
+    if (typeof o.owner !== 'string' || !PUBLISHER_GROUP_ID.test(o.owner) || out.has(o.owner)
+        || typeof o.identifier !== 'string' || !/^\/us\/usc\/t[1-9][0-9]*\/s[0-9A-Za-z-]+$/.test(o.identifier)
+        || !Array.isArray(o.ancestors) || o.ancestors.length < 2 || o.ancestors.length > 8
+        || typeof o.modelSha256 !== 'string' || !SHA256.test(o.modelSha256)) {
+      throw new Error('Malformed independent operative owner receipt');
+    }
+    out.set(o.owner, { owner: o.owner, identifier: o.identifier, ancestors: o.ancestors, modelSha256: o.modelSha256 });
+  }
+  return out;
+}
+
+function roleText(el: Element, max: number): string {
+  const t = el.children.length === 1 ? textToken(el.children[0]) : undefined;
+  if (!t?.trim() || Buffer.byteLength(t) > max || Array.from(t).some(c => {
+    const n = c.charCodeAt(0);
+    return n <= 8 || n === 11 || n === 12 || (n >= 14 && n <= 31) || n === 127;
+  })) {
+    throw new Error('Unsupported literal operative text');
+  }
+  return t;
+}
+
+function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: OperativeReceipt): TypedOperative {
+  const ancestors = entry.ancestors;
+  if (!ancestors || owner.identifier !== receipt.identifier || ancestors.some(row => !PUBLISHER_GROUP_ID.test(row[2]))
+      || JSON.stringify(ancestors) !== JSON.stringify(receipt.ancestors)) {
+    throw new Error('Independent exact operative ancestry or identity mismatch');
+  }
+  const e = entry.element;
+  if (directNoticeChildren(e).join(',') !== 'num,heading,content,sourceCredit') throw new Error('Unsupported operative direct body');
+  const number = one(e.children,'num'), heading = one(e.children,'heading'), body = one(e.children,'content');
+  const credit = one(e.children,'sourceCredit'), paragraph = one(body.children,'p');
+  const id = credit.attrs['@_id'] ?? '';
+  if (Object.keys(number.attrs).join() !== '@_value' || number.attrs['@_value'] !== owner.label ||
+      Object.keys(heading.attrs).length || Object.keys(body.attrs).length || directNoticeChildren(body).join() !== 'p'
+      || Object.keys(paragraph.attrs).sort().join() !== '@_class,@_style'
+      || paragraph.attrs['@_class'] !== 'indent0' || paragraph.attrs['@_style'] !== '-uslm-lc:I11'
+      || Object.keys(credit.attrs).join() !== '@_id' || !PUBLISHER_GROUP_ID.test(id)) {
+    throw new Error('Unsupported exact operative source paragraph or credit envelope');
+  }
+  const roles = credit.children.flatMap(c => { const role = getElementName(c); return role ? [role] : []; });
+  const dated = roles.join() === 'ref,date,ref';
+  if (!dated && roles.join() !== 'ref,ref') throw new Error('Unsupported ordered operative Source Credit');
+  const atoms = noticeAtoms(credit, roles);
+  if (atoms.some(atom => Buffer.byteLength(atom.text) > 512)) throw new Error('Bounded Source Credit atom bytes');
+  const a = atoms[0], first = atoms[1], comma = atoms[2], last = dated ? atoms[5] : atoms[3];
+  const end = dated ? atoms[6] : atoms[4];
+  if (atoms.length !== (dated ? 7 : 5) || a?.kind !== 'text' ||
+      (a.text !== '(' && !(dated && a.text === '(Added ')) || comma?.kind !== 'text' || comma.text !== ', ' ||
+      end?.kind !== 'text' || end.text !== '.)' || first?.kind !== 'inert-locator' ||
+      !first.locator.startsWith(dated ? '/us/pl/' : '/us/act/') ||
+      last?.kind !== 'inert-locator' || !last.locator.startsWith('/us/stat/') ||
+      (dated && (atoms[3]?.kind !== 'date' || atoms[4]?.kind !== 'text' || atoms[4]?.text !== ', '))) {
+    throw new Error('Unsupported Source Credit roles or original punctuation');
+  }
+  const model: TypedOperative = { owner: owner.publisherId, identifier: owner.identifier, ancestors,
+    number: roleText(number, 128), heading: roleText(heading, 512), paragraph: roleText(paragraph, 8192),
+    creditOwner:id, credit:atoms, searchEligible:false };
+  if (createHash('sha256').update(JSON.stringify(model)).digest('hex') !== receipt.modelSha256) {
+    throw new Error('Independent exact operative model digest mismatch');
   }
   return model;
 }

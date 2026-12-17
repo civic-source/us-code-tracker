@@ -63,7 +63,10 @@ function hasPublisherShapedSection(nodes: unknown[]): boolean {
   return false;
 }
 
-function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0): void {
+const OPERATIVE_TYPED = new Set(['num', 'heading', 'content', 'p', 'sourceCredit', 'ref', 'date']);
+const NOTICE_TYPED = new Set(['num', 'heading', 'notes', 'note', 'p', 'ref', 'date']);
+
+function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0, profile = NOTICE_TYPED): void {
   if (depth > 8) throw new Error('Typed notice namespace depth bound');
   for (const node of nodes) {
     const name = getElementName(node);
@@ -72,18 +75,18 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
     const element = findElements([node], name)[0];
     if (!element) throw new Error('Unsupported typed notice tree token');
     const scope = elementScope(parent, element.attrs);
-    if (scope.get(prefix) !== USLM || !new Set(['num', 'heading', 'notes', 'note', 'p', 'ref', 'date']).has(local)) {
+    if (scope.get(prefix) !== USLM || !profile.has(local)) {
       throw new Error('Unsupported expanded name inside typed notice');
     }
     for (const key of Object.keys(element.attrs)) {
       const [prefix] = splitQName(key.slice(2));
       if (prefix && prefix !== 'xmlns') throw new Error('Qualified typed notice attribute');
     }
-    validateTypedNoticeNamespace(element.children, scope, depth + 1);
+    validateTypedNoticeNamespace(element.children, scope, depth + 1, profile);
   }
 }
 
-function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string): void {
+function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string, operativeOwners?: ReadonlySet<string>): void {
   for (const node of nodes) {
     const name = getElementName(node);
     if (!name) continue;
@@ -102,17 +105,20 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
     if (local === 'section' && typedOwner && element.attrs['@_id'] === typedOwner) {
       validateTypedNoticeNamespace(element.children, scope);
     }
+    if (local === 'section' && operativeOwners?.has(element.attrs['@_id'] ?? '')) {
+      validateTypedNoticeNamespace(element.children, scope, 0, OPERATIVE_TYPED);
+    }
     const childRoles = expectedChildren(local);
-    if (childRoles) scan(element.children, scope, childRoles, typedOwner);
+    if (childRoles) scan(element.children, scope, childRoles, typedOwner, operativeOwners);
   }
 }
 
 /** Check expanded names of the owner spine before using the legacy prefix-stripped body renderer. */
-export function assertOwnerNamespaces(xml: string, typedOwner?: string): void {
+export function assertOwnerNamespaces(xml: string, typedOwner?: string, operativeOwners?: ReadonlySet<string>): void {
   const validity = XMLValidator.validate(xml);
   if (validity !== true) throw new Error('Publisher XML is not well formed');
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
   const nodes: unknown = parser.parse(xml);
   if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
-  scan(nodes, new Map(), DOCUMENT, typedOwner);
+  scan(nodes, new Map(), DOCUMENT, typedOwner, operativeOwners);
 }
