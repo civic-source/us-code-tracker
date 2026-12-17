@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { describe, expect, it } from 'vitest';
+import title28 from './fixtures/title28-mixed-content-minimized.json' with { type: 'json' };
 import independentSlots from './fixtures/title9-mixed-content-slots.json' with { type: 'json' };
 import { projectPreparedMixedContentTitle, type PreparedProseTitle } from '../candidate-mixed-content-owner.js';
 import fixtures from './fixtures/title9-mixed-content-prose.json' with { type: 'json' };
@@ -230,5 +231,74 @@ describe('independently scoped prepared-title projection through the actual type
     expect(result.outcomes[1]).toMatchObject({status:'held',reason:'significant-tail',childOrdinal:2});
     expect(result.outcomes[2]).toMatchObject({status:'unclaimed',reason:'other-content-shape'});
     for(const row of result.outcomes.slice(1))expect(row).not.toHaveProperty('nodes');
+  });
+});
+
+describe('retained PL 119-154 Title 28 mixed prose controls', () => {
+  const ns = 'http://xml.house.gov/schemas/uslm/1.0';
+  const memberSha256 = 'b5ca89218042c1676c12bb31f0df18f67f2e7bca199279056dc63c7298518362';
+  const source136 = '33fe88d7a76ee723464c98c4a77abc423025c5b4b2045570eda5996f1ac8f097';
+  const source81 = 'ba73e8b14c52b96727c33fed08ca08be707f4c4b247b911cd291b5ec22b3e297';
+  const section136 = '/us/usc/t28/s136';
+  const owner136 = 'id9c861666-f24e-11f1-bcdf-c86768f44fcf';
+  const owner81 = 'id9c754d9d-f24e-11f1-bcdf-c86768f44fcf';
+  const slot = { role: 'subsection', marker: '(b)', ownerId: 'id9c861673-f24e-11f1-bcdf-c86768f44fcf',
+    identifier: section136 + '/b', ordinal: 3, contentOrdinal: 1 };
+  const projectedSha256 = 'e281847647887d7418dcab7a5bf5d49fbd884c436e98209e11181407f778437e';
+  const prepare = (section: Ordered, extentSha256: string): PreparedProseTitle => ({
+    edition: 'PL 119-154', titleIdentifier: '/us/usc/t28', memberSha256,
+    scopes: [{ section, extentSha256, namespace: ns }],
+  });
+  function readMinimized(record: typeof title28.section136 | typeof title28.section81) {
+    // Original digest is provenance, not a hash of the minimized reconstruction.
+    const xml = '<extent xmlns="' + ns + '">' + record.fixtureXml + '</extent>';
+    expect(XMLValidator.validate(xml)).toBe(true);
+    const tree = new XMLParser({ preserveOrder: true, trimValues: false, parseTagValue: false,
+      ignoreAttributes: false, removeNSPrefix: false }).parse(xml) as Ordered[];
+    const section = only(children(only(tree, 'extent'), 'extent'), 'section');
+    const elements = children(section, 'section').filter(row => !Object.hasOwn(row, '#text'));
+    expect(elements.map(row => Object.keys(row)[0])).toEqual(record.sourceTopLevelElements);
+    return { section, elements };
+  }
+  const receipt = (row: unknown) => JSON.stringify({ schema: 'usct.candidate-mixed-content-slots/v1',
+    edition: 'PL 119-154', titleIdentifier: '/us/usc/t28', memberSha256, rows: [row] });
+
+  it('matches the independently pinned literal lead and native paragraph at §136(b)', () => {
+    const { section } = readMinimized(title28.section136);
+    expect(title28).toMatchObject({ edition: 'PL 119-154', member: 'usc28.xml', memberSha256,
+      archiveSha256RecordedAtAcquisition: 'c86f7ded723834e42a5daad41b7f1d30d93435d83587e8dbdf309b33b00c2b4e',
+      inventorySha256: '991f19634e7d8ae03e80125ee4da020d3e9c37a6c13ac0d6f3d45f998b270f3a' });
+    expect(title28.section136.originalExtentSha256).toBe(source136);
+    const witness = receipt({ sectionId: owner136, sectionIdentifier: section136, extentSha256: source136,
+      slot, projectedSha256 });
+    const out = projectPreparedMixedContentTitle(prepare(section, source136), witness,
+      { memberSha256, authoritySha256: 'bf53370203f2e917d79a6c766464dc49a266418516faa576130e722ea62ff286' });
+    const words = [
+      ' The chief judge shall have precedence and preside at any session which he attends.',
+      'Other district judges shall have precedence and preside according to the seniority of their commissions. Judges whose commissions bear the same date shall have precedence according to seniority in age.',
+    ];
+    expect(out).toMatchObject({ candidateOnly: true, releaseEligible: false, census: { matched: 1, held: 0, unclaimed: 0 } });
+    expect(out.outcomes[0]).toMatchObject({ identifier: slot.identifier, status: 'matched',
+      nodes: [{ tag: 'ul', attrs: {}, children: [{ tag: 'li', attrs: { id: 'subsec-b' }, children: [
+        { tag: 'strong', attrs: {}, children: [{ text: '(b)' }] },
+        ...words.map(text => ({ tag: 'p', attrs: {}, children: [{ text }] })),
+      ] }] }],
+    });
+  });
+
+  it('does not fabricate a numbered XML owner from printed §81(a)(1) markers', () => {
+    const { section, elements } = readMinimized(title28.section81);
+    expect(title28.section81).toMatchObject({ originalExtentSha256: source81, originalContentElementCount: 27 });
+    const content = only(elements, 'content');
+    const paragraphs = children(content, 'content').filter(row => Object.hasOwn(row, 'p'));
+    expect(paragraphs).toHaveLength(4);
+    expect(children(paragraphs[2]!, 'p')[0]?.['#text']).toMatch(/^\(a\)/);
+    expect(children(paragraphs[3]!, 'p')[0]?.['#text']).toMatch(/^\(1\)/);
+    expect(projectCandidateMixedContentProse(content, 'section')).toEqual({ status: 'held', reason: 'unsupported-parent' });
+    // Even a re-pinned test-only receipt claiming a direct numbered slot cannot turn section content into it.
+    const witness = receipt({ sectionId: owner81, sectionIdentifier: '/us/usc/t28/s81', extentSha256: source81,
+      slot: { ...slot, marker: '(a)', identifier: '/us/usc/t28/s81/a', ordinal: 2 }, projectedSha256 });
+    expect(() => projectPreparedMixedContentTitle(prepare(section, source81), witness,
+      { memberSha256, authoritySha256: sha(witness) })).toThrow('wrong effective source QName');
   });
 });
