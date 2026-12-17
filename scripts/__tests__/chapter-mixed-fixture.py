@@ -104,3 +104,45 @@ refused(lambda:g["parse_capsule"](raw,H(raw),H(W(wrong)),source_chapter=wrong),"
 raw=W({**new,"contextSha256":H(W(authority))})
 refused(lambda:g["parse_capsule"](raw,H(raw),H(W(authority)),source_chapter=wrong),"separately pinned source authority")
 print("synthetic paired chapter scope, legacy, original-pin and grant negatives; no stage")
+
+# Synthetic physical-only replay through the same checker as read_dist. No stage.
+from html import escape
+
+def markup(n):
+    if "text" in n:
+        return escape(n["text"])
+    attrs="".join(f' {k}="{escape(v, quote=True)}"' for k,v in n["attrs"].items())
+    return f'<{n["tag"]}{attrs}>'+''.join(map(markup,n["children"]))+f'</{n["tag"]}>'
+
+prefix=(
+    '<!doctype html><html><head><meta name="candidate-edition" content="pl-120-2">'
+    '<meta name="robots" content="noindex,nofollow"></head><body>'
+    f'<header><nav aria-label="Source edition browse"><a href="{BASE+BROWSE}">Chapter 2</a></nav></header>'
+    f'<main><article data-publisher-id="{selectors[r]["owner"]}" data-candidate-role="statute" '
+    f'data-source-sha256="{MEMBER}" data-publisher-identifier="{selectors[r]["identifier"]}" '
+    f'data-served-path="{BASE+r}"><div id="current-statute-body" data-title="3" '
+    f'data-chapter="2" data-base="{BASE}"><h1>Fixture 2</h1><p>Synthetic operative text.</p>'
+)
+suffix='</div></article></main></body></html>'
+quoted=markup(mixed_lane)
+empty='data-editorial-notes="" data-pagefind-ignore=""'
+bare='data-editorial-notes data-pagefind-ignore'
+need(quoted.count(empty)==1,"fixture omitted the unique inner marker pair")
+minimized=quoted.replace(empty,bare)
+def physical(html):
+    return g["check_chapter_output"](html.encode("utf-8"),r,accepted)
+physical(prefix+quoted+suffix)
+for label,body,phrase in (
+    ("wrong-wrapper", minimized.replace(wrap,uid(80)), "physical mixed Notes tree differs"),
+    ("out-of-lane", minimized+'<div '+bare+'></div>', "mixed Notes marker outside exact lane"),
+    ("nonempty", minimized.replace(bare,'data-editorial-notes="all" data-pagefind-ignore'),
+     "physical mixed Notes tree differs"),
+    ("duplicate", minimized.replace(bare,bare+' data-pagefind-ignore'), "unexpected chapter output markup"),
+    ("outer-minimized", minimized.replace('data-pagefind-ignore="all"','data-pagefind-ignore'),
+     "physical mixed Notes tree differs"),
+):
+    refused(lambda:physical(prefix+body+suffix),phrase)
+    print("synthetic physical refused "+label)
+print("synthetic physical quoted-empty accepted")
+physical(prefix+minimized+suffix)
+print("synthetic physical minimized accepted")

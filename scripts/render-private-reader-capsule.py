@@ -826,8 +826,19 @@ def check_chapter_output(raw, route, capsule):
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
                             mixed_note_lane=mixed_scope)
     if mixed_scope:
-        need(note_events(page.note_events) == mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]]),
-             "physical mixed Notes tree differs")
+        actual = note_events(page.note_events)
+        expected = mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]])
+        wrapper = ("start", "div", {"id": mixed["wrapper"], "data-editorial-notes": "", "data-pagefind-ignore": ""})
+        # Astro may minimize these empty data attributes. Equate the spellings
+        # only at the authenticated wrapper's expected event, never in the HTML or ledger.
+        for i, (observed, wanted) in enumerate(zip(actual, expected)):
+            if wanted == wrapper and observed[:2] == wanted[:2] and observed[2].get("id") == mixed["wrapper"]:
+                attrs = observed[2].copy()
+                for marker in ("data-editorial-notes", "data-pagefind-ignore"):
+                    if marker in attrs and attrs[marker] is None:
+                        attrs[marker] = ""
+                actual[i] = (*observed[:2], attrs)
+        need(actual == expected, "physical mixed Notes tree differs")
     need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
     need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
     if route == path:
