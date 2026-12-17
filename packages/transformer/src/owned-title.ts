@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { checkEditorialQuoteAuthority, projectEditorialQuoteOwner, type QuoteOwnerProjection, type QuoteTitleAuthority } from './owned-editorial-quotes.js';
 import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
+import { projectOrderedNotesChildren, type CandidateNotes } from './candidate-typed-notes.js';
 import { parseUslmXml } from './parser.js';
-import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL } from './owned-namespace.js';
+import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
 type Element = ReturnType<typeof findElements>[number];
@@ -39,18 +40,19 @@ function one(children: unknown[], name: string): Element {
   return matches[0];
 }
 
-function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry, typedOwner?: string,
-  operativeOwners?: ReadonlySet<string>, editorialQuotes = false): Element {
+function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry,
+  typedScope?: TypedOwnerNamespaceScope): Element {
   if (!/^[1-9][0-9]*[a-z]?$/.test(options.title) || !/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.test(options.release)) {
     throw new Error('Expected exact title and release coordinates');
   }
   if (new Date(options.generatedAt).toISOString() !== options.generatedAt) throw new Error('Expected fixed generation timestamp');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   if (createHash('sha256').update(xml).digest('hex') !== options.sourceSha256) throw new Error('Pinned source digest mismatch');
-  assertOwnerNamespaces(xml, typedOwner, operativeOwners, editorialQuotes);
+  assertOwnerNamespaces(xml, typedScope);
   const parsed = parseUslmXml(xml);
   if (!parsed.ok) throw parsed.error;
   const doc = one(parsed.value.root, 'uscDoc');
+  if (typedScope?.profile === 'complete-ordered-notes') checkTraceIds(doc);
   const publication = one(one(doc.children, 'meta').children, 'docPublicationName');
   if (extractTextFromNodes(publication.children) !== `Online@${options.release.slice(3)}`) throw new Error('Publisher release mismatch');
   const main = one(doc.children, 'main');
@@ -263,6 +265,8 @@ export type OwnedTitleAdmissionTrace = {
   typedNotice?: TypedNotice;
   typedOperatives?: TypedOperative[];
   typedEditorialQuotes?: QuoteOwnerProjection[];
+  orderedNotes?: Array<{ publisherId: string; status: 'complete'; document: CompleteNotes } | { publisherId: string; status: 'held'; reason: 'no-independent-complete-wrapper-proof' }>;
+
   records: Array<{
     publisherId: string;
     identifier: string;
@@ -312,12 +316,38 @@ function checkTraceIds(title: Element): void {
 const TRACE_FIELDS = ['publisherId', 'identifier', 'chapterIdentifier', 'label', 'sourceStatus',
   'disposition', 'members', 'path'] as const;
 
+export type EditorialTitleTraceProfile =
+  | { profile: 'partial-editorial-quotes'; receipt: QuoteTitleAuthority }
+  | { profile: 'complete-ordered-notes'; receipt: QuoteTitleAuthority };
+
+function readEditorialTitleTraceProfile(value: unknown): EditorialTitleTraceProfile {
+  if (value === null || typeof value !== 'object') throw new Error('Invalid typed editorial profile');
+  if (!Object.hasOwn(value, 'profile')) {
+    // Preserve #497's existing seventh-argument receipt form without adding another positional flag.
+    return { profile: 'partial-editorial-quotes', receipt: requireEditorialReceipt(value) };
+  }
+  const pair = exactObject(value, ['profile', 'receipt']);
+  if (pair.profile !== 'partial-editorial-quotes' && pair.profile !== 'complete-ordered-notes') {
+    throw new Error('Unknown typed editorial profile');
+  }
+  return { profile: pair.profile, receipt: requireEditorialReceipt(pair.receipt) };
+}
+
+function requireEditorialReceipt(value: unknown): QuoteTitleAuthority {
+  const pair = exactObject(value, ['json', 'sha256']);
+  if (typeof pair.json !== 'string' || typeof pair.sha256 !== 'string') {
+    throw new Error('Invalid typed editorial receipt scalars');
+  }
+  return { json: pair.json, sha256: pair.sha256 };
+}
+
 /**
  * Candidate trace only, not issuer authentication. An external caller MUST independently pin the
  * raw operative-receipt SHA-256 before passing the pair here. The new optional receipt uses the
  * exact compact UTF-8 JSON.stringify representation (no BOM, indentation or trailing newline);
  * model hashes use the field insertion order in qualifyTypedOperative and original array order.
- * Existing inventory and notice receipt byte formats are unchanged.
+ * Existing inventory and notice receipt byte formats are unchanged. The editorial slot accepts
+ * one explicit tagged profile (or the existing partial-quote receipt); no mode authenticates its issuer.
  */
 export function traceOwnedTitleAdmission(
   xml: string,
@@ -326,9 +356,14 @@ export function traceOwnedTitleAdmission(
   expectedManifestSha256: string,
   independentlyIssuedNotice?: { json: string; sha256: string },
   independentlyIssuedOperatives?: { json: string; sha256: string },
-  independentlyIssuedEditorialQuotes?: QuoteTitleAuthority,
+  editorialOption?: QuoteTitleAuthority | EditorialTitleTraceProfile,
+  ...unexpected: never[]
 ): Result<OwnedTitleAdmissionTrace> {
   try {
+    if (unexpected.length || [independentlyIssuedNotice, independentlyIssuedOperatives, editorialOption]
+      .filter((value) => value !== undefined).length > 1) throw new Error('Separate typed candidate decisions required');
+    const editorial = editorialOption === undefined ? undefined : readEditorialTitleTraceProfile(editorialOption);
+    const independentlyIssuedEditorialQuotes = editorial?.profile === 'partial-editorial-quotes' ? editorial.receipt : undefined;
     if (Buffer.byteLength(xml) > TRACE_MAX_BYTES || Buffer.byteLength(independentInventory) > TRACE_MAX_INVENTORY_BYTES) {
       throw new Error('Bounded title-admission byte limit');
     }
@@ -344,23 +379,28 @@ export function traceOwnedTitleAdmission(
       throw new Error('Independent publisher inventory scope mismatch');
     }
     const noticeReceipt = independentlyIssuedNotice ? readNoticeReceipt(independentlyIssuedNotice, options.sourceSha256, expectedManifestSha256) : undefined;
-    if (noticeReceipt && independentlyIssuedOperatives) throw new Error('Separate typed candidate decisions required');
     const operativeReceipts = independentlyIssuedOperatives ?
       readOperativeReceipts(independentlyIssuedOperatives, options.sourceSha256, expectedManifestSha256) : undefined;
-    if (independentlyIssuedEditorialQuotes && (noticeReceipt || independentlyIssuedOperatives)) throw new Error('Separate typed candidate decisions required');
+    const notePins = editorial?.profile === 'complete-ordered-notes' ? readOrderedNotesPins(editorial.receipt,
+      options, expectedManifestSha256) : undefined;
+    const orderedNotes: NonNullable<OwnedTitleAdmissionTrace['orderedNotes']> = [];
+    let completeNotesCount = 0;
     const typedEditorialQuotes: QuoteOwnerProjection[] = [];
     const typedOperatives: TypedOperative[] = [];
     let typedNotice: TypedNotice | undefined;
-    const title = sourceTitle(xml, options, undefined, noticeReceipt?.owner,
-      operativeReceipts ? new Set(operativeReceipts.keys()) : undefined, !!independentlyIssuedEditorialQuotes);
-    checkTraceIds(title);
+    const scope: TypedOwnerNamespaceScope | undefined = noticeReceipt ? { profile: 'notice', owner: noticeReceipt.owner }
+      : operativeReceipts ? { profile: 'operative', owners: new Set(operativeReceipts.keys()) }
+      : notePins ? { profile: 'complete-ordered-notes', owners: new Set(notePins.keys()) }
+      : independentlyIssuedEditorialQuotes ? { profile: 'partial-editorial-quotes' } : undefined;
+    const title = sourceTitle(xml, options, undefined, scope);
+    if (!notePins) checkTraceIds(title);
     const identifier = `/us/usc/t${options.title}`;
     const prefix = `${identifier}/s`;
     const records: OwnedTitleAdmissionTrace['records'] = [];
     const paths = new Set<string>();
     const atomic = new Set<string>();
     const ancestry: Context = { parent: identifier, chapter: null };
-    if (noticeReceipt || operativeReceipts) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
+    if (noticeReceipt || operativeReceipts || notePins) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
     for (const entry of sections(title.children, ancestry)) {
       const source = sectionOwner(entry.element, identifier, entry.chapter);
       const index = records.length;
@@ -396,6 +436,16 @@ export function traceOwnedTitleAdmission(
         typedEditorialQuotes.push(reason || source.statusEvidence !== 'unmarked' ? { ...identity, occurrences: [] }
           : projectEditorialQuoteOwner(entry.element, identity));
       }
+      if (notePins) {
+        const expectedNotes = notePins.get(source.publisherId);
+        if (!expectedNotes) orderedNotes.push({ publisherId: source.publisherId, status: 'held', reason: 'no-independent-complete-wrapper-proof' });
+        else {
+          if (reason || source.statusEvidence !== 'unmarked' || !entry.chapter) throw new Error('Unsupported ordered Notes owner');
+          const document = qualifyOrderedNotes(entry, source, options, expectedNotes);
+          completeNotesCount += 1;
+          orderedNotes.push({ publisherId: source.publisherId, status: 'complete', document });
+        }
+      }
       const operative = operativeReceipts?.get(source.publisherId);
       if (operative) {
         if (reason || source.statusEvidence !== 'unmarked' || !entry.chapter) {
@@ -417,6 +467,10 @@ export function traceOwnedTitleAdmission(
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
     if (independentlyIssuedEditorialQuotes) checkEditorialQuoteAuthority(independentlyIssuedEditorialQuotes,
       options.sourceSha256, expectedManifestSha256, options.release, typedEditorialQuotes);
+    if (notePins && (completeNotesCount !== notePins.size
+        || Buffer.byteLength(JSON.stringify(orderedNotes)) > 128 * 1024)) {
+      throw new Error('Missing independently reviewed Notes owner or bounded Notes result');
+    }
     if (noticeReceipt && !typedNotice) throw new Error('Independently reviewed notice owner missing');
     if (operativeReceipts && typedOperatives.length !== operativeReceipts.size) {
       throw new Error('Independently reviewed operative owner missing');
@@ -424,6 +478,7 @@ export function traceOwnedTitleAdmission(
     if (operativeReceipts && Buffer.byteLength(JSON.stringify(typedOperatives)) > 128 * 1024) throw new Error('Bounded typed operative result');
     return ok({ candidateOnly: true, releaseEligible: false, title: options.title, release: options.release,
       sourceSha256: options.sourceSha256, manifestSha256: expectedManifestSha256, records,
+      ...(notePins ? { orderedNotes } : {}),
       ...(typedNotice ? { typedNotice } : {}),
       ...(operativeReceipts ? { typedOperatives } : {}),
       ...(independentlyIssuedEditorialQuotes ? { typedEditorialQuotes } : {}) });
@@ -636,4 +691,50 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
     throw new Error('Independent exact operative model digest mismatch');
   }
   return model;
+}
+
+type CompleteNotes = CandidateNotes & {titleId: string; wrapperSlot: number};
+const completeNoteId = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const orderedNotesDigest = (input: string): string => createHash('sha256').update(input).digest('hex');
+
+function readOrderedNotesPins(receipt: { json: string; sha256: string },
+  options: OwnedTitleOptions, inventorySha256: string): Map<string, string> {
+  if (typeof receipt.json !== 'string' || typeof receipt.sha256 !== 'string'
+      || Buffer.byteLength(receipt.json) > 32 * 1024 || !SHA256.test(receipt.sha256)
+      || orderedNotesDigest(receipt.json) !== receipt.sha256) throw new Error('Independent ordered Notes receipt mismatch');
+  const raw = JSON.parse(receipt.json) as unknown;
+  if (JSON.stringify(raw) !== receipt.json) throw new Error('Expected compact duplicate-free ordered Notes receipt');
+  const v = exactObject(raw, ['schema', 'memberSha256', 'inventorySha256', 'title', 'edition', 'owners']);
+  if (v.schema !== 'usct.owned-complete-ordered-notes/v1' || v.memberSha256 !== options.sourceSha256
+      || v.inventorySha256 !== inventorySha256 || v.title !== options.title || v.edition !== options.release
+      || !Array.isArray(v.owners) || !v.owners.length || v.owners.length > TRACE_MAX_OWNERS) {
+    throw new Error('Invalid independent ordered Notes receipt scope');
+  }
+  const entries = new Map<string,string>();
+  for (const row of v.owners as unknown[]) {
+    const e = exactObject(row, ['owner', 'projectionSha256']);
+    if (typeof e.owner !== 'string' || !completeNoteId.test(e.owner) || entries.has(e.owner)
+        || typeof e.projectionSha256 !== 'string' || !SHA256.test(e.projectionSha256)) {
+      throw new Error('Invalid or duplicate independent ordered Notes owner');
+    }
+    entries.set(e.owner, e.projectionSha256);
+  }
+  return entries;
+}
+
+function qualifyOrderedNotes(entry: SourceEntry, source: SourceOwner, options: OwnedTitleOptions,
+  expectedProjection: string): CompleteNotes {
+  const [title, chapter, ...extra] = entry.ancestors ?? [];
+  if (!title || !chapter || extra.length || title[0] !== 'title' || chapter[0] !== 'chapter'
+      || !completeNoteId.test(title[2]) || !completeNoteId.test(chapter[2]) || chapter[1] !== source.chapterIdentifier) {
+    throw new Error('Ordered Notes require authenticated direct title/chapter ancestry');
+  }
+  const nodes = entry.element.children;
+  const wrapperSlot = nodes.filter((node) => Boolean(getElementName(node))).findIndex((node) => getElementName(node) === 'notes');
+  const { wrapper, notes } = projectOrderedNotesChildren(nodes);
+  const document = { owner: source.publisherId, identifier: source.identifier, edition: options.release,
+    memberSha256: options.sourceSha256, chapterIdentifier: chapter[1], chapterId: chapter[2], wrapper, notes,
+    titleId: title[2], wrapperSlot };
+  if (orderedNotesDigest(JSON.stringify(document)) !== expectedProjection) throw new Error('Independent complete Notes projection mismatch');
+  return document;
 }
