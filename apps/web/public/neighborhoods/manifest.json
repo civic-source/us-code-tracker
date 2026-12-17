@@ -1,7 +1,13 @@
 {
   "schemaVersion": "usct.relationship-neighborhood-manifest/v1",
-  "shardCount": 24,
+  "shardCount": 30,
   "shards": [
+    "olrc-pilot-0657c1a3f9bb014b3b50df061f123de4af379b33f6eecf671e4a3b483d403660/18-1001.json",
+    "olrc-pilot-0657c1a3f9bb014b3b50df061f123de4af379b33f6eecf671e4a3b483d403660/18-111.json",
+    "olrc-pilot-0657c1a3f9bb014b3b50df061f123de4af379b33f6eecf671e4a3b483d403660/18-1114.json",
+    "olrc-pilot-4a38e831d10f89d3e519d4d188e8fc0c4d89b6436646c9d2283adf2d08455459/18-1001.json",
+    "olrc-pilot-4a38e831d10f89d3e519d4d188e8fc0c4d89b6436646c9d2283adf2d08455459/18-111.json",
+    "olrc-pilot-4a38e831d10f89d3e519d4d188e8fc0c4d89b6436646c9d2283adf2d08455459/18-1114.json",
     "olrc-pilot-5264964aa90d521b91e8c9f4fbe6a5e252eae8e2b7a65f091bb408bf2706c0ad/18-1001.json",
     "olrc-pilot-5264964aa90d521b91e8c9f4fbe6a5e252eae8e2b7a65f091bb408bf2706c0ad/18-111.json",
     "olrc-pilot-5264964aa90d521b91e8c9f4fbe6a5e252eae8e2b7a65f091bb408bf2706c0ad/18-1114.json",

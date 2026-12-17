@@ -34,6 +34,8 @@ export const USLM_ELEMENTS = {
   clause: 'clause',
   /** Subclause */
   subclause: 'subclause',
+  /** Numbered item beneath an operative provision */
+  item: 'item',
   /** Heading element */
   heading: 'heading',
   /** Section number/identifier */

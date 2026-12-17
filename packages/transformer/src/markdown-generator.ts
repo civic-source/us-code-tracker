@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { NUMBERED_LIST_MARKER, numberedLeafItem } from './numbered-leaf-item.js';
 import type { StructuredNote, StructuredTable } from '@civic-source/types';
 import { USLM_ELEMENTS, INDENT_PER_LEVEL, MAX_NESTING_DEPTH } from './constants.js';
 import { extractTextFromNodes, findElements, getElementName, extractHeading } from './xml-utils.js';
@@ -103,7 +104,9 @@ function walkListElements(
   children: unknown[],
   depth: number,
   lines: string[],
-  emittedTableFingerprints?: Set<string>
+  emittedTableFingerprints: Set<string>,
+  renderedItems: Set<unknown>,
+  anchoredParent: boolean,
 ): void {
   if (depth > MAX_NESTING_DEPTH) return;
 
@@ -125,7 +128,7 @@ function walkListElements(
       const inlineTables = extractStructuredTables([rawNode], `/depth-${depth}`);
       for (const tbl of inlineTables) {
         const fp = JSON.stringify([tbl.caption, tbl.headers, tbl.rows]);
-        emittedTableFingerprints?.add(fp);
+        emittedTableFingerprints.add(fp);
         lines.push('');
         lines.push(formatTableMarkdown(tbl));
         lines.push('');
@@ -133,10 +136,19 @@ function walkListElements(
       continue;
     }
 
-    if (!LIST_ELEMENT_SET.has(elemName)) continue;
+    if (!LIST_ELEMENT_SET.has(elemName) && elemName !== USLM_ELEMENTS.item) continue;
     const itemChildren = Array.isArray((rawNode as Record<string, unknown>)[elemName])
       ? ((rawNode as Record<string, unknown>)[elemName] as unknown[])
       : [];
+
+    if (elemName === USLM_ELEMENTS.item) {
+      const item = anchoredParent ? numberedLeafItem(itemChildren) : null;
+      if (item) {
+        lines.push(formatListItem(item.marker, item.text, depth));
+        renderedItems.add(rawNode);
+      }
+      continue;
+    }
 
     const marker = extractMarker(itemChildren);
     const text = [extractHeading(itemChildren), extractContent(itemChildren)].filter(Boolean).join(' ');
@@ -149,18 +161,23 @@ function walkListElements(
     const chapeauTables = extractContentChapeauTables(itemChildren, `/section/${elemName}`);
     for (const tbl of chapeauTables) {
       const fp = JSON.stringify([tbl.caption, tbl.headers, tbl.rows]);
-      emittedTableFingerprints?.add(fp);
+      emittedTableFingerprints.add(fp);
       lines.push('');
       lines.push(formatTableMarkdown(tbl));
       lines.push('');
     }
 
-    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints);
+    walkListElements(itemChildren, depth + 1, lines, emittedTableFingerprints, renderedItems,
+      anchoredParent && NUMBERED_LIST_MARKER.test(marker));
   }
 }
 
 /** Generate markdown body for a single section node (preserveOrder children) */
 export function generateSectionBody(sectionChildren: unknown[]): string {
+  return renderSection(sectionChildren).body;
+}
+
+function renderSection(sectionChildren: unknown[]): { body: string; renderedItems: Set<unknown> } {
   const lines: string[] = [];
 
   // Section heading
@@ -180,7 +197,8 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
 
   // Walk nested list elements and in-place tables in document order
   const emittedTableFingerprints = new Set<string>();
-  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints);
+  const renderedItems = new Set<unknown>();
+  walkListElements(sectionChildren, 0, lines, emittedTableFingerprints, renderedItems, true);
 
   // Any remaining tables not already emitted in-place (USCT-010)
   const tables = extractStructuredTables(sectionChildren).filter(
@@ -195,7 +213,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
   }
 
   // Unsupported structure fallbacks so zero legal text is silently dropped (USCT-010)
-  const unsupported = detectUnsupportedStructures(sectionChildren);
+  const unsupported = detectUnsupportedStructures(sectionChildren, undefined, renderedItems);
   for (const u of unsupported) {
     if (u.fallbackText) {
       lines.push('');
@@ -227,7 +245,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
     }
   }
 
-  return lines.join('\n');
+  return { body: lines.join('\n'), renderedItems };
 }
 
 /**
@@ -261,12 +279,12 @@ export function generateMarkdownForSection(
     status,
   });
 
-  const body = generateSectionBody(sectionChildren);
+  const { body, renderedItems } = renderSection(sectionChildren);
 
   const baseLocator = uslmIdentifier ?? `/us/usc/t${titleNum}/s${sectionNum}`;
   const notes = extractStructuredNotes(sectionChildren, baseLocator);
   const tables = extractStructuredTables(sectionChildren, baseLocator);
-  const unsupportedStructures = detectUnsupportedStructures(sectionChildren, baseLocator);
+  const unsupportedStructures = detectUnsupportedStructures(sectionChildren, baseLocator, renderedItems, true);
   const sourceCredits = findElements(sectionChildren, USLM_ELEMENTS.sourceCredit)
     .map((sc) => formatSourceCredit(sc.children))
     .filter(Boolean);

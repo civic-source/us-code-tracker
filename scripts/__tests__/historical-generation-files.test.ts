@@ -31,7 +31,7 @@ afterEach(() => { observation.afterRealpath = undefined; vi.restoreAllMocks(); f
 
 describe('historical generation real filesystem admission', () => {
   it('reads a complete regular reviewed registry and all referenced products', () => {
-    expect(readHistoricalGenerations().generations).toHaveLength(2);
+    expect(readHistoricalGenerations().generations).toHaveLength(3);
   });
 
   it('cannot redirect a checked registry to a replacement symlink', () => {

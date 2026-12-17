@@ -1,0 +1,43 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/">
+  <main>
+    <title>
+      <num value="2">2</num>
+      <chapter>
+        <num value="1">1</num>
+        <section style="-uslm-lc:I80" id="iddcb32f6e-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d">
+          <num value="658d">§ 658d.</num>
+          <heading> Legislation subject to point of order</heading>
+          <subsection style="-uslm-lc:I19" class="indent2 firstIndent-2" id="iddcb32f6f-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a">
+            <num value="a" class="bold">(a)</num>
+            <heading class="bold"> In general</heading>
+            <chapeau style="-uslm-lc:I11" class="indent0">It shall not be in order in the Senate or the House of Representatives to consider—</chapeau>
+            <paragraph style="-uslm-lc:I12" class="indent1" id="iddcb32f71-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2">
+              <num value="2">(2)</num>
+              <chapeau> any bill, joint resolution, amendment, motion, or conference report that would increase the direct costs of Federal intergovernmental mandates by an amount that causes the thresholds specified in <ref href="/us/usc/t2/s658c/a/1">section 658c(a)(1) of this title</ref> to be exceeded, unless—</chapeau>
+              <subparagraph style="-uslm-lc:I13" class="indent2" id="iddcb32f73-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B">
+                <num value="B">(B)</num>
+                <chapeau> the bill, joint resolution, amendment, motion, or conference report includes an authorization for appropriations in an amount equal to or exceeding the direct costs of such mandate, and—</chapeau>
+                <clause style="-uslm-lc:I14" class="indent3" id="iddcb32f76-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii">
+                  <num value="iii">(iii)</num>
+                  <subclause style="-uslm-lc:I14" class="indent3" id="iddcb32f77-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/I"><num value="I">(I)</num><chapeau> provides that for any fiscal year the responsible Federal agency shall determine whether there are insufficient appropriations for that fiscal year to provide for the direct costs under clause (i) of such mandate, and shall (no later than 30 days after the beginning of the fiscal year) notify the appropriate authorizing committees of Congress of the determination and submit either—</chapeau><item style="-uslm-lc:I16" class="indent4" id="iddcb32f78-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/I/aa"><num value="aa">(aa)</num><content> a statement that the agency has determined, based on a re-estimate of the direct costs of such mandate, after consultation with State, local, and tribal governments, that the amount appropriated is sufficient to pay for the direct costs of such mandate; or</content>
+</item>
+<item style="-uslm-lc:I16" class="indent4" id="iddcb32f79-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/I/bb"><num value="bb">(bb)</num><content> legislative recommendations for either implementing a less costly mandate or making such mandate ineffective for the fiscal year;</content>
+</item>
+</subclause>
+                  <subclause style="-uslm-lc:I14" class="indent3" id="iddcb32f7b-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/III"><num value="III">(III)</num><chapeau> provides that such mandate shall—</chapeau><item style="-uslm-lc:I16" class="indent4" id="iddcb32f7c-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/III/aa"><num value="aa">(aa)</num><content> in the case of a statement referred to in subclause (I)(aa), cease to be effective 60 days after the statement is submitted unless Congress has approved the agency’s determination by joint resolution during the 60-day period;</content>
+</item>
+<item style="-uslm-lc:I16" class="indent4" id="iddcb32f7d-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/III/bb"><num value="bb">(bb)</num><content> cease to be effective 60 days after the date the legislative recommendations of the responsible Federal agency are submitted to Congress under subclause (I)(bb) unless Congress provides otherwise by law; or</content>
+</item>
+<item style="-uslm-lc:I16" class="indent4" id="iddcb32f7e-3a6e-11f1-a0f3-db3efcbbb4ee" identifier="/us/usc/t2/s658d/a/2/B/iii/III/cc"><num value="cc">(cc)</num><content> in the case that such mandate that has not yet taken effect, continue not to be effective unless Congress provides otherwise by law.</content>
+</item>
+</subclause>
+                </clause>
+              </subparagraph>
+            </paragraph>
+          </subsection>
+        </section>
+      </chapter>
+    </title>
+  </main>
+</uscDoc>
