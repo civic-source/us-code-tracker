@@ -34,11 +34,16 @@ const base = '/us-code-tracker/';
 const edition = 'pl-119-154';
 const statute = 'statute/title-9/chapter-1/section-1/';
 const appendix = 'appendix/pl-119-154/title-28a/civil-rules/rule-22/';
+const criminal = 'appendix/pl-119-154/title-18a/criminal-procedure/rule-31/';
 const caseRows = {
   [statute]: { role: 'statute', owner: 'id7c9e5681-76cd-11f0-b8ae-e369934592a4',
     identifier: '/us/usc/t9/s1', memberSha256: 'a'.repeat(64), label: 'Regular sample' },
   [appendix]: { role: 'appendix-rule', owner: 'id9f4efa92-f24e-11f1-9014-adf3bfa43731',
-    identifier: '/us/usc/t28a/courtRules/Civil/rule22', memberSha256: 'b'.repeat(64), label: 'Appendix sample' },
+    identifier: '/us/usc/t28a/courtRules/Civil/rule22',
+    memberSha256: 'b53a496849bb81beb50d02a7052907a2b9858284c2fe26f68547f1424553dd16', label: 'Appendix sample' },
+  [criminal]: { role: 'appendix-rule', owner: 'id9a022aea-f24e-11f1-841c-9e54cabf3cf6',
+    identifier: '/us/usc/t18a/courtRules/Crim/rule31',
+    memberSha256: 'fcc5809f248e3b1cea51546bf65c2d961b2c5bf4ca567a76012f64aa38e6eda1', label: 'Criminal sample' },
 };
 const heading = { tag: 'h1', attrs: { id: 'heading' }, children: [{ text: 'Typed source content' }] };
 const operative = { tag: 'p', attrs: {}, children: [{ text: 'Operative words.' }] };
@@ -53,9 +58,20 @@ const fixtureHrefs = [
   'https://uscode.house.gov/us/usc/119-154/t18/s2246/',
 ];
 const link = (href: string) => ({ tag: 'a', attrs: { href }, children: [{ text: 'Source reference' }] });
+// Small, pinned publisher identity rows; source text stays in the separate readback fixture.
+// This layout unit exercises consumption of an already-approved route map. It cannot
+// authenticate a different valid UUID supplied by an issuer that controls the map.
+const civilContext = {
+  kind: 'required', family: 'civil-rules', memberSha256: caseRows[appendix].memberSha256,
+  owner: 'id9f4cb041-f24e-11f1-9014-adf3bfa43731', heading: 'FEDERAL RULES OF CIVIL PROCEDURE',
+} as const;
+const criminalContext = {
+  kind: 'none', family: 'criminal-procedure', memberSha256: caseRows[criminal].memberSha256,
+} as const;
 const approvedRoutes = {
   [statute]: { ...caseRows[statute], externalHrefs: [...new Set(fixtureHrefs)] },
-  [appendix]: { ...caseRows[appendix], externalHrefs: [] },
+  [appendix]: { ...caseRows[appendix], externalHrefs: [], appendixContext: civilContext },
+  [criminal]: { ...caseRows[criminal], externalHrefs: [], appendixContext: criminalContext },
 };
 const regular = { base, edition, route: statute, peerRoute: appendix, selected: caseRows[statute], approvedRoutes, content };
 const rule = { ...regular, route: appendix, peerRoute: statute, selected: caseRows[appendix] };
@@ -195,5 +211,52 @@ describe('private candidate official owner with reciprocal ownerless browse', ()
       'Unproved browse context or role','Unproved browse context or role',
       ...Array(5).fill('Missing authenticated reciprocal browse relation'),'Unexpected candidate layout props',
     ]);
+  });
+});
+
+describe('publisher rule-set context on an approved route', () => {
+  it('admits only the source-bound Civil sibling and explicit Criminal absence', () => {
+    const criminalRule = { ...rule, route: criminal, selected: caseRows[criminal] };
+    const withCivil = (context?: object) => ({
+      ...rule,
+      approvedRoutes: {
+        ...approvedRoutes,
+        [appendix]: context === undefined
+          ? { ...caseRows[appendix], externalHrefs: [] }
+          : { ...approvedRoutes[appendix], appendixContext: context },
+      },
+    });
+    const forgedCriminal = {
+      ...criminalRule, approvedRoutes: {
+        ...approvedRoutes,
+        [criminal]: { ...approvedRoutes[criminal],
+          appendixContext: { ...civilContext, memberSha256: caseRows[criminal].memberSha256 } },
+      },
+    };
+    const negatives = [
+      [withCivil(), 'Missing required appendix context disposition'],
+      [withCivil({ ...civilContext, kind: 'none' }), 'Invalid appendix context disposition or family'],
+      [withCivil({ ...civilContext, family: 'criminal-procedure' }), 'Invalid appendix context disposition or family'],
+      [withCivil({ ...civilContext, memberSha256: caseRows[criminal].memberSha256 }), 'Invalid appendix context disposition or family'],
+      [withCivil({ ...civilContext, owner: rule.selected.owner }), 'Invalid appendix context disposition or family'],
+      [withCivil({ ...civilContext, heading: 'Other publisher heading' }), 'Invalid appendix context disposition or family'],
+      [withCivil({ ...civilContext, href: 'https://example.test/' }), 'Invalid appendix context disposition or family'],
+      [forgedCriminal, 'Invalid appendix context disposition or family'],
+      [{ ...rule, selected: { ...rule.selected, identifier: caseRows[criminal].identifier } }, 'Candidate route and source owner mismatch'],
+      [{ ...rule, selected: { ...rule.selected, appendixContext: civilContext } }, 'Invalid typed source owner'],
+      [{ ...rule, shellContext: civilContext }, 'Unexpected candidate layout props'],
+      [{ ...rule, content: [...content, { tag: 'aside', attrs: { 'data-source-context-owner': civilContext.owner },
+        children: [{ text: civilContext.heading }] }] }, 'Unsupported candidate content attribute'],
+    ] as const;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
+      input: JSON.stringify({ source, cases: [rule, criminalRule, ...negatives.map(([negative]) => negative)],
+        web: fileURLToPath(new URL('package.json', web)) }) });
+    expect(result.status, result.stderr).toBe(0);
+    const [civil, crim, ...errors] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+    expect(civil?.html).toMatch(/<\/article>\s*<aside aria-label="Publisher rule-set context" data-pagefind-ignore="all" data-source-context-owner="id9f4cb041-f24e-11f1-9014-adf3bfa43731"><p>FEDERAL RULES OF CIVIL PROCEDURE<\/p><\/aside>\s*<\/main>/);
+    expect(civil?.html?.match(/data-source-context-owner=/g)).toHaveLength(1);
+    expect(crim?.html).toContain('data-candidate-role="appendix-rule"');
+    expect(crim?.html).not.toMatch(/Publisher rule-set context|data-source-context-owner|FEDERAL RULES OF CIVIL PROCEDURE/);
+    expect(errors.map(row => row.error)).toEqual(negatives.map(([, error]) => error));
   });
 });

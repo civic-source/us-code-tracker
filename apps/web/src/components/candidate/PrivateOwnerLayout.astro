@@ -6,7 +6,10 @@ type Entry = {
   memberSha256: string;
   label: string;
 };
-type ApprovedEntry = Entry & { externalHrefs: readonly string[]; presentation?: 'publisher-inline-smallcaps' };
+type AppendixContext =
+  | { kind: 'none'; family: 'criminal-procedure'; memberSha256: string }
+  | { kind: 'required'; family: 'civil-rules'; memberSha256: string; owner: string; heading: string };
+type ApprovedEntry = Entry & { appendixContext?: AppendixContext; externalHrefs: readonly string[]; presentation?: 'publisher-inline-smallcaps' };
 type BrowseMap = Readonly<Record<string, { role: 'browse-title' | 'browse-chapter'; links: readonly string[] }>>;
 type Navigation = { edition: string; memberSha256: string; titleLabel: string; chapterLabel: string; routes: BrowseMap };
 type Props = {
@@ -46,8 +49,10 @@ const isPublisherHref = (value: string) => {
 };
 const check = (key: string, entry: Entry, trustedRow = false) => {
   const keys = trustedRow ? 'externalHrefs,identifier,label,memberSha256,owner,role' : 'identifier,label,memberSha256,owner,role';
+  const hasContext = trustedRow && !!entry && Object.hasOwn(entry, 'appendixContext');
   const hasPresentation = trustedRow && !!entry && Object.hasOwn(entry, 'presentation');
-  const expected = hasPresentation ? keys.replace(',role', ',presentation,role') : keys;
+  const keyed = hasPresentation ? keys.replace(',role', ',presentation,role') : keys;
+  const expected = hasContext ? 'appendixContext,' + keyed : keyed;
   if (!safeKeys(entry, expected)
       || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.owner)
       || !/^\/us\/usc\/[A-Za-z0-9/-]+$/.test(entry.identifier)
@@ -55,6 +60,7 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
       || !entry.label.trim() || entry.label.length > 240) throw new Error('Invalid typed source owner');
   switch (entry.role) {
     case 'statute':
+      if (hasContext) throw new Error('Unexpected appendix context for statute');
       if (!/^statute\/title-[a-z0-9]+\/chapter-[a-z0-9–-]+\/section-[a-z0-9–-]+\/$/.test(key)) {
         throw new Error('Invalid candidate statute route');
       }
@@ -63,6 +69,28 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
       if (!key.startsWith('appendix/' + edition + '/')
           || !/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key)) {
         throw new Error('Invalid candidate appendix route or edition');
+      }
+      if (trustedRow) {
+        const ownerRow = entry as ApprovedEntry;
+        const family = /^appendix\/[^/]+\/(title-18a\/criminal-procedure|title-28a\/civil-rules)\/rule-([a-z0-9-]+)\/$/.exec(key);
+        const context = ownerRow.appendixContext;
+        if (!family && hasContext) throw new Error('Unsupported appendix context family');
+        if (family) {
+          if (!hasContext || !context) throw new Error('Missing required appendix context disposition');
+          const civil = family[1] === 'title-28a/civil-rules';
+          const sourcePrefix = civil ? '/us/usc/t28a/courtRules/Civil/rule' : '/us/usc/t18a/courtRules/Crim/rule';
+          if (entry.identifier !== sourcePrefix + family[2] || context.memberSha256 !== entry.memberSha256
+              || (civil ? context.kind !== 'required' || context.family !== 'civil-rules'
+                || !safeKeys(context, 'family,heading,kind,memberSha256,owner')
+                || context.heading !== 'FEDERAL RULES OF CIVIL PROCEDURE'
+                || typeof context.owner !== 'string'
+                || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(context.owner)
+                || context.owner === entry.owner
+                : context.kind !== 'none' || context.family !== 'criminal-procedure'
+                || !safeKeys(context, 'family,kind,memberSha256'))) {
+            throw new Error('Invalid appendix context disposition or family');
+          }
+        }
       }
       break;
     default:
@@ -74,6 +102,7 @@ if (!approvedRoutes || !Object.hasOwn(approvedRoutes, route)) throw new Error('M
 const trusted = approvedRoutes[route];
 check(route, selected);
 check(route, trusted, true);
+const shellContext = trusted.appendixContext?.kind === 'required' ? trusted.appendixContext : null;
 let peer: ApprovedEntry | undefined;
 let peerPath: string | undefined;
 let titlePath: string | undefined;
@@ -277,7 +306,8 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
         data-publisher-identifier={selected.identifier} data-source-sha256={selected.memberSha256}
         data-served-path={path}>
         {content.map(n0 => { if ('text' in n0) return n0.text; const Tag = n0.tag; return <Tag {...n0.attrs}>{n0.children.map(n1 => { if ('text' in n1) return n1.text; const Tag = n1.tag; return <Tag {...n1.attrs}>{n1.children.map(n2 => { if ('text' in n2) return n2.text; const Tag = n2.tag; return <Tag {...n2.attrs}>{n2.children.map(n3 => { if ('text' in n3) return n3.text; const Tag = n3.tag; return <Tag {...n3.attrs}>{n3.children.map(n4 => { if ('text' in n4) return n4.text; const Tag = n4.tag; return <Tag {...n4.attrs}>{n4.children.map(n5 => { if ('text' in n5) return n5.text; const Tag = n5.tag; return <Tag {...n5.attrs}>{n5.children.map(n6 => { if ('text' in n6) return n6.text; const Tag = n6.tag; return <Tag {...n6.attrs}>{n6.children.map(n7 => { if ('text' in n7) return n7.text; const Tag = n7.tag; return <Tag {...n7.attrs}>{n7.children.map(n8 => { if ('text' in n8) return n8.text; const Tag = n8.tag; return <Tag {...n8.attrs}>{n8.children.map(n9 => { if ('text' in n9) return n9.text; const Tag = n9.tag; return <Tag {...n9.attrs}>{n9.children.map(n => 'text' in n ? n.text : null)}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}
-      </article>
+      </article>{shellContext && <aside aria-label="Publisher rule-set context" data-pagefind-ignore="all"
+        data-source-context-owner={shellContext.owner}><p>{shellContext.heading}</p></aside>}
     </main>
   </body>
 </html>
