@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -391,4 +391,132 @@ collector_probes(g,{key:("fixture "+key).encode() for key in
   expect(bad.status, bad.stderr).toBe(1);
   expect(bad.stdout).toBe('');
   expect(bad.stderr).toContain('prepare-only requires an independently qualified chapter and source Notes grant');
+});
+
+test('admits only the ordered statutory Effective Date Note profiles', () => {
+  const replay = String.raw`
+import copy
+import runpy
+import sys
+
+if sys.flags.optimize:
+    raise RuntimeError("fixture assertions must be enabled")
+
+lane = runpy.run_path(sys.argv[1])["source_notes_lane"]
+
+def uid(i):
+    return f"id00000000-0000-0000-0000-{i:012d}"
+
+def plain(text):
+    return dict(kind="text", text=text)
+
+def date(iso):
+    return dict(kind="date", iso=iso, text="Jan. 1, 2000")
+
+def ref(locator):
+    return dict(kind="locator", locator=locator, text="Cited law")
+
+def reject(model):
+    try:
+        lane(model)
+    except ValueError:
+        return
+    raise AssertionError("unexpected Notes acceptance")
+
+pl = "/us/pl/1/1/s1"
+quoted = [ref(pl), plain(", "), date("2000-01-01"), plain(", "),
+          ref("/us/stat/1/1"), plain(": "),
+          dict(kind="quote", origin=pl, children=[plain("“Fixture”")]),
+          plain(" on "), date("2000-01-01"), plain(".")]
+linked = [plain("Effective "), date("2000-01-01"), plain(", see "),
+          ref(pl), plain(" and "), ref("/us/usc/t1/s1"), plain(".")]
+
+for atoms, expected_tags in (
+    (quoted, ["span", "time", "span", "span", "time"]),
+    (linked, ["time", "span", "span"]),
+):
+    model = dict(wrapper=uid(1), notes=[
+        dict(id=uid(2), topic="statutoryNotes", publisherRole="crossHeading", paragraph=None,
+             heading=dict(level=3, strong=True, text="Statutory Notes and Related Subsidiaries")),
+        dict(id=uid(3), topic="effectiveDate", publisherRole=None, paragraph=atoms,
+             heading=dict(level=4, strong=False, text="Effective Date")),
+    ])
+    result = lane(model)
+    assert result["attrs"]["data-pagefind-ignore"] == "all"
+    wrapper, = result["children"]
+    first, second = wrapper["children"]
+    assert (first["attrs"]["id"], second["attrs"]["id"]) == (uid(2), uid(3))
+    assert first["children"] == [{"tag":"h3","attrs":{},"children":[
+        {"tag":"b","attrs":{},"children":[{"text":"Statutory Notes and Related Subsidiaries"}]}]}]
+    heading, paragraph = second["children"]
+    assert heading == {"tag":"h4","attrs":{},"children":[{"text":"Effective Date"}]}
+    assert [a["tag"] for a in paragraph["children"] if "tag" in a] == expected_tags
+    assert all("href" not in a.get("attrs", {}) for a in paragraph["children"])
+    assert all(a["attrs"]["datetime"] == "2000-01-01"
+               for a in paragraph["children"] if a.get("tag") == "time")
+    bad = copy.deepcopy(model)
+    if atoms is quoted:
+        bad["notes"][1]["paragraph"][6]["origin"] = "/us/pl/1/1/s2"
+        reject(bad)
+        bad = copy.deepcopy(model)
+    bad["notes"].reverse()
+    reject(bad)
+    bad = copy.deepcopy(model)
+    bad["notes"][0]["heading"]["text"] = "Incorrect heading"
+    reject(bad)
+    bad = copy.deepcopy(model)
+    next(a for a in bad["notes"][1]["paragraph"] if a["kind"] == "date")["iso"] = "2000-02-30"
+    reject(bad)
+`;
+  const launcher = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const result = spawnSync('python3', ['-I', '-B', '-c', replay, launcher], { encoding: 'utf8', timeout: 5000 });
+  expect(result.error).toBeUndefined();
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+});
+
+test('statutory Notes region requires the exact installed wrapper object', async () => {
+  const { transpileModule, ScriptTarget } = await import('typescript');
+  const rawLayout = readFileSync(new URL('../../apps/web/src/components/candidate/PrivateOwnerLayout.astro', import.meta.url), 'utf8');
+  const frontmatter = rawLayout.split('---')[1]!.replace(/^import .*;$/gm, '');
+  const compiled = transpileModule(frontmatter, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as
+    new (arg: string, body: string) => (astro: { props: unknown }) => Promise<void>;
+  const validate = new AsyncFunction('Astro', compiled);
+  const route = position.route;
+  const chapterRoute = 'browse/title-17/chapter-7/';
+  const member = 'a'.repeat(64);
+  const edition = 'pl-119-154';
+  const label = 'Statutory Notes and Related Subsidiaries';
+  const leaf = (text: string) => ({ text });
+  const fixtureNode = (tag: string, attrs: Record<string, string>, children: unknown[]) => ({ tag, attrs, children });
+  const wrapper = fixtureNode('section', { 'aria-label': label, id: id('6') }, [
+    fixtureNode('div', { 'data-note-role': 'statutoryNotes', id: id('7') }, [
+      fixtureNode('h3', {}, [fixtureNode('b', {}, [leaf(label)])]),
+    ]),
+    fixtureNode('div', { 'data-note-role': 'effectiveDate', id: id('8') }, [
+      fixtureNode('h4', {}, [leaf('Effective Date')]),
+      fixtureNode('p', {}, [leaf('Fixture date.')]),
+    ]),
+  ]);
+  const selected = { role: 'statute', owner: position.owner, identifier: position.identifier,
+    memberSha256: member, label: 'Fixture statute' };
+  const props = {
+    base: '/us-code-tracker/', edition, route, selected,
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+    readerFrame: 'capsule-chapter-statute-v1',
+    navigation: { edition, memberSha256: member, titleLabel: 'Title 17', chapterLabel: 'Chapter 7',
+      routes: { [chapterRoute]: { role: 'browse-chapter', links: [route] } } },
+    content: [
+      fixtureNode('h1', {}, [leaf('Fixture statute')]),
+      fixtureNode('p', {}, [leaf('Fixture operative words.')]),
+      fixtureNode('div', { 'data-editorial-lane': 'notes', 'data-pagefind-ignore': 'all' }, [wrapper]),
+    ],
+  };
+  // Stands in for an app-installed grant solely to exercise this gate; not source evidence.
+  const grant = { token: Symbol.for('usct.private-reader-app-owned-source-notes/v1'), position: 2, wrapper };
+  await expect(validate({ props: { ...props, sourceNotesWrapper: grant } })).resolves.toBeUndefined();
+  await expect(validate({ props })).rejects.toThrow('Incompatible editorial section role');
+  await expect(validate({ props: { ...props, sourceNotesWrapper: { ...grant, wrapper: { ...wrapper } } } }))
+    .rejects.toThrow('Unapproved source Notes wrapper placement');
 });

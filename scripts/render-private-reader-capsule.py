@@ -234,6 +234,65 @@ def source_notes_lane(model):
     heading, amend = notes
     keys = {"id", "topic", "publisherRole", "heading", "paragraph"}
     need(all(type(n) is dict and n.keys() == keys for n in notes), "unknown source Note shape")
+    if heading["topic"] == "statutoryNotes":
+        from datetime import date
+        need(heading["publisherRole"] == "crossHeading"
+             and heading["paragraph"] is None
+             and type(heading["heading"]) is dict
+             and type(heading["heading"].get("level")) is int and heading["heading"].get("strong") is True
+             and heading["heading"] == {"level": 3, "text": "Statutory Notes and Related Subsidiaries", "strong": True}
+             and amend["topic"] == "effectiveDate" and amend["publisherRole"] is None
+             and type(amend["heading"]) is dict
+             and type(amend["heading"].get("level")) is int and amend["heading"].get("strong") is False
+             and amend["heading"] == {"level": 4, "text": "Effective Date", "strong": False},
+             "unsupported statutory Effective Date headings")
+        ids = [model["wrapper"], heading["id"], amend["id"]]
+        need(all(type(i) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", i)
+                 for i in ids) and len(set(ids)) == 3, "invalid source Notes identities")
+        atoms = amend["paragraph"]
+        linked = ("text", "date", "text", "locator", "text", "locator", "text")
+        quoted = ("locator", "text", "date", "text", "locator", "text", "quote", "text", "date", "text")
+        need(type(atoms) is list and len(atoms) in (7, 10)
+             and all(type(a) is dict for a in atoms), "unsupported statutory Effective Date paragraph")
+        kinds = tuple(a.get("kind") for a in atoms)
+        need(kinds in (linked, quoted), "unsupported statutory Effective Date atom order")
+        n = r"[1-9][0-9]*"
+        pl = rf"/us/pl/{n}/{n}/s{n}"
+        locator_patterns = iter((pl, rf"/us/usc/t{n}/s{n}") if kinds == linked else (pl, rf"/us/stat/{n}/{n}"))
+        leaves = []
+        for a in atoms:
+            kind = a["kind"]
+            if kind == "text":
+                need(a.keys() == {"kind", "text"}, "invalid Effective Date literal")
+                leaves.append(text(a["text"]))
+            elif kind == "date":
+                iso = a.get("iso")
+                need(a.keys() == {"kind", "iso", "text"} and type(iso) is str
+                     and date.fromisoformat(iso).isoformat() == iso, "invalid Effective Date ISO")
+                leaves.append(node("time", {"datetime": iso}, [text(a["text"])]))
+            elif kind == "locator":
+                loc = a.get("locator")
+                need(a.keys() == {"kind", "locator", "text"} and type(loc) is str
+                     and re.fullmatch(next(locator_patterns), loc), "invalid Effective Date locator")
+                leaves.append(node("span", {"data-source-locator": loc}, [text(a["text"])]))
+            else:
+                parts = a.get("children")
+                need(a.keys() == {"kind", "origin", "children"}
+                     and a["origin"] == atoms[0]["locator"]
+                     and type(parts) is list and len(parts) == 1 and type(parts[0]) is dict
+                     and parts[0].keys() == {"kind", "text"} and parts[0]["kind"] == "text",
+                     "invalid Effective Date quote")
+                leaves.append(node("span", {"class": "editorial-quote", "data-source-quote-origin": a["origin"]},
+                                   [text(parts[0]["text"])]))
+        label = heading["heading"]["text"]
+        return node("div", {"data-editorial-lane": "notes", "data-pagefind-ignore": "all"}, [
+            node("section", {"aria-label": label, "id": ids[0]}, [
+                node("div", {"id": ids[1], "data-note-role": "statutoryNotes"}, [
+                    node("h3", {}, [node("b", {}, [text(label)])])]),
+                node("div", {"id": ids[2], "data-note-role": "effectiveDate"}, [
+                    node("h4", {}, [text("Effective Date")]), node("p", {}, leaves)])
+            ])
+        ])
     need(heading["topic"] == "editorialNotes" and heading["publisherRole"] == "crossHeading"
          and heading["paragraph"] is None and type(heading["heading"]) is dict
          and type(heading["heading"].get("level")) is int and heading["heading"].get("strong") is True
