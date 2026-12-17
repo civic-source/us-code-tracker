@@ -393,7 +393,246 @@ class ComposedPhysicalIngress(unittest.TestCase):
                 self.assertNotIn("Traceback", r.stderr)
 
 
+class ScopedStyledNavigation(unittest.TestCase):
+    @staticmethod
+    def navigation_fixture(gate):
+        original = {
+            "browse/title-9/": [
+                [
+                    "browse/title-9/chapter-1/",
+                    "Chapter 1. GENERAL PROVISIONS"
+                ],
+                [
+                    "browse/title-9/chapter-2/",
+                    "Chapter 2. CONVENTION ON THE RECOGNITION AND ENFORCEMENT OF FOREIGN ARBITRAL AWARDS"
+                ],
+                [
+                    "browse/title-9/chapter-3/",
+                    "Chapter 3. INTER-AMERICAN CONVENTION ON INTERNATIONAL COMMERCIAL ARBITRATION"
+                ],
+                [
+                    "browse/title-9/chapter-4/",
+                    "Chapter 4. ARBITRATION OF DISPUTES INVOLVING SEXUAL ASSAULT AND SEXUAL HARASSMENT"
+                ]
+            ],
+            "browse/title-9/chapter-4/": [
+                [
+                    "statute/title-9/chapter-4/section-401/",
+                    "§ 401. Definitions"
+                ],
+                [
+                    "statute/title-9/chapter-4/section-402/",
+                    "§ 402. No validity or enforceability"
+                ]
+            ]
+        }
+        paths = gate["STYLED_SCOPED_ROLES"]
+        rows = {"sourceArtifactSha256": gate["TITLE9_NAV_ARTIFACT"], "rows": {
+            p: [{"target": target, "label": label,
+                 "href": "/us-code-tracker/" + target if target + "index.html" in paths else None,
+                 "availabilityLabel": None if target + "index.html" in paths else "Unavailable in this rehearsal"}
+                for target, label in items] for p, items in original.items()}}
+        return rows
+
+    def test_no_home_scope_keeps_authorized_browse_rows_visible_in_order(self):
+        gate = runpy.run_path(str(CLI))
+        rows = self.navigation_fixture(gate)
+        check = gate["scoped_title9_navigation"]
+        paths = gate["STYLED_SCOPED_ROLES"]
+        check(rows, paths)
+
+        def refused(change, msg):
+            x = deepcopy(rows)
+            change(x)
+            with self.assertRaisesRegex(ValueError, msg):
+                check(x, paths)
+
+        root = "browse/title-9/"
+        chapter = "browse/title-9/chapter-4/"
+        refused(lambda n: n["rows"][root].pop(0), "missing or additional")
+        refused(lambda n: n["rows"][root].reverse(), "publisher order")
+        refused(lambda n: n["rows"][chapter][0].update(label="§ 401. Other wording"), "publisher order")
+        refused(lambda n: n["rows"][chapter][0].update(target="statute/title-9/chapter-4/section-403/"), "publisher order")
+        refused(lambda n: n["rows"][chapter][0].update(href="/us-code-tracker/statute/title-9/chapter-4/section-401/"), "unserved navigation")
+        refused(lambda n: n["rows"][root][1].update(availabilityLabel=None), "unserved navigation")
+        refused(lambda n: n["rows"][root][0].update(publicationReceipt=True), "invalid manifest fields")
+        refused(lambda n: n.update(sourceArtifactSha256="0" * 64), "wrong independent Title 9 navigation")
+
+    def test_scoped_transport_cannot_claim_home_or_old_chrome_context(self):
+        gate = runpy.run_path(str(CLI))
+        p, icon, css = "statute/title-9/chapter-4/section-402/index.html", "favicon.svg", "_astro/test.css"
+        e = {"bytes": 1, "sha256": "1" * 64}
+        row = {"role": "statute", "bindings": [["fixture-owner", None]], "file": e}
+        parts = {"one": {"routes": {p: row}, "assets": {}}}
+        plan = {**FIXED, "schema": gate["STYLED_SCOPED_SCHEMA"], "cap": 100_000,
+                "archiveSha256": "0" * 64, "partitions": parts, "chrome": {"contextSha256": "2" * 64,
+                "assets": {icon: {"role": "icon", "file": e}, css: {"role": "css", "file": e}},
+                "edges": {p: [icon, css], css: [], icon: []}}}
+        claim = [{**FIXED, "id": "one", "contextSha256": "2" * 64, **deepcopy(parts["one"])}]
+        gate["typed_plan"](plan, claim)  # transport shape alone is not placement or serving
+        altered = deepcopy(claim)
+        altered[0]["contextSha256"] = "9" * 64
+        with self.assertRaisesRegex(ValueError, "wrong shared chrome context"):
+            gate["typed_plan"](plan, altered)
+        with self.assertRaisesRegex(ValueError, "missing ownerless styled home"):
+            gate["typed_plan"]({**plan, "schema": gate["STYLED_SCHEMA"]}, claim)
+        altered = deepcopy(plan)
+        altered["partitions"]["one"]["routes"] = {"index.html": {"role": "home", "bindings": [], "file": e}}
+        fake = [{**claim[0], **deepcopy(altered["partitions"]["one"])}]
+        with self.assertRaisesRegex(ValueError, "private styled scope forbids a home"):
+            gate["typed_plan"](altered, fake)
+        with self.assertRaisesRegex(ValueError, "requires independent source"):
+            gate["physical_ingress"](plan, claim, Path("not-opened.tar"))
+
+
+    def test_real_styled_scoped_cli_with_isolated_synthetic_issuer(self):
+        # Exercising the complete actual entry point, not a publisher corpus or generated site.
+        # The process-local trust replacement is fixture-only; genuine CLI must refuse all fixture authority.
+        gate = runpy.run_path(str(CLI))
+        roles = gate["STYLED_SCOPED_ROLES"]
+        links = self.navigation_fixture(gate)
+        law9 = "statute/title-9/chapter-4/section-402/index.html"
+        law27 = "statute/title-27/chapter-8/section-201/index.html"
+        catalog = "private-reader/pl-119-154/title27-dispositions/index.html"
+        css, font, icon = "_astro/Fixture.css", "_astro/Fixture.woff2", "favicon.svg"
+        payloads = {p: ("synthetic " + p).encode() for p in (*roles, css, font, icon)}
+        def entry(p):
+            return {"bytes": len(payloads[p]), "sha256": digest(payloads[p])}
+
+        def make_synthetic_member(title, active, total, start):
+            records, policy_rows, bindings = [], [], {}
+            for i in range(total):
+                owner = f"id{start+i:08x}-0000-0000-0000-000000000000"
+                grouped = title == "27" and 1 <= i <= 23
+                source_status = ("repealed" if i <= 15 else "omitted" if i <= 22 else "transferred") if grouped else None
+                chapter = f"/us/usc/t{title}/ch{4 if title == '9' else 8}"
+                identifier = f"/us/usc/t{title}/s{(402 if title == '9' else 201) if i == 0 else 1000+i}"
+                source_path = active.replace("statute/", "statutes/").replace("/index.html", ".md") if i == 0 else None
+                role = "range" if grouped else "chapter"
+                records.append(dict(publisherId=owner, identifier=identifier, chapterIdentifier=chapter,
+                                    sourceStatus=source_status, disposition=role, path=source_path))
+                route, fragment = (active, None) if i == 0 else (catalog, owner) if grouped else (None, None)
+                policy_rows.append(dict(owner=owner, identifier=identifier, chapterIdentifier=chapter,
+                                        sourceStatus=source_status, disposition=role, route=route, fragment=fragment,
+                                        heldReason=None if route else "common-shell-unproved"))
+                if route:
+                    bindings.setdefault(route, []).append([owner, fragment, source_status] if grouped else [owner, None])
+            member_pin = digest(("synthetic XML identity " + title).encode())
+            inventory = json.dumps(dict(schema="usct.publisher-owner-inventory/v1", release="PL 119-154", title=title,
+                                        sourceSha256=member_pin, records=records)).encode()
+            return inventory, dict(memberSha256=member_pin, inventorySha256=digest(inventory),
+                                   ownerCount=total, rows=policy_rows), bindings
+
+        n9, m9, b9 = make_synthetic_member("9", law9, 33, 1)
+        n27, m27, b27 = make_synthetic_member("27", law27, 45, 100)
+        bindings = {**b9, **b27}
+        routes = {p: dict(role=role, bindings=bindings.get(p, []), file=entry(p)) for p, role in roles.items()}
+        part = {"routes": routes, "assets": {}}
+        raw = seal(dict(sorted(payloads.items())))
+        context = "4" * 64
+        manifest = {**FIXED, "schema": gate["STYLED_SCOPED_SCHEMA"], "archiveSha256": digest(raw), "cap": 100_000,
+                    "partitions": {"fixture": part}, "chrome": {"contextSha256": context,
+                        "assets": {p: {"role": role, "file": entry(p)}
+                                   for p, role in ((css, "css"), (font, "font"), (icon, "icon"))},
+                        "edges": {**{p: [icon, css] for p in roles}, css: [font], font: [], icon: []}}}
+        plan = json.dumps(manifest).encode()
+        claims = json.dumps([{**FIXED, "id": "fixture", "contextSha256": context, **part}]).encode()
+        policy = dict(schema=gate["STYLED_SCOPED_PLACEMENT"], edition=FIXED["edition"], sourceRecipe=FIXED["recipe"],
+                      physicalPlanSha256=digest(plan), assetPolicy="private-preindex-styled-scoped",
+                      ownerlessPaths=[p for p, role in roles.items() if role == "browse"],
+                      members={"usc09.xml": m9, "usc27.xml": m27}, contextSha256=context, sourceNavigation=links)
+        policy_raw = json.dumps(policy).encode()
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name, value in (("plan", plan), ("claims", claims), ("archive", raw), ("policy", policy_raw),
+                                ("title-9.json", n9), ("title-27.json", n27)):
+                (d / name).write_bytes(value)
+            args = [str(d / n) for n in ("plan", "claims", "archive")] + ["--plan-sha256", digest(plan),
+                    "--source-placement", str(d / "policy"), "--source-placement-sha256", digest(policy_raw),
+                    "--source-inventory-directory", tmp, "--source-placement-v2"]
+            scoped = [*args, "--styled-scoped"]
+
+            def refuse(result, symptom, status=1):
+                self.assertEqual((result.returncode, result.stdout), (status, ""), result.stderr)
+                self.assertIn(symptom, result.stderr)
+
+            refuse(invoke_typed(*args, fresh=True), "styled profile requires matching explicit flag")
+            refuse(invoke_typed(*args, "--styled", fresh=True), "styled profile requires matching explicit flag")
+            refuse(invoke_typed(*scoped, "--styled", fresh=True), "not allowed with argument", 2)
+            refuse(invoke_typed(*scoped, fresh=True), "wrong exact scoped Title 9 source inventory")
+            pins = {"TITLE9_SCOPED_MEMBER": m9["memberSha256"], "TITLE9_SCOPED_INVENTORY": digest(n9),
+                    "TITLE27_SOURCE_MEMBER": m27["memberSha256"], "TITLE27_SOURCE_INVENTORY": digest(n27)}
+            code = ("import json,runpy,sys; cli=sys.argv[1]; pins=json.loads(sys.argv[2]);"
+                    "sys.argv=[cli,*sys.argv[3:]]; entry=runpy.run_path(cli)['typed_cli'];"
+                    "entry.__globals__.update(pins); entry()")
+            def fixture(args):
+                return subprocess.run([sys.executable, "-BO", "-c", code, str(CLI), json.dumps(pins), *args],
+                                      capture_output=True, text=True, check=False)
+            out = fixture(scoped)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            actual = json.loads(out.stdout)
+            self.assertEqual((actual["archiveBytes"], actual["fileCount"], actual["sourceMembersDeclared"],
+                              actual["sourceOwnersBound"], actual["sourceOwnersHeld"]), (len(raw), 10, 2, 25, 53))
+            self.assertEqual((actual["sourceOperativeOwnersBound"], actual["sourceCatalogOwnersBound"]), (2, 23))
+            self.assertEqual(actual["sourceCatalogStatusCounts"], {"repealed": 15, "omitted": 7, "transferred": 1})
+            self.assertTrue(actual["navigationClaimsChecked"])
+            for key in ("releaseEligible", "navigationHtmlChecked", "scopedHomeEmitted", "assetSemanticsChecked"):
+                self.assertIs(actual[key], False)
+            self.assertNotIn("indexedStatuteCount", actual)
+            (d / "archive").write_bytes(raw[:-512])
+            refuse(fixture(scoped), "wrong exact styled USTAR length")
+
+
 class StyledPhysicalIngress(unittest.TestCase):
+    def test_scoped_styled_claims_do_not_transfer_or_upgrade_authority(self):
+        home, law, css, icon = (
+            "index.html", "statute/title-27/chapter-8/section-201/index.html",
+            "_astro/Fixture.css", "favicon.svg",
+        )
+        editorial = b"<p>Editorial wording stays exactly the same.</p>"
+        operative = b"<p>Operative fixture law.</p>"
+        before = (b"<div data-pagefind-body>" + operative + b"</div>"
+                  b'<div data-pagefind-ignore="all">' + editorial + b"</div>")
+        moved = (b"<div data-pagefind-body>" + operative + editorial + b"</div>"
+                 b'<div data-pagefind-ignore="all"></div>')
+        self.assertEqual(len(before), len(moved))
+        self.assertEqual(before.count(editorial), moved.count(editorial))
+
+        def entry(payload):
+            return {"bytes": len(payload), "sha256": digest(payload)}
+
+        context = "b" * 64
+        parts = {
+            "home": {"routes": {home: {"role": "home", "bindings": [], "file": entry(b"home")}}, "assets": {}},
+            "law": {"routes": {law: {"role": "statute", "bindings": [["fixture-owner", None]],
+                                     "file": entry(before)}}, "assets": {}},
+        }
+        plan = {**FIXED, "schema": "usct.reader-styled-physical/v1", "cap": 100_000,
+                "archiveSha256": "0" * 64, "partitions": parts,
+                "chrome": {"contextSha256": context, "assets": {
+                    css: {"role": "css", "file": entry(b"css")}, icon: {"role": "icon", "file": entry(b"icon")},
+                }, "edges": {home: [css, icon], law: [css, icon], css: [], icon: []}}}
+        claims = [{**FIXED, "id": k, "contextSha256": context, **deepcopy(p)} for k, p in parts.items()]
+        check = runpy.run_path(str(CLI))["typed_plan"]
+        self.assertEqual(check(plan, claims)[2], 1)
+
+        def reject(mutator, message):
+            changed = deepcopy(claims)
+            mutator(changed[1])
+            self.assertEqual(len(changed), len(claims))
+            self.assertEqual(set(changed[1]["routes"]), {law})
+            with self.assertRaisesRegex(ValueError, message):
+                check(plan, changed)
+
+        # This check is byte binding, not an HTML/index parser. The source-reviewed
+        # expected digest must stay independent; re-signing both would not prove lanes.
+        reject(lambda row: row["routes"][law].update(file=entry(moved)), "typed role, owner, fragment or member mismatch")
+        reject(lambda row: row["routes"][law].update(bindings=[["other-owner", None]]),
+               "typed role, owner, fragment or member mismatch")
+        reject(lambda row: row.update(contextSha256="c" * 64), "wrong shared chrome context")
+        reject(lambda row: row.update(recipe="d" * 64), "wrong edition or recipe")
+        reject(lambda row: row.update(evidence="non-serving-derived-view", layoutAdmission=True), "invalid manifest fields")
+
     def test_styled_cli(self):
         home, css, font = "index.html", "_astro/PrivateHead.abc12345.css", "_astro/sans.abc12345.woff2"
         law = "statute/title-26/chapter-1/section-109/index.html"
