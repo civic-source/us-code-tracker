@@ -86,7 +86,42 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
   }
 }
 
-function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string, operativeOwners?: ReadonlySet<string>): void {
+
+const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
+
+function editorialQuoteNamespaces(section: Element, parent: Scope): void {
+  function children(node: Element, role?: string) {
+    return node.children.flatMap(n => {
+      const name = getElementName(n);
+      if (!name || role && splitQName(name)[1] !== role) return [];
+      return findElements([n], name).map(element => ({ name, element }));
+    });
+  }
+  function edge(node: {name: string; element: Element}, s: Scope): Scope {
+    const next = elementScope(s, node.element.attrs);
+    if (next.get(splitQName(node.name)[0]) !== USLM) throw new Error('Unsupported expanded name inside typed editorial quote');
+    checkAttributes(node.element.attrs);
+    return next;
+  }
+  for (const wrapping of children(section, 'notes')) {
+    for (const note of children(wrapping.element, 'note')) {
+      for (const p of children(note.element, 'p')) {
+        for (const quote of children(p.element, 'quotedContent')) {
+          const order = children(quote.element).map(n => splitQName(n.name)[1]).join(',');
+          if (order !== 'inline,paragraph' && order !== 'inline,paragraph,paragraph,paragraph') continue;
+          const noteScope = edge(note, edge(wrapping, parent));
+          const paraScope = edge(p, noteScope);
+          validateTypedNoticeNamespace(p.element.children, paraScope, 0, EDITORIAL_QUOTE_TYPED);
+          for (const h of children(note.element, 'heading')) {
+            validateTypedNoticeNamespace(h.element.children, edge(h, noteScope), 0, EDITORIAL_QUOTE_TYPED);
+          }
+        }
+      }
+    }
+  }
+}
+
+function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string, operativeOwners?: ReadonlySet<string>, editorialQuotes = false): void {
   for (const node of nodes) {
     const name = getElementName(node);
     if (!name) continue;
@@ -108,17 +143,18 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
     if (local === 'section' && operativeOwners?.has(element.attrs['@_id'] ?? '')) {
       validateTypedNoticeNamespace(element.children, scope, 0, OPERATIVE_TYPED);
     }
+    if (local === 'section' && editorialQuotes) editorialQuoteNamespaces(element, scope);
     const childRoles = expectedChildren(local);
-    if (childRoles) scan(element.children, scope, childRoles, typedOwner, operativeOwners);
+    if (childRoles) scan(element.children, scope, childRoles, typedOwner, operativeOwners, editorialQuotes);
   }
 }
 
 /** Check expanded names of the owner spine before using the legacy prefix-stripped body renderer. */
-export function assertOwnerNamespaces(xml: string, typedOwner?: string, operativeOwners?: ReadonlySet<string>): void {
+export function assertOwnerNamespaces(xml: string, typedOwner?: string, operativeOwners?: ReadonlySet<string>, editorialQuotes = false): void {
   const validity = XMLValidator.validate(xml);
   if (validity !== true) throw new Error('Publisher XML is not well formed');
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
   const nodes: unknown = parser.parse(xml);
   if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
-  scan(nodes, new Map(), DOCUMENT, typedOwner, operativeOwners);
+  scan(nodes, new Map(), DOCUMENT, typedOwner, operativeOwners, editorialQuotes);
 }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { checkEditorialQuoteAuthority, projectEditorialQuoteOwner, type QuoteOwnerProjection, type QuoteTitleAuthority } from './owned-editorial-quotes.js';
 import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { parseUslmXml } from './parser.js';
@@ -39,14 +40,14 @@ function one(children: unknown[], name: string): Element {
 }
 
 function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: CandidateAncestry, typedOwner?: string,
-  operativeOwners?: ReadonlySet<string>): Element {
+  operativeOwners?: ReadonlySet<string>, editorialQuotes = false): Element {
   if (!/^[1-9][0-9]*[a-z]?$/.test(options.title) || !/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.test(options.release)) {
     throw new Error('Expected exact title and release coordinates');
   }
   if (new Date(options.generatedAt).toISOString() !== options.generatedAt) throw new Error('Expected fixed generation timestamp');
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   if (createHash('sha256').update(xml).digest('hex') !== options.sourceSha256) throw new Error('Pinned source digest mismatch');
-  assertOwnerNamespaces(xml, typedOwner, operativeOwners);
+  assertOwnerNamespaces(xml, typedOwner, operativeOwners, editorialQuotes);
   const parsed = parseUslmXml(xml);
   if (!parsed.ok) throw parsed.error;
   const doc = one(parsed.value.root, 'uscDoc');
@@ -261,6 +262,7 @@ export type OwnedTitleAdmissionTrace = {
   manifestSha256: string;
   typedNotice?: TypedNotice;
   typedOperatives?: TypedOperative[];
+  typedEditorialQuotes?: QuoteOwnerProjection[];
   records: Array<{
     publisherId: string;
     identifier: string;
@@ -324,6 +326,7 @@ export function traceOwnedTitleAdmission(
   expectedManifestSha256: string,
   independentlyIssuedNotice?: { json: string; sha256: string },
   independentlyIssuedOperatives?: { json: string; sha256: string },
+  independentlyIssuedEditorialQuotes?: QuoteTitleAuthority,
 ): Result<OwnedTitleAdmissionTrace> {
   try {
     if (Buffer.byteLength(xml) > TRACE_MAX_BYTES || Buffer.byteLength(independentInventory) > TRACE_MAX_INVENTORY_BYTES) {
@@ -344,10 +347,12 @@ export function traceOwnedTitleAdmission(
     if (noticeReceipt && independentlyIssuedOperatives) throw new Error('Separate typed candidate decisions required');
     const operativeReceipts = independentlyIssuedOperatives ?
       readOperativeReceipts(independentlyIssuedOperatives, options.sourceSha256, expectedManifestSha256) : undefined;
+    if (independentlyIssuedEditorialQuotes && (noticeReceipt || independentlyIssuedOperatives)) throw new Error('Separate typed candidate decisions required');
+    const typedEditorialQuotes: QuoteOwnerProjection[] = [];
     const typedOperatives: TypedOperative[] = [];
     let typedNotice: TypedNotice | undefined;
     const title = sourceTitle(xml, options, undefined, noticeReceipt?.owner,
-      operativeReceipts ? new Set(operativeReceipts.keys()) : undefined);
+      operativeReceipts ? new Set(operativeReceipts.keys()) : undefined, !!independentlyIssuedEditorialQuotes);
     checkTraceIds(title);
     const identifier = `/us/usc/t${options.title}`;
     const prefix = `${identifier}/s`;
@@ -386,6 +391,11 @@ export function traceOwnedTitleAdmission(
       }
       const reason = grouped ? 'typed-grouped-disposition-required' : source.status !== 'active'
         ? 'typed-nonoperative-disposition-required' : path ? null : 'chapterless-routing-required';
+      if (independentlyIssuedEditorialQuotes) {
+        const identity = { owner: source.publisherId, identifier: source.identifier, chapter: source.chapterIdentifier };
+        typedEditorialQuotes.push(reason || source.statusEvidence !== 'unmarked' ? { ...identity, occurrences: [] }
+          : projectEditorialQuoteOwner(entry.element, identity));
+      }
       const operative = operativeReceipts?.get(source.publisherId);
       if (operative) {
         if (reason || source.statusEvidence !== 'unmarked' || !entry.chapter) {
@@ -405,6 +415,8 @@ export function traceOwnedTitleAdmission(
       }
     }
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
+    if (independentlyIssuedEditorialQuotes) checkEditorialQuoteAuthority(independentlyIssuedEditorialQuotes,
+      options.sourceSha256, expectedManifestSha256, options.release, typedEditorialQuotes);
     if (noticeReceipt && !typedNotice) throw new Error('Independently reviewed notice owner missing');
     if (operativeReceipts && typedOperatives.length !== operativeReceipts.size) {
       throw new Error('Independently reviewed operative owner missing');
@@ -413,7 +425,8 @@ export function traceOwnedTitleAdmission(
     return ok({ candidateOnly: true, releaseEligible: false, title: options.title, release: options.release,
       sourceSha256: options.sourceSha256, manifestSha256: expectedManifestSha256, records,
       ...(typedNotice ? { typedNotice } : {}),
-      ...(operativeReceipts ? { typedOperatives } : {}) });
+      ...(operativeReceipts ? { typedOperatives } : {}),
+      ...(independentlyIssuedEditorialQuotes ? { typedEditorialQuotes } : {}) });
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error(String(error)));
   }
