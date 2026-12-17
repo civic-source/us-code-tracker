@@ -9,9 +9,12 @@ const id=/^id[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const PL=/^\/us\/pl\/[1-9][0-9]*\/[1-9][0-9]*(?:\/s[1-9][0-9]*(?:\/[a-z0-9]+){0,3})?$/;
 const STAT=/^\/us\/stat\/[1-9][0-9]*\/[1-9][0-9]*$/;
 type Atom={kind:'text';text:string}|{kind:'locator';locator:string;text:string}|{kind:'date';iso:string;text:string};
-type EditorialModel={heading:Atom[];intro:Atom[];quote:{origin:string;openTail:string;lead:string;leadTail:string;
+type BlockEditorialModel={heading:Atom[];intro:Atom[];quote:{origin:string;openTail:string;lead:string;leadTail:string;
  paragraphs:{marker:string;content:string;contentTail:string;tail:string}[];after:string}};
-type Occurrence={wrapper:string; note:string; position:number[]; role:'quoted-editorial-paragraphs'|'held';
+type InlineEditorialModel={topic:'shortTitleOfAmendment'|'separability';heading:Atom[];intro:Atom[];
+ quote:{origin:string;runs:Atom[];after:string}};
+type EditorialModel=BlockEditorialModel|InlineEditorialModel;
+type Occurrence={wrapper:string; note:string; position:number[]; role:'quoted-editorial-paragraphs'|'inline-editorial-reference-quote'|'held';
  reason:'unsupported-native-quote-shape'|null; modelSha256:string|null; model:EditorialModel|null};
 export type QuoteOwnerProjection={owner:string;identifier:string;chapter:string|null;occurrences:Occurrence[]};
 export type QuoteTitleAuthority={json:string;sha256:string};
@@ -66,7 +69,7 @@ function atoms(n:Element,stop?:string):Atom[]{
  }
  return out;
 }
-function model(note:Element,p:Element,quote:Element):EditorialModel {
+function model(note:Element,p:Element,quote:Element):BlockEditorialModel {
  formattingOnly(note);
  const shape=tags(quote);
  need(note.attrs['@_topic']==='miscellaneous'&&note.attrs['@_style']==='-uslm-lc:I74'
@@ -94,9 +97,38 @@ function model(note:Element,p:Element,quote:Element):EditorialModel {
  need(projected.at(-1)?.content.endsWith('”'),'unsupported-native-quote-shape');
  return {heading,intro,quote:{origin:pl.locator,openTail,lead:literal(lead),leadTail,paragraphs:projected,after}};
 }
+/** Closed publisher Notes-only quote grammar; never proposes an active URL. */
+function inlineModel(note:Element,p:Element,quote:Element):InlineEditorialModel {
+ const topic=note.attrs['@_topic'];
+ formattingOnly(note);
+ need((topic==='shortTitleOfAmendment'||topic==='separability')&&note.attrs['@_style']==='-uslm-lc:I74'
+  &&root(note,['@_id','@_style','@_topic'])&&tags(note)==='heading,p'&&root(p)&&tags(p)==='ref,date,ref,quotedContent'
+  &&root(quote,['@_origin']),'unsupported-native-quote-shape');
+ const h=findElements(note.children,'heading')[0]!;
+ need(root(h,['@_class'])&&h.attrs['@_class']==='centered smallCaps'&&tags(h)===''
+  &&rawLead(p)===''&&rawTail(p,3)==='\n','unsupported-native-quote-shape');
+ const intro=atoms(p,'quotedContent');
+ const [pl,c1,date,c2,stat,c3]=intro;
+ need(intro.length===6&&pl?.kind==='locator'&&/^\/us\/pl\/[1-9][0-9]*\/[1-9][0-9]*\/s[1-9][0-9]*$/.test(pl.locator)
+  &&pl.locator===quote.attrs['@_origin']&&c1?.kind==='text'&&c1.text===', '&&date?.kind==='date'
+  &&c2?.kind==='text'&&c2.text===', '&&stat?.kind==='locator'&&STAT.test(stat.locator)
+  &&c3?.kind==='text'&&c3.text===', provided that: ','unsupported-native-quote-shape');
+ const refs=elems(quote), between=gaps(quote);
+ need(refs.length>=1&&refs.length<=4&&quote.children.length<=16&&between.length===refs.length+1
+  &&between.every(s=>s.length>0&&s.length<=2048)&&between[0]!.startsWith('“')
+  &&between.at(-1)!.endsWith('”'),'unsupported-native-quote-shape');
+ const runs:Atom[]=[{kind:'text',text:between[0]!}];
+ for(const [i,{tag,node}] of refs.entries()){
+  const locator=node.attrs['@_href']??'';
+  need(tag==='ref'&&root(node,['@_href'])&&/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[A-Za-z]?$/.test(locator),
+   'unsupported-native-quote-shape');
+  runs.push({kind:'locator',locator,text:literal(node)},{kind:'text',text:between[i+1]!});
+ }
+ return {topic,heading:[{kind:'text',text:literal(h)}],intro,quote:{origin:pl.locator,runs,after:rawTail(p,3)}};
+}
 const BLOCKS=new Set(['paragraph','subsection','p','chapeau','table','subparagraph','level','continuation']);
 /** Internal algorithm: never exported by the package or accepted from caller props; source AST already scoped. */
-export function projectEditorialQuoteOwner(element:Element,scope:Omit<QuoteOwnerProjection,'occurrences'>):QuoteOwnerProjection {
+export function projectEditorialQuoteOwner(element:Element,scope:Omit<QuoteOwnerProjection,'occurrences'>, inline=false):QuoteOwnerProjection {
  const occurrences:Occurrence[]=[];
  const wrappers=findElements(element.children,'notes');
  need(wrappers.length<=1,'ambiguous publisher Notes wrapper');
@@ -114,11 +146,11 @@ export function projectEditorialQuoteOwner(element:Element,scope:Omit<QuoteOwner
   for(const [j,pe] of elems(n).entries()){
    if(pe.tag!=='p')continue;
    for(const [k,qe] of elems(pe.node).entries()){
-    if(qe.tag!=='quotedContent'||!elems(qe.node).some(e=>BLOCKS.has(e.tag)))continue;
+    if(qe.tag!=='quotedContent'||(!inline&&!elems(qe.node).some(e=>BLOCKS.has(e.tag))))continue;
     const slot={wrapper,note,position:[i,j,k]};
     try{
-     const m=model(n,pe.node,qe.node);
-     occurrences.push({...slot,role:'quoted-editorial-paragraphs',reason:null,modelSha256:sha(JSON.stringify(m)),model:m});
+     const m=inline?inlineModel(n,pe.node,qe.node):model(n,pe.node,qe.node);
+     occurrences.push({...slot,role:inline?'inline-editorial-reference-quote':'quoted-editorial-paragraphs',reason:null,modelSha256:sha(JSON.stringify(m)),model:m});
     }catch(error){
      if(!(error instanceof Error)||error.message!=='unsupported-native-quote-shape')throw error;
      occurrences.push({...slot,role:'held',reason:'unsupported-native-quote-shape',modelSha256:null,model:null});
@@ -130,9 +162,9 @@ export function projectEditorialQuoteOwner(element:Element,scope:Omit<QuoteOwner
  return {...scope,occurrences};
 }
 export function checkEditorialQuoteAuthority(
- raw:QuoteTitleAuthority,source:string,inventory:string,edition:string,actual:QuoteOwnerProjection[],
+ raw:QuoteTitleAuthority,source:string,inventory:string,edition:string,actual:QuoteOwnerProjection[],inline=false,
 ){
- const json=JSON.stringify({schema:'usct.private-title-editorial-quotes/v1',source,inventory,edition,
+ const json=JSON.stringify({schema:inline?'usct.private-title-inline-editorial-reference-quotes/v1':'usct.private-title-editorial-quotes/v1',source,inventory,edition,
   owners:actual.map(row=>({...row,occurrences:row.occurrences.map(({wrapper,note,position,role,reason,modelSha256})=>({wrapper,note,position,role,reason,modelSha256}))}))});
  need(typeof raw.json==='string'&&typeof raw.sha256==='string'&&hex.test(raw.sha256)&&Buffer.byteLength(raw.json)<=32*1024
   &&sha(raw.json)===raw.sha256,'independent editorial quotation authority pin');
