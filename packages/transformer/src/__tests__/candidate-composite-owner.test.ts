@@ -116,3 +116,28 @@ test('one native USC locator remains inert under original expected role digest',
   refused(read({...sourceReceipt,operativeSha256:hash([t(prefix),ref('/us/usc/t9/s203',date),t(tail)])}),
     'operative or Credit roles differ');
 });
+
+test('explicit composite candidate accepts only the pinned literal paragraph when there is no inline role', () => {
+  const dateElement = '<date date="'+iso+'">'+date+'</date>';
+  const whole = prefix+date+tail;
+  const atoms = [t(whole)];
+  const read = (source: string, operativeSha256 = hash(atoms)) => {
+    const sourceOptions = {...options,sourceSha256:sha(source)};
+    const sourceManifest = JSON.stringify({...manifest,sourceSha256:sourceOptions.sourceSha256});
+    const sourceInventoryPin = sha(sourceManifest);
+    return traceOwnedTitleAdmission(source,sourceOptions,sourceManifest,sourceInventoryPin,undefined,undefined,
+      fixtureProfile({...expected,sourceSha256:sourceOptions.sourceSha256,inventorySha256:sourceInventoryPin,
+        operativeSha256,notesSha256:hash({...expectedNotes,memberSha256:sourceOptions.sourceSha256})}));
+  };
+  const plain = xml.replace(dateElement,date);
+  expect(plain).not.toBe(xml);
+  const actual = read(plain);
+  if (!actual.ok) throw actual.error;
+  expect(actual.value.compositeOwner?.operative).toEqual(atoms);
+  refused(read(plain,hash([t(whole+' ')])),'operative or Credit roles differ');
+  refused(read(xml.replace(dateElement,date+' ')),'operative or Credit roles differ');
+  refused(read(xml.replace(dateElement,'<ref xmlns="urn:foreign" href="/us/usc/t9/s1">'+date+'</ref>')),
+    'Unsupported expanded name');
+  refused(read(xml.replace(dateElement,'<date date="'+iso+'">'+date+'</date>'+dateElement)),
+    'Unsupported composite operative inline role');
+});
