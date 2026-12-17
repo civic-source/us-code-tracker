@@ -17,9 +17,17 @@ function exact(x: unknown, keys: string[]): asserts x is Record<string, unknown>
   need(x !== null && typeof x === 'object' && !Array.isArray(x)
     && Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k)), 'unknown fields');
 }
+function safeLiteralCharacters(value: string): boolean {
+  for (const c of value) {
+    const cp = c.codePointAt(0)!;
+    if (cp < 9 || cp === 11 || cp === 12 || (cp >= 14 && cp <= 31)
+      || cp === 127 || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+  }
+  return true;
+}
 function literal(v: unknown, limit: number): asserts v is string {
   need(typeof v === 'string' && v.length > 0 && v.length <= limit
-    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(v), 'literal bounds');
+    && safeLiteralCharacters(v), 'literal bounds');
 }
 /** Caller must pin independently authorized proof fields and raw artifact SHA, not re-sign input. */
 export function admitOrderedAmendments(raw: Uint8Array, proof: OrderedAmendmentsProof): OrderedAmendments {
