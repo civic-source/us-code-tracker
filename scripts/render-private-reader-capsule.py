@@ -248,7 +248,7 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
 
 
 def parse_title_composition(raw, expected, authority_raw, expected_authority, child_bytes):
-    """Verify a bounded, parse-only title graph of existing legacy chapter capsules."""
+    """Verify a bounded, parse-only title graph through existing chapter verification."""
     def pin(value, sha, cap, label):
         need(type(value) is bytes and 0 < len(value) <= cap and type(sha) is str
              and SHA256.fullmatch(sha) and digest(value) == sha, f"{label} byte envelope or independent pin mismatch")
@@ -276,8 +276,11 @@ def parse_title_composition(raw, expected, authority_raw, expected_authority, ch
     packet = model(raw, "schema authoritySha256 children root orderedEdges", "title composition")
     title = re.fullmatch(r"/us/usc/t([1-9][0-9]{0,2})", authority["titleIdentifier"]) \
         if type(authority["titleIdentifier"]) is str else None
-    need(authority["schema"] == "usct.private-reader-title-authority/v1"
-         and packet["schema"] == "usct.private-reader-title-composition/v1"
+    profiles = {"usct.private-reader-title-authority/v1": "usct.private-reader-title-composition/v1",
+                "usct.private-reader-title-authority/v2": "usct.private-reader-title-composition/v2"}
+    version = authority["schema"]
+    mixed_title = version == "usct.private-reader-title-authority/v2"
+    need(type(version) is str and version in profiles and packet["schema"] == profiles[version]
          and packet["authoritySha256"] == expected_authority and title and identity(authority["titleId"]),
          "wrong title identity or detached authority")
     root_route = f"browse/title-{title[1]}/"
@@ -296,23 +299,45 @@ def parse_title_composition(raw, expected, authority_raw, expected_authority, ch
          and type(child_bytes) in (list, tuple) and len(child_bytes) == len(descriptors),
          "wrong independently pinned ordered title children")
     total = len(raw) + len(authority_raw)
+    descriptor_keys = {"route", "chapterId", "contextSha256", "capsuleSha256"}
+    if mixed_title:
+        descriptor_keys.add("sourceNotes")
+    saw_mixed = False
     for row, pair in zip(descriptors, child_bytes, strict=True):
-        need(type(row) is dict and row.keys() == {"route", "chapterId", "contextSha256", "capsuleSha256"}
-             and type(pair) in (list, tuple) and len(pair) == 2
+        need(type(row) is dict and row.keys() == descriptor_keys
+             and type(pair) in (list, tuple) and len(pair) == (4 if mixed_title else 2)
              and type(row["route"]) is str and identity(row["chapterId"]), "invalid title child descriptor")
         pin(pair[0], row["contextSha256"], 32 * 1024, "title child authority")
         pin(pair[1], row["capsuleSha256"], CAP, "title child capsule")
         total += len(pair[0]) + len(pair[1])
+        if mixed_title:
+            notes_pins = row["sourceNotes"]
+            receipt, projection = pair[2:]
+            if notes_pins is None:
+                need(receipt is None and projection is None, "unexpected legacy child source Notes evidence")
+            else:
+                need(type(notes_pins) is dict and notes_pins.keys() == {"profile", "receiptSha256", "modelSha256"}
+                     and notes_pins["profile"] == MIXED_PROFILE, "wrong title child source Notes evidence profile")
+                need(type(receipt) is bytes and type(projection) is bytes, "missing title child source Notes evidence")
+                pin(receipt, notes_pins["receiptSha256"], 64 * 1024, "title child source Notes receipt")
+                pin(projection, notes_pins["modelSha256"], 8 * 1024, "title child source Notes model")
+                total += len(receipt) + len(projection)
+                saw_mixed = True
         need(total <= 512 * 1024, "title composition aggregate byte cap")
+    need(not mixed_title or saw_mixed, "title v2 requires mixed child source Notes evidence")
     roles = {root_route: "browse-title"}
     ids = {authority["titleId"], notes["id"]}
     root_edges, chapter_edges, owner_edges = [], [], []
-    for row, (child_authority, child_capsule) in zip(descriptors, child_bytes, strict=True):
-        source = model(child_authority, "schema edition memberSha256 titleId chapterId chapterIdentifier heading chapterNotes owners",
+    for row, pair in zip(descriptors, child_bytes, strict=True):
+        child_authority, child_capsule = pair[:2]
+        notes_pins = row.get("sourceNotes")
+        context_keys = "schema edition memberSha256 titleId chapterId chapterIdentifier heading chapterNotes owners"
+        source = model(child_authority, context_keys + (" mixedOwnedNotes" if notes_pins is not None else ""),
                        "title child authority")
+        chapter_schema = MIXED_AUTHORITY if notes_pins is not None else "usct.private-reader-chapter-authority/v1"
         match = re.fullmatch(re.escape(root_route) + r"chapter-([1-9][0-9]*)/", row["route"])
         need(match and row["route"] not in roles and row["chapterId"] not in ids
-             and source["schema"] == "usct.private-reader-chapter-authority/v1"
+             and source["schema"] == chapter_schema
              and source["edition"] == authority["edition"] and source["memberSha256"] == authority["memberSha256"]
              and source["titleId"] == authority["titleId"] and source["chapterId"] == row["chapterId"]
              and source["chapterIdentifier"] == f"{authority['titleIdentifier']}/ch{match[1]}",
@@ -321,6 +346,14 @@ def parse_title_composition(raw, expected, authority_raw, expected_authority, ch
             child = parse_capsule(child_capsule, row["capsuleSha256"], row["contextSha256"], source_chapter=source)
         except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
             raise Refused("invalid reusable title child capsule") from None
+        if notes_pins is not None:
+            try:
+                grant = admitted_source_notes(child, source, pair[2], notes_pins["receiptSha256"], pair[3])
+                require_chapter_role_grant(child, grant)
+            except Refused:
+                raise
+            except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
+                raise Refused("invalid reusable title child source Notes evidence") from None
         browse = child["browse"]
         path = browse["route"]
         need(path == row["route"], "title child placement differs")

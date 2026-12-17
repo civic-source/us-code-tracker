@@ -218,3 +218,167 @@ need(g["parse_capsule"](wire(cap),digest(wire(cap)),cap["contextSha256"],source_
 varied_title((ctx,cap),"invalid canonical title child authority","unsupported paired mixed chapter v4/v2")
 
 print("synthetic title composition passes; no stage, search or release")
+
+# Append only to exact parse-offline-v2 fixture; its final ctx/cap are the
+# independently parser-valid synthetic v4/v2 chapter. No source or stage.
+def n(tag, attrs, *children):
+    return {"tag":tag,"attrs":attrs,"children":list(children)}
+def text(v):
+    return {"text":v}
+def t(v):
+    return {"kind":"text","text":v}
+def l(path, v):
+    return {"kind":"locator","locator":path,"text":v}
+def d(v, iso):
+    return {"kind":"date","iso":iso,"text":v}
+
+ctx, cap = copy.deepcopy((ctx,cap))
+source_rows = [
+    ("editorialNotes","Editorial Notes",None),
+    ("amendments","Amendments",[t("See "),l("/us/pl/120/2","Synthetic Act"),t(".")]),
+    ("statutoryNotes","Statutory Notes and Related Subsidiaries",None),
+    ("effectiveDateOfAmendment","Effective Date of 2026 Amendment",
+     [t("See "),l("/us/pl/120/2","Synthetic Act"),t(" on "),d("June 1, 2026","2026-06-01"),
+      t(", "),l("/us/pl/120/2/s2","section 2"),t(" and "),l("/us/usc/t3/s21","section 21"),t(".")]),
+    ("effectiveDate","Effective Date",
+     [t("On "),d("June 2, 2026","2026-06-02"),t(", "),
+      l("/us/pl/120/2/s2","section 2"),t(" and "),l("/us/usc/t3/s21","section 21"),t(".")]),
+]
+model_rows, typed_rows = [], []
+for j,(topic, label, para) in enumerate(source_rows):
+    nid = ident(60+j)
+    cross = para is None
+    if cross:
+        attrs = {"id":nid,"data-note-topic":topic,"data-note-role":"crossHeading"}
+        row = n("div", attrs, n("h3", {}, n("b", {}, text(label))))
+    else:
+        atoms = [text(a["text"]) if a["kind"]=="text"
+                 else n("time",{"datetime":a["iso"]},text(a["text"])) if a["kind"]=="date"
+                 else n("span",{"data-source-locator":a["locator"]},text(a["text"])) for a in para]
+        row = n("div", {"id":nid,"data-note-topic":topic}, n("h4",{},text(label)), n("p",{},*atoms))
+    model_rows.append({"id":nid,"topic":topic,"publisherRole":"crossHeading" if cross else None,
+                       "heading":{"text":label,"level":3 if cross else 4,"strong":cross},"paragraph":para})
+    typed_rows.append(row)
+lane = n("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},n("h2",{"id":"notes"},text("Notes")),
+         n("div",{"id":wrapper,"data-editorial-notes":"","data-pagefind-ignore":""},*typed_rows))
+model_notes = {"owner":ctx["owners"][0]["owner"],"identifier":ctx["owners"][0]["identifier"],"edition":"PL 120-2",
+               "memberSha256":member,"chapterIdentifier":ctx["chapterIdentifier"],"chapterId":ctx["chapterId"],
+               "titleId":ctx["titleId"],"wrapper":wrapper,"wrapperSlot":4,"notes":model_rows}
+source_wire = g["source_notes_model_wire"]
+def evidence(model):
+    exact = source_wire(model)
+    return (source_wire({"schema":"usct.owned-complete-ordered-notes/v1","memberSha256":member,
+                         "inventorySha256":"f"*64,"title":"3","edition":"PL 120-2",
+                         "owners":[{"owner":model["owner"],"projectionSha256":digest(exact)}]}), exact)
+receipt_raw, model_raw = evidence(model_notes)
+content = cap["bodies"][leaf_routes[1]]["content"]
+content[2] = lane
+ctx["owners"][0]["bodySha256"] = digest(wire(content))
+def repin_chapter(a, c, rr, mm):
+    a,c=copy.deepcopy((a,c))
+    decl = {**c["mixedOwnedNotes"],"sourceNotesModelSha256":digest(mm),"expectedNotesLaneSha256":digest(wire(lane))}
+    c["mixedOwnedNotes"]=decl
+    a["mixedOwnedNotes"]={**decl,"sourceNotesReceiptSha256":digest(rr)}
+    c["contextSha256"]=digest(wire(a))
+    return a,c
+ctx,cap=repin_chapter(ctx,cap,receipt_raw,model_raw)
+need(g["parse_capsule"](wire(cap),digest(wire(cap)),digest(wire(ctx)),source_chapter=ctx)
+     ["mixedOwnedNotes"]==cap["mixedOwnedNotes"],"synthetic mixed child scope invalid")
+
+# Separate independent oracle: v4 child renders printed browse labels, unlike v1.
+mixed_edges = [
+    [title_route, chapter_routes[0], "Chapter 2"],
+    [title_route, chapter_routes[1], "Chapter 5"],
+    [chapter_routes[0], title_route, "Title 3"],
+    [chapter_routes[0], leaf_routes[0], "Fixture Seven"],
+    [chapter_routes[1], title_route, "Title 3"],
+    [chapter_routes[1], leaf_routes[1], "§ 21. Fixture Twenty-One"],
+    [leaf_routes[0], chapter_routes[0], "Chapter 2"],
+    [leaf_routes[1], chapter_routes[1], "Chapter 5"],
+]
+def mixed_title(a,c,rr,mm,mixed_input=None):
+    # Schemas are test proposals, not approved source or title credentials.
+    binding={"profile":"chapter-owned-mixed-notes-v1","receiptSha256":digest(rr),"modelSha256":digest(mm)}
+    row={**child_pin((a,c)),"sourceNotes":binding}
+    legacy={**pins[0],"sourceNotes":None}
+    v2_authority=wire({**authority,"schema":"usct.private-reader-title-authority/v2","children":[legacy,row],"orderedEdges":mixed_edges})
+    apin=digest(v2_authority)
+    candidate=wire({**packet,"schema":"usct.private-reader-title-composition/v2","authoritySha256":apin,"children":[legacy,row],"orderedEdges":mixed_edges})
+    inputs=[(wire(children[0][0]),wire(children[0][1]),None,None),
+            mixed_input if mixed_input is not None else (wire(a),wire(c),rr,mm)]
+    return candidate, apin, v2_authority, inputs
+
+def apply_case(args):
+    candidate, apin, raw_auth, inputs=args
+    return g["parse_title_composition"](candidate,digest(candidate),raw_auth,apin,inputs)
+
+grant=g["admitted_source_notes"](cap,ctx,receipt_raw,digest(receipt_raw),model_raw)
+g["require_chapter_role_grant"](cap,grant)
+print("standalone exact synthetic mixed chapter grant compared to declaration",flush=True)
+params=mixed_title(ctx,cap,receipt_raw,model_raw)
+print("mixed title synthetic source receipt/model SHA-256",digest(receipt_raw),digest(model_raw),flush=True)
+print("mixed title synthetic capsule/authority SHA-256",digest(params[0]),params[1],flush=True)
+need(apply_case(params)=={"roles":roles,"orderedEdges":mixed_edges,"searchEligible":False,"releaseEligible":False},
+     "mixed composition must stay private parse-only")
+for name,args,reason in (
+    ("omitted evidence",mixed_title(ctx,cap,receipt_raw,model_raw,(wire(ctx),wire(cap),None,None)),"evidence"),
+    ("detached receipt",mixed_title(ctx,cap,receipt_raw,model_raw,(wire(ctx),wire(cap),receipt_raw+b" ",model_raw)),"receipt"),
+):
+    try:
+        apply_case(args)
+    except ValueError as exc:
+        need(reason in str(exc).lower(),(name,str(exc)))
+    else:
+        raise AssertionError(f"accepted {name}")
+    print("refused "+name,flush=True)
+for name, spoof, reason in (
+    ("foreign child owner",{**model_notes,"owner":ident(99)},"owner"),
+    ("foreign child context",{**model_notes,"chapterId":ident(99)},"ancestry"),
+):
+    rr,mm=evidence(spoof)
+    a,c=repin_chapter(ctx,cap,rr,mm)
+    try:
+        apply_case(mixed_title(a,c,rr,mm))
+    except ValueError as exc:
+        need(reason in str(exc).lower(),(name,str(exc)))
+    else:
+        raise AssertionError(f"accepted {name}")
+    print("refused "+name,flush=True)
+
+# Keep exact same displayed words but promote one source Note's role inside a
+# coherently hashed child body. The existing source projection, not pin spelling,
+# must reject the changed native lane.
+wrong_ctx,wrong_cap=copy.deepcopy((ctx,cap))
+wrong_lane=wrong_cap["bodies"][leaf_routes[1]]["content"][2]
+wrong_lane["children"][1]["children"][0]["attrs"]["data-note-role"]="amendments"
+wrong_ctx["owners"][0]["bodySha256"]=digest(wire(wrong_cap["bodies"][leaf_routes[1]]["content"]))
+for obj in (wrong_ctx,wrong_cap):
+    obj["mixedOwnedNotes"]["expectedNotesLaneSha256"]=digest(wire(wrong_lane))
+wrong_cap["contextSha256"]=digest(wire(wrong_ctx))
+need(g["parse_capsule"](wire(wrong_cap),digest(wire(wrong_cap)),digest(wire(wrong_ctx)),source_chapter=wrong_ctx)
+     ["mixedOwnedNotes"]==wrong_cap["mixedOwnedNotes"],"same-display role control did not reach source verification")
+try:
+    apply_case(mixed_title(wrong_ctx,wrong_cap,receipt_raw,model_raw))
+except ValueError as exc:
+    need("full native source Notes lane differs"==str(exc),str(exc))
+else:
+    raise AssertionError("accepted same-display repinned mixed Notes role")
+print("refused same-display repinned child Notes role",flush=True)
+
+# Grant objects are not a wire input, even if both caller hashes are recalculated.
+packet_raw, _, authority_raw, inputs=params
+import json
+bad_authority=json.loads(authority_raw)
+bad_packet=json.loads(packet_raw)
+for val in (bad_authority,bad_packet):
+    val["children"][1]["sourceNotes"]["grant"]=grant
+bad_authority=wire(bad_authority)
+bad_hash=digest(bad_authority)
+bad_packet["authoritySha256"]=bad_hash
+try:
+    apply_case((wire(bad_packet),bad_hash,bad_authority,inputs))
+except ValueError as exc:
+    need("wrong title child source Notes evidence profile"==str(exc),str(exc))
+else:
+    raise AssertionError("accepted caller-supplied grant object")
+print("refused externally encoded grant; legacy standalone and mixed title remain parse-only",flush=True)
