@@ -394,6 +394,55 @@ class ComposedPhysicalIngress(unittest.TestCase):
 
 
 class StyledPhysicalIngress(unittest.TestCase):
+    def test_scoped_styled_claims_do_not_transfer_or_upgrade_authority(self):
+        home, law, css, icon = (
+            "index.html", "statute/title-27/chapter-8/section-201/index.html",
+            "_astro/Fixture.css", "favicon.svg",
+        )
+        editorial = b"<p>Editorial wording stays exactly the same.</p>"
+        operative = b"<p>Operative fixture law.</p>"
+        before = (b"<div data-pagefind-body>" + operative + b"</div>"
+                  b'<div data-pagefind-ignore="all">' + editorial + b"</div>")
+        moved = (b"<div data-pagefind-body>" + operative + editorial + b"</div>"
+                 b'<div data-pagefind-ignore="all"></div>')
+        self.assertEqual(len(before), len(moved))
+        self.assertEqual(before.count(editorial), moved.count(editorial))
+
+        def entry(payload):
+            return {"bytes": len(payload), "sha256": digest(payload)}
+
+        context = "b" * 64
+        parts = {
+            "home": {"routes": {home: {"role": "home", "bindings": [], "file": entry(b"home")}}, "assets": {}},
+            "law": {"routes": {law: {"role": "statute", "bindings": [["fixture-owner", None]],
+                                     "file": entry(before)}}, "assets": {}},
+        }
+        plan = {**FIXED, "schema": "usct.reader-styled-physical/v1", "cap": 100_000,
+                "archiveSha256": "0" * 64, "partitions": parts,
+                "chrome": {"contextSha256": context, "assets": {
+                    css: {"role": "css", "file": entry(b"css")}, icon: {"role": "icon", "file": entry(b"icon")},
+                }, "edges": {home: [css, icon], law: [css, icon], css: [], icon: []}}}
+        claims = [{**FIXED, "id": k, "contextSha256": context, **deepcopy(p)} for k, p in parts.items()]
+        check = runpy.run_path(str(CLI))["typed_plan"]
+        self.assertEqual(check(plan, claims)[2], 1)
+
+        def reject(mutator, message):
+            changed = deepcopy(claims)
+            mutator(changed[1])
+            self.assertEqual(len(changed), len(claims))
+            self.assertEqual(set(changed[1]["routes"]), {law})
+            with self.assertRaisesRegex(ValueError, message):
+                check(plan, changed)
+
+        # This check is byte binding, not an HTML/index parser. The source-reviewed
+        # expected digest must stay independent; re-signing both would not prove lanes.
+        reject(lambda row: row["routes"][law].update(file=entry(moved)), "typed role, owner, fragment or member mismatch")
+        reject(lambda row: row["routes"][law].update(bindings=[["other-owner", None]]),
+               "typed role, owner, fragment or member mismatch")
+        reject(lambda row: row.update(contextSha256="c" * 64), "wrong shared chrome context")
+        reject(lambda row: row.update(recipe="d" * 64), "wrong edition or recipe")
+        reject(lambda row: row.update(evidence="non-serving-derived-view", layoutAdmission=True), "invalid manifest fields")
+
     def test_styled_cli(self):
         home, css, font = "index.html", "_astro/PrivateHead.abc12345.css", "_astro/sans.abc12345.woff2"
         law = "statute/title-26/chapter-1/section-109/index.html"
