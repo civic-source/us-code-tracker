@@ -529,5 +529,14 @@ test('versioned chapter requires exact staged declaration and mixed role grant',
   expect(run.error).toBeUndefined();
   expect(run.status, run.stderr).toBe(0);
   expect(run.stderr).toBe('');
-  expect(run.stdout.trim()).toBe('synthetic paired chapter scope, legacy, original-pin and grant negatives; no stage');
+  expect(run.stdout.trim().split('\n')).toEqual([
+    'synthetic paired chapter scope, legacy, original-pin and grant negatives; no stage',
+    'synthetic physical refused wrong-wrapper',
+    'synthetic physical refused out-of-lane',
+    'synthetic physical refused nonempty',
+    'synthetic physical refused duplicate',
+    'synthetic physical refused outer-minimized',
+    'synthetic physical quoted-empty accepted',
+    'synthetic physical minimized accepted',
+  ]);
 });
