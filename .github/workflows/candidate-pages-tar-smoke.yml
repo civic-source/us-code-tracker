@@ -1,0 +1,87 @@
+name: Candidate Pages TAR round trip
+on:
+  push:
+    branches: ['test/455-candidate-pages-tar-smoke']
+    paths:
+      - '.github/workflows/candidate-pages-tar-smoke.yml'
+      - 'scripts/tests/candidate-pages-artifact/candidate_pages_artifact.py'
+      - 'scripts/tests/candidate-pages-artifact/test_candidate_pages_artifact.py'
+permissions:
+  contents: read
+jobs:
+  upload-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      raw-sha256: ${{ steps.prepare.outputs.sha }}
+      raw-bytes: ${{ steps.prepare.outputs.bytes }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check and stage synthetic raw TAR
+        id: prepare
+        shell: bash
+        run: |
+          cd scripts/tests/candidate-pages-artifact
+          python3 -B -m unittest test_candidate_pages_artifact
+          python3 -B - <<'PY'
+          import os
+          from hashlib import sha256
+          from pathlib import Path
+          from tempfile import mkdtemp
+          from candidate_pages_artifact import prepare_candidate
+          from test_candidate_pages_artifact import make_tar
+
+          parent = Path(mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          raw = make_tar(b"body{color:#123}")
+          expected = sha256(raw).hexdigest()
+          source = parent / "input.tar"
+          source.write_bytes(raw)
+          selected = prepare_candidate(source, expected, parent)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"path={selected}", f"sha={expected}", f"bytes={len(raw)}", sep="\n", file=output)
+          PY
+      - name: Upload the selected file without repackaging it as a TAR
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: synthetic-candidate-pages-tar
+          path: ${{ steps.prepare.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+  download-fixture:
+    needs: upload-fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: synthetic-candidate-pages-tar
+          path: ${{ runner.temp }}/candidate-pages-download
+      - name: Verify downloaded inner TAR without unpacking
+        env:
+          RAW_SHA256: ${{ needs.upload-fixture.outputs.raw-sha256 }}
+          RAW_BYTES: ${{ needs.upload-fixture.outputs.raw-bytes }}
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import os, re, stat
+          from hashlib import sha256
+          from pathlib import Path
+
+          folder = Path(os.environ["RUNNER_TEMP"]) / "candidate-pages-download"
+          path = folder / "artifact.tar"
+          length = int(os.environ["RAW_BYTES"])
+          expected = os.environ["RAW_SHA256"]
+          if (set(folder.iterdir()) != {path} or not 0 < length <= 16384
+                  or not re.fullmatch("[0-9a-f]{64}", expected)):
+              raise SystemExit("invalid download roster or expected raw TAR metadata")
+          with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as inner:
+              observed = os.fstat(inner.fileno())
+              if not stat.S_ISREG(observed.st_mode) or observed.st_nlink != 1 or observed.st_size != length:
+                  raise SystemExit("invalid downloaded raw TAR file")
+              raw = inner.read(length + 1)
+          if len(raw) != length or sha256(raw).hexdigest() != expected:
+              raise SystemExit("downloaded inner TAR does not match selected raw bytes")
+          PY
