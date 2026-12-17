@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -473,4 +473,50 @@ for atoms, expected_tags in (
   expect(result.error).toBeUndefined();
   expect(result.stderr).toBe('');
   expect(result.status).toBe(0);
+});
+
+test('statutory Notes region requires the exact installed wrapper object', async () => {
+  const { transpileModule, ScriptTarget } = await import('typescript');
+  const rawLayout = readFileSync(new URL('../../apps/web/src/components/candidate/PrivateOwnerLayout.astro', import.meta.url), 'utf8');
+  const frontmatter = rawLayout.split('---')[1]!.replace(/^import .*;$/gm, '');
+  const compiled = transpileModule(frontmatter, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as
+    new (arg: string, body: string) => (astro: { props: unknown }) => Promise<void>;
+  const validate = new AsyncFunction('Astro', compiled);
+  const route = position.route;
+  const chapterRoute = 'browse/title-17/chapter-7/';
+  const member = 'a'.repeat(64);
+  const edition = 'pl-119-154';
+  const label = 'Statutory Notes and Related Subsidiaries';
+  const leaf = (text: string) => ({ text });
+  const fixtureNode = (tag: string, attrs: Record<string, string>, children: unknown[]) => ({ tag, attrs, children });
+  const wrapper = fixtureNode('section', { 'aria-label': label, id: id('6') }, [
+    fixtureNode('div', { 'data-note-role': 'statutoryNotes', id: id('7') }, [
+      fixtureNode('h3', {}, [fixtureNode('b', {}, [leaf(label)])]),
+    ]),
+    fixtureNode('div', { 'data-note-role': 'effectiveDate', id: id('8') }, [
+      fixtureNode('h4', {}, [leaf('Effective Date')]),
+      fixtureNode('p', {}, [leaf('Fixture date.')]),
+    ]),
+  ]);
+  const selected = { role: 'statute', owner: position.owner, identifier: position.identifier,
+    memberSha256: member, label: 'Fixture statute' };
+  const props = {
+    base: '/us-code-tracker/', edition, route, selected,
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+    readerFrame: 'capsule-chapter-statute-v1',
+    navigation: { edition, memberSha256: member, titleLabel: 'Title 17', chapterLabel: 'Chapter 7',
+      routes: { [chapterRoute]: { role: 'browse-chapter', links: [route] } } },
+    content: [
+      fixtureNode('h1', {}, [leaf('Fixture statute')]),
+      fixtureNode('p', {}, [leaf('Fixture operative words.')]),
+      fixtureNode('div', { 'data-editorial-lane': 'notes', 'data-pagefind-ignore': 'all' }, [wrapper]),
+    ],
+  };
+  // Stands in for an app-installed grant solely to exercise this gate; not source evidence.
+  const grant = { token: Symbol.for('usct.private-reader-app-owned-source-notes/v1'), position: 2, wrapper };
+  await expect(validate({ props: { ...props, sourceNotesWrapper: grant } })).resolves.toBeUndefined();
+  await expect(validate({ props })).rejects.toThrow('Incompatible editorial section role');
+  await expect(validate({ props: { ...props, sourceNotesWrapper: { ...grant, wrapper: { ...wrapper } } } }))
+    .rejects.toThrow('Unapproved source Notes wrapper placement');
 });
