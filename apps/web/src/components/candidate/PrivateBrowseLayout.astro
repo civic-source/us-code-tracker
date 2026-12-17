@@ -1,0 +1,135 @@
+---
+type Atom = { kind: 'text'; text: string } | { kind: 'ref'; href: string; text: string }
+  | { kind: 'date'; date: string; text: string } | { kind: 'quote'; origin: string; text: string };
+type Table = { id: string; headers: string[]; rows: Atom[][][] };
+type Note = { id: string; topic: string; role: 'crossHeading' | null; heading: string;
+  paragraphs?: Atom[][]; table?: Table };
+type Row = { role: 'browse-title' | 'browse-chapter' | 'statute'; label: string };
+type BrowseRow = Row & { heading: string; links: string[]; notesId: string | null; notes: 'title-crosswalk' | 'chapter-amendments' | 'none' };
+// Detached caller supplies separately authenticated route rows and source-derived Notes.
+// This component checks grammar and link roles; it does not certify model text or destination bytes.
+type Props = { base: string; edition: string; route: string; approved: { edition: string; memberSha256: string;
+  routes: Record<string, Row | BrowseRow> }; content: { id: string; notes: Note[] } | null };
+const { base, edition, route, approved, content } = Astro.props as Props;
+const exact = (v: unknown, keys: string) => v !== null && typeof v === 'object' && !Array.isArray(v)
+  && Object.keys(v).sort().join(',') === keys;
+function requireShape(ok: unknown, reason: string): asserts ok {
+  if (!ok) throw new Error('Private browse: ' + reason);
+}
+const label = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 240;
+const isTitle = /^browse\/(title-[a-z0-9]+)\/$/;
+const isChapter = /^browse\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/$/;
+const isStatute = /^statute\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/section-[a-z0-9–-]+\/$/;
+requireShape(exact(Astro.props, 'approved,base,content,edition,route') && base === '/us-code-tracker/'
+  && typeof edition === 'string' && /^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)
+  && exact(approved, 'edition,memberSha256,routes') && approved.edition === edition
+  && typeof approved.memberSha256 === 'string' && /^[0-9a-f]{64}$/.test(approved.memberSha256)
+  && typeof route === 'string' && route.length <= 120 && !!approved.routes
+  && Object.hasOwn(approved.routes, route), 'base, edition or route authority');
+const title = isTitle.exec(route);
+const chapter = isChapter.exec(route);
+const row = approved.routes[route] as BrowseRow;
+requireShape(exact(row, 'heading,label,links,notes,notesId,role') && label(row.label) && label(row.heading)
+  && ((title && row.role === 'browse-title' && row.notes === 'title-crosswalk')
+      || (chapter && row.role === 'browse-chapter' && (row.notes === 'chapter-amendments' || row.notes === 'none'))),
+'ownerless browse role');
+const linkSet = new Set<string>();
+requireShape(Array.isArray(row.links) && row.links.length > 0 && row.links.length <= 128, 'bounded links');
+const links = row.links.map(link => {
+  requireShape(typeof link === 'string' && link.length <= 120 && !linkSet.has(link)
+    && Object.hasOwn(approved.routes, link), 'distinct independently approved link');
+  linkSet.add(link);
+  const next = approved.routes[link];
+  const dest = title ? isChapter.exec(link) : isStatute.exec(link);
+  requireShape(!!dest && (title
+    ? exact(next, 'heading,label,links,notes,notesId,role') && next.role === 'browse-chapter' && dest[1] === title[1]
+    : exact(next, 'label,role') && next.role === 'statute' && dest[1] === chapter![1] && dest[2] === chapter![2])
+    && label(next.label), 'link ancestry or role');
+  return {href: base + link, label: next.label};
+});
+const ids = new Set<string>();
+const identify = (id: string) => {
+  requireShape(typeof id === 'string' && /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+    && !ids.has(id), 'distinct publisher note or table id');
+  ids.add(id);
+};
+let inlineCount = 0;
+const runs = (xs: Atom[], table = false) => {
+  requireShape(Array.isArray(xs) && xs.length > 0 && xs.length <= 32, 'bounded paragraph');
+  for (const x of xs) {
+    requireShape(++inlineCount <= 512 && typeof x?.text === 'string' && x.text.length > 0
+      && x.text.length <= 4096, 'bounded inline text');
+    switch (x.kind) {
+      case 'text': requireShape(exact(x, 'kind,text'), 'text atom');
+        break;
+      case 'ref': requireShape(exact(x, 'href,kind,text') && typeof x.href === 'string'
+        && /^\/us\/(?:act|pl|usc|stat)\/[A-Za-z0-9/–.,-]{1,200}$/.test(x.href), 'inert reference atom');
+        break;
+      case 'date': requireShape(!table && exact(x, 'date,kind,text') && typeof x.date === 'string'
+        && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && Number.isFinite(Date.parse(x.date))
+        && new Date(x.date).toISOString().slice(0, 10) === x.date, 'date atom');
+        break;
+      case 'quote': requireShape(!table && exact(x, 'kind,origin,text') && typeof x.origin === 'string'
+        && /^\/us\/(?:act|pl)\/[A-Za-z0-9/-]{1,200}$/.test(x.origin), 'editorial quotation atom');
+        break;
+      default: throw new Error('Private browse: unknown inline atom');
+    }
+  }
+};
+if (row.notes === 'none') {
+  requireShape(content === null && row.notesId === null, 'zero Notes requires explicit null content and authority');
+} else {
+requireShape(exact(content, 'id,notes') && content !== null && content.id === row.notesId && Array.isArray(content.notes), 'typed editorial content');
+identify(content.id);
+const topics = title ? ['editorialNotes','amendments','miscellaneous','statutoryNotes','codification','repeals']
+  : ['editorialNotes','amendments'];
+requireShape(content.notes.length === topics.length, 'complete note roster');
+for (const [i, n] of content.notes.entries()) {
+  const topic = topics[i];
+  const cross = topic === 'editorialNotes' || topic === 'statutoryNotes';
+  const crosswalk = topic === 'miscellaneous';
+  requireShape(exact(n, cross ? 'heading,id,role,topic' : crosswalk
+    ? 'heading,id,paragraphs,role,table,topic' : 'heading,id,paragraphs,role,topic')
+    && n.topic === topic && n.role === (cross ? 'crossHeading' : null) && label(n.heading), 'note topic or role');
+  identify(n.id);
+  if (cross) continue;
+  requireShape(Array.isArray(n.paragraphs) && n.paragraphs.length > 0
+    && n.paragraphs.length <= (topic === 'amendments' ? 8 : 1), 'note paragraph roster');
+  n.paragraphs.forEach(p => runs(p));
+  if (!crosswalk) continue;
+  const t = n.table!;
+  requireShape(exact(t, 'headers,id,rows') && Array.isArray(t.headers) && t.headers.length === 3
+    && t.headers.every(label) && new Set(t.headers.map(x => x.trim().toLowerCase())).size === 3 && Array.isArray(t.rows)
+    && t.rows.length > 0 && t.rows.length <= 32, 'unambiguous three-column crosswalk');
+  identify(t.id);
+  for (const cells of t.rows) {
+    requireShape(Array.isArray(cells) && cells.length === 3, 'rectangular crosswalk');
+    cells.forEach((cell, j) => {
+      runs(cell, true);
+      requireShape(cell.filter(x => x.kind === 'ref').length === (j === 1 ? 2 : 0), 'crosswalk locator placement');
+    });
+  }
+}
+}
+---
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8" /><meta name="robots" content="noindex,nofollow" />
+<meta name="base-url" content={base} /><meta name="candidate-edition" content={edition} /><title>{row.heading}</title>
+</head><body data-candidate-build="private-proof">
+<header><p>Private candidate. Not published or accepted.</p></header>
+<main><h1>{row.heading}</h1>
+<nav aria-label={title ? 'Chapters' : 'Sections'}><ol>{links.map(l => <li><a href={l.href}>{l.label}</a></li>)}</ol></nav>
+{content && <section id={content.id} aria-labelledby={content.id+'-heading'}><h2 id={content.id+'-heading'}>{title ? 'Title notes' : 'Chapter notes'}</h2>
+{content.notes.map(n => <div id={n.id} data-note-topic={n.topic} data-note-role={n.role ?? undefined}>
+{n.role === 'crossHeading' ? <h3><b>{n.heading}</b></h3> : <>
+<h4>{n.heading}</h4>{n.paragraphs!.map(p => <p id={n.table ? n.table.id+'-description' : undefined}>{p.map(x =>
+  x.kind === 'ref' ? <span data-source-locator={x.href}>{x.text}</span> : x.kind === 'date'
+    ? <time datetime={x.date}>{x.text}</time> : x.kind === 'quote'
+      ? <span class="editorial-quote" data-source-quote-origin={x.origin}>{x.text}</span> : x.text)}</p>)}
+{n.table && <table id={n.table.id} aria-describedby={n.table.id+'-description'}>
+<thead><tr>{n.table.headers.map(h => <th scope="col"><p><i>{h}</i></p></th>)}</tr></thead>
+<tbody>{n.table.rows.map(row => <tr>{row.map(cell => <td><p>{cell.map(x =>
+  x.kind === 'ref' ? <span data-source-locator={x.href}>{x.text}</span> : x.text)}</p></td>)}</tr>)}</tbody>
+</table>}
+</>}</div>)}
+</section>}</main></body></html>
