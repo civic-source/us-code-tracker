@@ -26,6 +26,8 @@ SHA256 = re.compile(r"[a-f0-9]{64}")
 ROUTE = re.compile(r"statute/title-[1-9][0-9]*/chapter-[1-9][0-9]*/section-[1-9][0-9]*/")
 BASE = "/us-code-tracker/"
 SCHEMA = "usct.private-reader-shard-capsule/v1"
+LETTERED_SCHEMA = "usct.private-reader-lettered-capsule/v1"
+LETTERED_ROUTE = re.compile(r"statute/title-27/chapter-[1-9][0-9]*/section-[1-9][0-9]*[a-z]/")
 COMPONENTS = (
     "src/components/ReaderStatuteBody.astro",
     "src/components/candidate/PrivateOwnerLayout.astro",
@@ -52,20 +54,22 @@ def wire(value):
                       allow_nan=False).encode()
 
 
-def parse_capsule(raw, expected, context):
+def parse_capsule(raw, expected, context, *, lettered=False):
     need(0 < len(raw) <= CAP and SHA256.fullmatch(expected) and digest(raw) == expected,
          "capsule byte envelope or independent pin mismatch")
     val = json.loads(raw)
     need(type(val) is dict and val.keys() == {"schema", "contextSha256", "partition", "releaseEligible", "bodies"}
          and wire(val) == raw, "noncanonical or unexpected capsule")
-    need(val["schema"] == SCHEMA and SHA256.fullmatch(context) and val["contextSha256"] == context
+    schema = LETTERED_SCHEMA if lettered else SCHEMA
+    grammar = LETTERED_ROUTE if lettered else ROUTE
+    need(val["schema"] == schema and SHA256.fullmatch(context) and val["contextSha256"] == context
          and val["releaseEligible"] is False and type(val["partition"]) is str
          and re.fullmatch(r"[a-z][a-z0-9-]{0,23}", val["partition"]), "not an admitted dry capsule")
     bodies = val["bodies"]
     need(type(bodies) is dict and 1 <= len(bodies) <= 64, "empty or oversized capsule")
     editions = set()
     for route, record in bodies.items():
-        need(len(route) <= 120 and ROUTE.fullmatch(route) and type(record) is dict
+        need(len(route) <= 120 and grammar.fullmatch(route) and type(record) is dict
              and record.get("route") == route and record.get("base") == BASE
              and type(record.get("edition")) is str and re.fullmatch(r"pl-[1-9][0-9]*-[1-9][0-9]*", record["edition"]),
              "unapproved capsule route or edition")
@@ -162,12 +166,13 @@ def main():
     p.add_argument("--capsule-sha256", required=True)
     p.add_argument("--context-sha256", required=True)
     p.add_argument("--scratch-dir", type=Path, required=True)
+    p.add_argument("--lettered-title27", action="store_true")
     args = p.parse_args()
     stage = None
     success = False
     try:
         raw = sys.stdin.buffer.read(CAP+1)
-        capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256)
+        capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256, lettered=args.lettered_title27)
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")

@@ -23,7 +23,7 @@ type Props = {
   route: string;
   peerRoute?: string;
   navigation?: Navigation;
-  readerFrame?: 'capsule-statute-v1';
+  readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1';
   selected: Entry;
   content: Content[];
   /** A trusted caller must supply the independently admitted route/owner map. */
@@ -42,13 +42,17 @@ const normalKeys = navigation
 if (!safeKeys(props, hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys)) {
   throw new Error('Unexpected candidate layout props');
 }
-const frameRoute = hasReaderFrame
-  ? /^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(route)
-  : null;
-if (hasReaderFrame && (props.readerFrame !== 'capsule-statute-v1' || !navigation
+const letteredFrame = props.readerFrame === 'capsule-lettered-statute-v1';
+const frameRoute = !hasReaderFrame || typeof route !== 'string' ? null : letteredFrame
+  ? /^statute\/title-(27)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*[a-z])\/$/.exec(route)
+  : /^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(route);
+if (hasReaderFrame && ((!letteredFrame && props.readerFrame !== 'capsule-statute-v1') || !navigation
     || selected?.role !== 'statute' || !frameRoute
+    || (letteredFrame && (typeof edition !== 'string' || typeof selected.owner !== 'string'
+      || typeof selected.memberSha256 !== 'string'))
     || selected.identifier !== `/us/usc/t${frameRoute[1]}/s${frameRoute[3]}`)) {
-  throw new Error('Reader frame requires an admitted numeric capsule statute');
+  throw new Error(letteredFrame ? 'Reader frame requires an admitted literal lettered statute'
+    : 'Reader frame requires an admitted numeric capsule statute');
 }
 if (base !== '/us-code-tracker/') throw new Error('Unexpected candidate Pages base');
 if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');
