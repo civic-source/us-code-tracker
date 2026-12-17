@@ -11,6 +11,7 @@ export function getStaticPaths() {
 
 const { input } = Astro.props;
 const frame = capsule.schema === "usct.private-reader-lettered-capsule/v1"
-  ? "capsule-lettered-statute-v1" : "capsule-statute-v1";
+  ? "capsule-lettered-statute-v1" : capsule.schema === "usct.private-reader-chapter-capsule/v1"
+  ? "capsule-chapter-statute-v1" : "capsule-statute-v1";
 ---
 <PrivateOwnerLayout {...input} readerFrame={frame} />
