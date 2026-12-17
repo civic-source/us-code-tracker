@@ -33,6 +33,7 @@ LETTERED_ROUTE = re.compile(r"statute/title-27/chapter-[1-9][0-9]*/section-[1-9]
 COMPONENTS = (
     "src/components/ReaderStatuteBody.astro",
     "src/components/candidate/PrivateOwnerLayout.astro",
+    "src/components/candidate/ContentNodes.astro",
 )
 CONFIG = """export default { base:'/us-code-tracker/', output:'static',
   trailingSlash:'always', compressHTML:true, build:{format:'directory'} };\n"""

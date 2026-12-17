@@ -95,3 +95,54 @@ test('sealed legal-only projection cannot accidentally emulate the full prior si
   expect(separate).toEqual(a);
   expect(()=>adaptIssuedLegalForest(two,proof)).toThrow(/Independently issued forest pin/);
 });
+
+test('dry capsule staging copies the native serializer in the exact app source roster', () => {
+  const fixture = String.raw`
+import runpy, sys, tempfile
+from pathlib import Path
+entry=Path(sys.argv[1])
+capsule=runpy.run_path(str(entry))
+app=entry.parents[1]/"apps/web"
+payload=b'{"releaseEligible":false}'
+child="src/components/candidate/ContentNodes.astro"
+shared={
+    "src/components/ReaderStatuteBody.astro",
+    "src/components/candidate/PrivateOwnerLayout.astro",
+    child,
+}
+mode_browse="src/components/candidate/PrivateBrowseLayout.astro"
+statute_route="src/pages/statute/[...slug].astro"
+browse_route="src/pages/browse/[...slug].astro"
+for chapter in (False, True):
+    with tempfile.TemporaryDirectory(prefix="capsule-component-roster-") as temp:
+        stage=Path(temp)
+        capsule["paths_for"](stage,payload,chapter=chapter)
+        copied=shared | ({mode_browse} if chapter else set())
+        paths=copied | {"package.json","astro.config.mjs","src/inputs/capsule.json",statute_route}
+        if chapter:
+            paths.add(browse_route)
+        files={p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
+        if child not in files:
+            raise ValueError("missing staged ContentNodes child")
+        if files != paths:
+            raise ValueError("unexpected dry capsule source roster: "+repr(sorted(files ^ paths)))
+        for path in copied:
+            if (stage/path).read_bytes() != (app/path).read_bytes():
+                raise ValueError("altered protected staged component: "+path)
+        if (stage/"src/inputs/capsule.json").read_bytes()!=payload:
+            raise ValueError("staging changed private capsule bytes")
+        if (stage/"astro.config.mjs").read_text()!=capsule["CONFIG"]:
+            raise ValueError("staging changed private capsule config")
+        if (stage/statute_route).read_bytes()!=(entry.parent/"private-reader-capsule-route.astro").read_bytes():
+            raise ValueError("staging changed statute route")
+        if chapter and (stage/browse_route).read_bytes()!=(entry.parent/"private-reader-capsule-browse-route.astro").read_bytes():
+            raise ValueError("staging changed browse route")
+`;
+  const run = spawnSync('python3', ['-I', '-B', '-c', fixture,
+    fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url))],
+  { encoding: 'utf8', timeout: 5000 });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toBe('');
+  expect(run.stderr).toBe('');
+});
