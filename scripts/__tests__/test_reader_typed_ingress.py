@@ -419,3 +419,112 @@ class StyledPhysicalIngress(unittest.TestCase):
             with self.subTest(why=why):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(why, result.stderr)
+
+
+class IndependentSourcePlacement(unittest.TestCase):
+    """Tiny real CLI, transport witness only. Not a source/legal fidelity claim."""
+
+    def execute(self, mutate=None, *, legacy=False, wrong_pin=False, wrong_chapter=False):
+        owner = "id7c9e5687-76cd-11f0-b8ae-e369934592a4"
+        held = "id00000001-0000-0000-0000-000000000000"
+        actual_stat = STAT.replace("chapter-1", "chapter-2") if wrong_chapter else STAT
+        raw = seal({actual_stat: BODY, BROWSE: BODY})
+        digest_entry = {"sha256": digest(BODY), "bytes": len(BODY)}
+        routes = {actual_stat: {"role": "statute", "bindings": [[owner, None]], "file": digest_entry},
+                  BROWSE: {"role": "browse", "bindings": [], "file": digest_entry}}
+        part = {"routes": routes, "assets": {}}
+        plan = {**FIXED, "schema": "usct.reader-partitions-physical/v1",
+                "archiveSha256": digest(raw), "cap": 100000, "partitions": {"title9": part}}
+        plan_raw = json.dumps(plan).encode()
+        claims = [{**FIXED, "id": "title9", **part}]
+        inventories = {}
+        def member(title, rows):
+            inv = {"schema": "usct.publisher-owner-inventory/v1", "release": "PL 119-154",
+                   "title": title, "sourceSha256": "b"*64, "records": [
+                       {"publisherId": r["owner"], "disposition": r["disposition"],
+                        "sourceStatus": r["sourceStatus"],
+                        "path": "statutes/title-9/chapter-1/section-2.md" if title == "9" else None} for r in rows]}
+            inventories[title] = json.dumps(inv).encode()
+            return {"memberSha256": "b"*64, "inventorySha256": digest(inventories[title]),
+                    "ownerCount": len(rows), "rows": rows}
+        scope = {"schema": "usct.reader-independent-source-placement/v1", "edition": FIXED["edition"],
+                 "sourceRecipe": FIXED["recipe"], "physicalPlanSha256": digest(plan_raw),
+                 "assetPolicy": "private-preindex-html-only", "ownerlessPaths": [BROWSE],
+                 "members": {"usc09.xml": member("9", [{"owner": owner, "disposition": "chapter",
+                    "sourceStatus": None, "route": actual_stat, "heldReason": None}]),
+                    "usc26.xml": member("26", [{"owner": held, "disposition": "chapterless", "sourceStatus": None,
+                        "route": None, "heldReason": "chapterless-routing-required"}])}}
+        if mutate:
+            mutate(scope)
+        scope_raw = json.dumps(scope).encode()
+        with TemporaryDirectory() as d:
+            paths = [Path(d) / name for name in ("plan", "claims", "archive", "sources")]
+            for path, content in zip(paths, (plan_raw, json.dumps(claims).encode(), raw, scope_raw), strict=True):
+                path.write_bytes(content)
+            for title, evidence in inventories.items():
+                (Path(d) / f"title-{title}.json").write_bytes(evidence)
+            cli = [sys.executable, "-BO", str(CLI), *map(str, paths[:3]), "--plan-sha256", digest(plan_raw)]
+            if not legacy:
+                cli += ["--source-placement", str(paths[3]), "--source-placement-sha256",
+                        "0"*64 if wrong_pin else digest(scope_raw),
+                        "--source-inventory-directory", d]
+            return subprocess.run(cli, capture_output=True, text=True, check=False)
+
+    def test_pins_joined_source_and_explicit_withhold_without_adoption(self):
+        positive = self.execute()
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        result = json.loads(positive.stdout)
+        self.assertEqual((result["sourceMembersDeclared"], result["sourceOwnersBound"], result["sourceOwnersHeld"]),
+                         (2, 1, 1))
+        self.assertFalse(result["sourceIdentityChecked"])
+        self.assertFalse(result["releaseEligible"])
+        legacy = self.execute(legacy=True)
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertNotIn("sourcePlacementScope", json.loads(legacy.stdout))
+
+    def test_rejects_forged_routes_scope_and_incompatible_shell(self):
+        def row(scope, name):
+            return scope["members"][name]["rows"][0]
+        reds = [
+            (None, True, "wrong independent plan digest"),
+            (lambda s: s.update(sourceRecipe="1"*64), False, "incompatible pinned source"),
+            (lambda s: s.update(ownerlessPaths=[]), False, "ownerless route closure"),
+            (lambda s: s["members"].pop("usc09.xml"), False, "unexpected/missing independently assigned"),
+            (lambda s: row(s, "usc26.xml").update(route=STAT), False, "held source owner"),
+            (lambda s: row(s, "usc09.xml").update(owner=row(s, "usc26.xml")["owner"]), False, "unreviewed or mismatched"),
+        ]
+        def moved_row(s):
+            a, b = s["members"]["usc09.xml"], s["members"]["usc26.xml"]
+            a["rows"][0], b["rows"][0] = b["rows"][0], a["rows"][0]
+            s["members"] = {"usc26.xml": b, "usc09.xml": a}
+
+        def whole_bucket(s):
+            a = s["members"]
+            a["usc09.xml"], a["usc26.xml"] = a["usc26.xml"], a["usc09.xml"]
+            s["members"] = {"usc26.xml": a["usc26.xml"], "usc09.xml": a["usc09.xml"]}
+
+        reds.extend([
+            (moved_row, False, "source member title/category does not own this route"),
+            (whole_bucket, False, "source member title/category does not own this route"),
+            (lambda s: s["members"].update({"usc05A.xml": s["members"].pop("usc09.xml")}),
+             False, "source member title/category does not own this route"),
+            (lambda s: row(s, "usc26.xml").update(disposition="range", heldReason="grouped-disposition-required"),
+             False, "held source owner cannot claim"),
+            (lambda s: row(s, "usc26.xml").update(disposition="range", heldReason="grouped-disposition-required",
+                                                 sourceStatus="repealed"),
+             False, "source owner ordinal or original disposition"),
+            (lambda s: s["members"]["usc26.xml"].update(inventorySha256="1"*64),
+             False, "wrong independent plan digest"),
+        ])
+        for mutation, wrong_pin, reason in reds:
+            with self.subTest(reason=reason):
+                result = self.execute(mutation, wrong_pin=wrong_pin)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(reason, result.stderr)
+
+    def test_same_title_reissued_wrong_chapter_refused(self):
+        result = self.execute(wrong_chapter=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("independent publisher chapter/section path does not own this route", result.stderr)
