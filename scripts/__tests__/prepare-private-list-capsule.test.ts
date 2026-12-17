@@ -541,7 +541,7 @@ test('versioned chapter requires exact staged declaration and mixed role grant',
   ]);
 });
 
-it('prepares an externally pinned title graph from individually valid chapter capsules', () => {
+test('prepares an externally pinned title graph from individually valid chapter capsules', () => {
   const fixture = fileURLToPath(new URL('./title-composition-fixture.py', import.meta.url));
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const out = spawnSync('python3', ['-I', '-B', fixture, collector], { encoding: 'utf8', timeout: 12_000 });
