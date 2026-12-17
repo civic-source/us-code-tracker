@@ -34,8 +34,11 @@ if (!safeKeys(props, navigation
   : 'approvedRoutes,base,content,edition,peerRoute,route,selected')) throw new Error('Unexpected candidate layout props');
 if (base !== '/us-code-tracker/') throw new Error('Unexpected candidate Pages base');
 if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');
+// The publisher's printed decimal is a literal source coordinate, not an alias.
+const decimalAppendix = (value: string) =>
+  /^appendix\/(pl-[1-9][0-9]*-[1-9][0-9]*)\/(title-18a\/criminal-procedure|title-28a\/civil-rules)\/rule-([1-9][0-9]{0,2}\.[1-9][0-9]{0,2})\/$/.exec(value);
 const pathFor = (value: string) => {
-  if (!/^[a-z0-9–]+(?:\/[a-z0-9–-]+)*\/$/.test(value) || value.startsWith(base.slice(1))) {
+  if ((!/^[a-z0-9–]+(?:\/[a-z0-9–-]+)*\/$/.test(value) && !decimalAppendix(value)) || value.startsWith(base.slice(1))) {
     throw new Error('Candidate route must be relative to the fixed Pages base');
   }
   return base + value;
@@ -48,6 +51,9 @@ const isPublisherHref = (value: string) => {
   return path.split('/').every(x => x && x !== '.' && x !== '..');
 };
 const check = (key: string, entry: Entry, trustedRow = false) => {
+  const decimal = decimalAppendix(key);
+  const decimalIdentifier = decimal ? (decimal[2] === 'title-28a/civil-rules'
+    ? '/us/usc/t28a/courtRules/Civil/rule' : '/us/usc/t18a/courtRules/Crim/rule') + decimal[3] : null;
   const keys = trustedRow ? 'externalHrefs,identifier,label,memberSha256,owner,role' : 'identifier,label,memberSha256,owner,role';
   const hasContext = trustedRow && !!entry && Object.hasOwn(entry, 'appendixContext');
   const hasPresentation = trustedRow && !!entry && Object.hasOwn(entry, 'presentation');
@@ -55,7 +61,8 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
   const expected = hasContext ? 'appendixContext,' + keyed : keyed;
   if (!safeKeys(entry, expected)
       || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.owner)
-      || !/^\/us\/usc\/[A-Za-z0-9/-]+$/.test(entry.identifier)
+      || (decimal ? entry.role !== 'appendix-rule' || entry.identifier !== decimalIdentifier
+        : !/^\/us\/usc\/[A-Za-z0-9/-]+$/.test(entry.identifier))
       || !/^[a-f0-9]{64}$/.test(entry.memberSha256) || typeof entry.label !== 'string'
       || !entry.label.trim() || entry.label.length > 240) throw new Error('Invalid typed source owner');
   switch (entry.role) {
@@ -67,12 +74,13 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
       break;
     case 'appendix-rule':
       if (!key.startsWith('appendix/' + edition + '/')
-          || !/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key)) {
+          || (!/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key) && !decimal)) {
         throw new Error('Invalid candidate appendix route or edition');
       }
       if (trustedRow) {
         const ownerRow = entry as ApprovedEntry;
-        const family = /^appendix\/[^/]+\/(title-18a\/criminal-procedure|title-28a\/civil-rules)\/rule-([a-z0-9-]+)\/$/.exec(key);
+        const family = decimal ? [key, decimal[2], decimal[3]]
+          : /^appendix\/[^/]+\/(title-18a\/criminal-procedure|title-28a\/civil-rules)\/rule-([a-z0-9-]+)\/$/.exec(key);
         const context = ownerRow.appendixContext;
         if (!family && hasContext) throw new Error('Unsupported appendix context family');
         if (family) {

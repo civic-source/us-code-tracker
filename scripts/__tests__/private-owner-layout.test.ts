@@ -260,3 +260,51 @@ describe('publisher rule-set context on an approved route', () => {
     expect(errors.map(row => row.error)).toEqual(negatives.map(([, error]) => error));
   });
 });
+
+describe('literal printed decimal appendix rules', () => {
+  it('admits exact Civil and Criminal 4.1 without inventing an alternate URL', () => {
+    const criminalPoint = 'appendix/pl-119-154/title-18a/criminal-procedure/rule-4.1/';
+    const civilPoint = 'appendix/pl-119-154/title-28a/civil-rules/rule-4.1/';
+    // Identity-only publisher facts from pinned PL119-154; law text stays in the detached readback.
+    const civil = { ...caseRows[appendix], owner: 'id9f399d6c-f24e-11f1-9014-adf3bfa43731',
+      identifier: '/us/usc/t28a/courtRules/Civil/rule4.1', label: 'Civil Rule 4.1' };
+    const crim = { ...caseRows[criminal], owner: 'id99d749e3-f24e-11f1-841c-9e54cabf3cf6',
+      identifier: '/us/usc/t18a/courtRules/Crim/rule4.1', label: 'Criminal Rule 4.1' };
+    const routes = {
+      [civilPoint]: { ...civil, externalHrefs: [],
+        appendixContext: { ...civilContext, owner: 'id9f3271f8-f24e-11f1-9014-adf3bfa43731' } },
+      [criminalPoint]: { ...crim, externalHrefs: [], appendixContext: criminalContext },
+    };
+    const good = { base, edition, route: civilPoint, peerRoute: criminalPoint, selected: civil, approvedRoutes: routes, content };
+    const other = { ...good, route: criminalPoint, peerRoute: civilPoint, selected: crim };
+    const alias = (spelling: string) => {
+      const route = civilPoint.replace('rule-4.1/', 'rule-' + spelling + '/');
+      const row = { ...civil, identifier: '/us/usc/t28a/courtRules/Civil/rule' + spelling };
+      return { ...good, route, selected: row, approvedRoutes: { ...routes, [route]: { ...routes[civilPoint], ...row } } };
+    };
+    const negatives = [
+      ...['0.1', '4.0', '04.1', '4.01', '4..1', '4%2e1'].map(spelling =>
+        [alias(spelling), 'Candidate route must be relative to the fixed Pages base'] as const),
+      [{ ...good, route: base.slice(1) + civilPoint }, 'Candidate route must be relative to the fixed Pages base'],
+      [{ ...good, route: civilPoint.replace('4.1', '4.2') }, 'Missing independently approved route'],
+      [{ ...good, selected: { ...civil, identifier: civil.identifier.replace('4.1', '4.2') } }, 'Invalid typed source owner'],
+      [{ ...good, selected: { ...civil, identifier: crim.identifier } }, 'Invalid typed source owner'],
+      [{ ...good, selected: { ...civil, memberSha256: crim.memberSha256 } }, 'Candidate route and source owner mismatch'],
+      [{ ...good, edition: 'pl-119-142' }, 'Invalid candidate appendix route or edition'],
+    ] as const;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
+      input: JSON.stringify({ source, cases: [good, other, ...negatives.map(([test]) => test)],
+        web: fileURLToPath(new URL('package.json', web)) }) });
+    expect(result.status, result.stderr).toBe(0);
+    const [renderCivil, renderCrim, ...bad] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+    expect(renderCivil?.html).toContain(`data-served-path="${base}${civilPoint}"`);
+    expect(renderCivil?.html).toContain(`href="${base}${criminalPoint}"`);
+    expect(renderCivil?.html).toContain(`data-publisher-identifier="${civil.identifier}"`);
+    expect(renderCivil?.html).toContain(`data-source-sha256="${civil.memberSha256}"`);
+    expect(renderCivil?.html).toContain('data-source-context-owner="id9f3271f8-f24e-11f1-9014-adf3bfa43731"');
+    expect(renderCrim?.html).toContain(`data-served-path="${base}${criminalPoint}"`);
+    expect(renderCrim?.html).toContain(`href="${base}${civilPoint}"`);
+    expect(renderCrim?.html).not.toContain('data-source-context-owner');
+    expect(bad.map(row => row.error)).toEqual(negatives.map(([, error]) => error));
+  });
+});
