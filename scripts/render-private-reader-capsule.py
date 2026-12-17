@@ -70,7 +70,8 @@ def chapter_context(path, expected):
         "schema", "edition", "memberSha256", "titleId", "chapterId", "chapterIdentifier",
         "heading", "chapterNotes", "owners"
     } and model["schema"] in ("usct.private-reader-chapter-authority/v1",
-                              "usct.private-reader-chapter-authority/v2"),
+                              "usct.private-reader-chapter-authority/v2",
+                              "usct.private-reader-chapter-authority/v3"),
          "invalid private chapter authority")
     return model
 
@@ -85,9 +86,24 @@ def chapter_browse(capsule, source):
     match = re.fullmatch(r"browse/title-([1-9][0-9]*)/chapter-([1-9][0-9]*)/", path) if type(path) is str else None
     need(match is not None and len(path) <= 120, "invalid private chapter path")
     title, ch = match.groups()
-    need(source["chapterIdentifier"] == f"/us/usc/t{title}/ch{ch}"
-         and source["chapterNotes"] is None and browse["content"] is None,
-         "unproved publisher chapter parent or chapter Notes")
+    need(source["chapterIdentifier"] == f"/us/usc/t{title}/ch{ch}", "unproved publisher chapter parent")
+    chapter_notes = source["chapterNotes"]
+    content = browse["content"]
+    notes_role, notes_id = "none", None
+    if source["schema"] == "usct.private-reader-chapter-authority/v3":
+        need(type(chapter_notes) is dict and chapter_notes.keys() == {"role", "id", "notesIds", "contentSha256"}
+             and chapter_notes["role"] == "chapter-amendments"
+             and type(content) is dict and content.keys() == {"id", "notes"}
+             and content["id"] == chapter_notes["id"] and digest(wire(content)) == chapter_notes["contentSha256"]
+             and type(content["notes"]) is list and len(content["notes"]) == 2
+             and all(type(note) is dict for note in content["notes"])
+             and [note.get("id") for note in content["notes"]] == chapter_notes["notesIds"]
+             and len(set(map(str, [content["id"], *chapter_notes["notesIds"]]))) == 3,
+             "unproved complete publisher chapter Notes")
+        notes_role, notes_id = chapter_notes["role"], chapter_notes["id"]
+        chapter_note_events(content)
+    else:
+        need(chapter_notes is None and content is None, "unproved publisher chapter Notes")
     is_uuid = lambda v: type(v) is str and bool(re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", v))
     sha = source["memberSha256"]
     edition = source["edition"]
@@ -96,7 +112,7 @@ def chapter_browse(capsule, source):
          and type(sha) is str and SHA256.fullmatch(sha) and type(heading) is str
          and 0 < len(heading.strip()) <= 240 and browse["base"] == BASE and browse["edition"] == edition,
          "invalid source chapter identity or heading")
-    split_label = source["schema"] == "usct.private-reader-chapter-authority/v2"
+    split_label = source["schema"] != "usct.private-reader-chapter-authority/v1"
     owner_keys = {"route", "owner", "identifier", "label", "bodySha256", "hold", "sourceStatus", "disposition"}
     if split_label:
         owner_keys.add("browseLabel")
@@ -152,7 +168,7 @@ def chapter_browse(capsule, source):
                  "chapter owner registry does not match independent roster")
     browse_rows = {r: {"role": "statute", "label": labels[r]} for r in ordered}
     browse_rows[path] = {"role": "browse-chapter", "label": nav["chapterLabel"], "heading": heading,
-                         "links": ordered, "notes": "none", "notesId": None}
+                         "links": ordered, "notes": notes_role, "notesId": notes_id}
     need(browse["approved"] == {"edition": edition, "memberSha256": sha, "routes": browse_rows},
          "wrong ordered browse roster or publisher chapter role")
     return ordered
@@ -253,9 +269,12 @@ class ChapterGraphPage(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self, raw, *, plain_nav_labels=False):
+    def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None):
         super().__init__(convert_charrefs=True)
         self.plain_nav_labels = plain_nav_labels
+        self.chapter_note_id = chapter_note_id
+        self.note_events = []
+        self.note_depth = None
         self.stack = []
         self.nav = []
         self.links = []
@@ -296,6 +315,16 @@ class ChapterGraphPage(HTMLParser):
         nodes = [t for t, _ in self.stack]
         need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
              "chapter browse navigation requires a direct text link label")
+        if self.chapter_note_id is not None and a.get("id") == self.chapter_note_id:
+            need(self.note_depth is None and not self.note_events and tag == "section"
+                 and nodes == ["html", "body", "main"], "wrong chapter Notes document parent")
+            self.note_depth = len(self.stack)
+        if self.chapter_note_id is not None and self.note_depth is None:
+            need(not {"data-note-topic", "data-note-role", "data-source-locator", "data-editorial-notes"} & a.keys(),
+                 "publisher chapter Notes marker outside authenticated region")
+        if self.note_depth is not None:
+            need(not hidden and tag not in self.VOID and tag != "a", "hidden or active chapter Notes content")
+            self.note_events.append(("start", tag, a))
         if tag == "main":
             need(nodes == ["html", "body"] and not hidden, "chapter main is not a visible document child")
             self.mains += 1
@@ -329,6 +358,8 @@ class ChapterGraphPage(HTMLParser):
             self.stack.append((tag, a))
 
     def handle_data(self, data):
+        if self.note_depth is not None:
+            self.note_events.append(("text", data))
         if any(tag == "a" for tag, _ in self.stack):
             self.link_labels[-1].append(data)
         if any(tag == "h1" for tag, _ in self.stack):
@@ -337,12 +368,88 @@ class ChapterGraphPage(HTMLParser):
     def handle_endtag(self, tag):
         need(tag not in self.VOID and self.stack and self.stack[-1][0] == tag, "unbalanced chapter output")
         self.stack.pop()
+        if self.note_depth is not None:
+            self.note_events.append(("end", tag))
+            if len(self.stack) == self.note_depth:
+                self.note_depth = None
+
+
+def note_events(events):
+    result = []
+    for event in events:
+        if event[0] == "text" and result and result[-1][0] == "text":
+            result[-1] = ("text", result[-1][1] + event[1])
+        else:
+            result.append(event)
+    return [("text", " ".join(x[1].split())) if x[0] == "text" else x
+            for x in result if x[0] != "text" or x[1].strip()]
+
+
+def chapter_note_events(content):
+    """Expected semantic events of the existing ownerless chapter-amendments template."""
+    out = []
+    def emit(tag, attrs, content):
+        out.append(("start", tag, attrs))
+        content()
+        out.append(("end", tag))
+
+    def text(value):
+        need(type(value) is str and bool(value), "invalid chapter Notes text")
+        out.append(("text", value))
+
+    def identity(value):
+        need(type(value) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value),
+             "invalid publisher chapter Notes identity")
+        return value
+
+    def paras(groups):
+        need(type(groups) is list and 1 <= len(groups) <= 8, "bad chapter Notes paragraph roster")
+        def atoms(group):
+            need(type(group) is list and 1 <= len(group) <= 32, "bad chapter Notes paragraph")
+            for x in group:
+                need(type(x) is dict and type(x.get("text")) is str, "bad chapter Notes atom")
+                if x.get("kind") == "text" and x.keys() == {"kind", "text"}:
+                    text(x["text"])
+                elif x.get("kind") == "ref" and x.keys() == {"kind", "text", "href"}:
+                    need(type(x["href"]) is str and re.fullmatch(r"/us/(?:act|pl|usc|stat)/[A-Za-z0-9/–.,-]{1,200}", x["href"]),
+                         "bad inert chapter Notes reference")
+                    emit("span", {"data-source-locator": x["href"]}, lambda: text(x["text"]))
+                elif x.get("kind") == "date" and x.keys() == {"kind", "text", "date"}:
+                    need(type(x["date"]) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", x["date"]),
+                         "bad chapter Notes date")
+                    from datetime import date
+                    need(date.fromisoformat(x["date"]).isoformat() == x["date"], "bad chapter Notes date")
+                    emit("time", {"datetime": x["date"]}, lambda: text(x["text"]))
+                else:
+                    raise Refused("unsupported chapter Notes atom")
+        for group in groups:
+            emit("p", {}, lambda: atoms(group))
+
+    s = identity(content["id"])
+    heading = s + "-heading"
+    first, second = content["notes"]
+    need(first.keys() == {"id", "heading", "topic", "role"}
+         and second.keys() == first.keys() | {"paragraphs"} and first["topic"] == "editorialNotes"
+         and first["role"] == "crossHeading" and second["topic"] == "amendments" and second["role"] is None,
+         "wrong ordered chapter Notes roles")
+    def inside():
+        emit("h2", {"id": heading}, lambda: text("Chapter notes"))
+        emit("div", {"id": identity(first["id"]), "data-note-topic": first["topic"], "data-note-role": first["role"]},
+             lambda: emit("h3", {}, lambda: emit("b", {}, lambda: text(first["heading"]))))
+        def amendment():
+            emit("h4", {}, lambda: text(second["heading"]))
+            paras(second["paragraphs"])
+        emit("div", {"id": identity(second["id"]), "data-note-topic": second["topic"]}, amendment)
+    emit("section", {"id": s, "aria-labelledby": heading}, inside)
+    return note_events(out)
 
 
 def check_chapter_output(raw, route, capsule):
     browse = capsule["browse"]
     path = browse["route"]
-    page = ChapterGraphPage(raw, plain_nav_labels=route == path)
+    chapter_notes = browse["content"] if route == path else None
+    page = ChapterGraphPage(raw, plain_nav_labels=route == path,
+                            chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None)
     need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
     need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
     if route == path:
@@ -353,6 +460,11 @@ def check_chapter_output(raw, route, capsule):
              and ["".join(parts) for parts in page.link_labels] ==
                  [browse["approved"]["routes"][r]["label"] for r in roster],
              "wrong chapter browse role, label or ordered graph")
+        if chapter_notes is not None:
+            wanted = chapter_note_events(chapter_notes)
+            need(note_events(page.note_events) == wanted and page.ids ==
+                 {event[2]["id"] for event in wanted if event[0] == "start" and "id" in event[2]},
+                 "wrong visible publisher chapter Notes identity, ordered atoms or scope")
         return
     row = capsule["bodies"][route]
     source = row["selected"]

@@ -198,6 +198,86 @@ class ChapterGate(unittest.TestCase):
         with self.assertRaisesRegex(F["Refused"], "wrong chapter browse role"):
             checker(raw.replace('</main>', attached + '</main>').encode(), START, c)
 
+    def chapter_amendments_fixture(self):
+        c, source = fixture()
+        source["schema"] = "usct.private-reader-chapter-authority/v3"
+        for n, row in enumerate(source["owners"], 401):
+            route = row["route"]
+            body = c["bodies"][route]
+            row["label"], row["browseLabel"] = "Scope", f"§ {n}. Scope"
+            body["selected"]["label"] = body["approvedRoutes"][route]["label"] = row["label"]
+            c["browse"]["approved"]["routes"][route]["label"] = row["browseLabel"]
+        one, two, three = id_(500), id_(501), id_(502)
+        notes = {"id":one, "notes":[
+            {"id":two,"heading":"Editorial Notes","topic":"editorialNotes","role":"crossHeading"},
+            {"id":three,"heading":"Amendments","topic":"amendments","role":None,"paragraphs":[[
+                {"kind":"date","date":"2022-03-03","text":"Mar. 3, 2022"},
+                {"kind":"text","text":" See "},
+                {"kind":"ref","href":"/us/pl/117/90/s2/b/2/A","text":"Pub. L. 117–90, § 2(b)(2)(A)"},
+            ]]}
+        ]}
+        source["chapterNotes"] = {"role":"chapter-amendments","id":one,"notesIds":[two,three],"contentSha256":sha(wire(notes))}
+        c["browse"]["content"] = notes
+        c["browse"]["approved"]["routes"][START].update(notes="chapter-amendments", notesId=one)
+        c["contextSha256"] = sha(wire(source))
+        def validate_inputs():
+            self.assertEqual(parse(c, source), c)
+            for mutator in (
+                lambda x: x["browse"].update(content=None),
+                lambda x: x["browse"]["content"].update(id=id_(503)),
+                lambda x: x["browse"]["content"]["notes"].reverse(),
+                lambda x: x["browse"]["content"]["notes"][1]["paragraphs"][0][2].update(kind="link"),
+            ):
+                mutant = copy.deepcopy(c)
+                mutator(mutant)
+                with self.assertRaisesRegex(F["Refused"], "unproved complete publisher chapter Notes"):
+                    parse(mutant, source)
+        raw = (f'<!DOCTYPE html><html><head><meta name="candidate-edition" content="pl-119-154">'
+               f'<meta name="robots" content="noindex,nofollow"></head><body><main><h1>Scoped chapter</h1>'
+               f'<nav aria-label="Sections">'
+               f'<ol><li><a href="{BASE}{ROUTES[0]}">§ 401. Scope</a></li>'
+               f'<li><a href="{BASE}{ROUTES[1]}">§ 402. Scope</a></li></ol></nav>'
+               f'<section id="{one}" aria-labelledby="{one}-heading"><h2 id="{one}-heading">Chapter notes</h2>'
+               f'<div id="{two}" data-note-topic="editorialNotes" data-note-role="crossHeading">'
+               f'<h3><b>Editorial Notes</b></h3></div><div id="{three}" data-note-topic="amendments"><h4>Amendments</h4>'
+               f'<p><time datetime="2022-03-03">Mar. 3, 2022</time> See '
+               f'<span data-source-locator="/us/pl/117/90/s2/b/2/A">Pub. L. 117–90, § 2(b)(2)(A)</span>'
+               f'</p></div></section></main></body></html>')
+        return c, source, raw, (one, two, three), validate_inputs
+
+    def test_ownerless_authored_chapter_amendments_exact_role_and_readback(self):
+        c, _, raw, (one, two, three), validate_inputs = self.chapter_amendments_fixture()
+        validate_inputs()
+        F["check_chapter_output"](raw.encode(), START, c)
+        for before, after in (
+            (f'id="{two}"', f'id="{id_(503)}"'),
+            ('data-note-topic="amendments"', 'data-note-topic="effectiveDate"'),
+            ('datetime="2022-03-03"', 'datetime="2022-03-04"'),
+            ('/s2/b/2/A', '/s2/b/2/B'),
+            ('<div id="'+three, '<div data-pagefind-body id="'+three),
+            ('<p>', '<p hidden>'),
+        ):
+            with self.subTest(after=after), self.assertRaises(F["Refused"]):
+                F["check_chapter_output"](raw.replace(before, after).encode(), START, c)
+        note = '<span data-source-locator="/us/pl/117/90/s2/b/2/A">Pub. L. 117–90, § 2(b)(2)(A)</span>'
+        for bad in (raw.replace(note, ''), raw.replace(note, '<a href="#'+one+'">Pub. L. 117–90, § 2(b)(2)(A)</a>'),
+                    raw.replace(note,'').replace('<p>','<p>'+note)):
+            with self.assertRaises(F["Refused"]):
+                F["check_chapter_output"](bad.encode(), START, c)
+
+    def test_authored_chapter_rejects_extra_editorial_marker_sibling(self):
+        c, _, raw, _, _ = self.chapter_amendments_fixture()
+        verify = F["check_chapter_output"]
+        verify(raw.encode(), START, c)
+        for marker in ('data-note-topic="amendments"', 'data-note-role="crossHeading"',
+                       'data-source-locator="/us/pl/117/90/s2/b/2/A"', 'data-editorial-notes=""'):
+            sibling = f'<div {marker}>Extra source-looking note.</div>'
+            for before in ('<section ', '</main>'):
+                with self.subTest(marker=marker, before=before), self.assertRaisesRegex(
+                    F["Refused"], "Notes marker outside authenticated region"
+                ):
+                    verify(raw.replace(before, sibling + before, 1).encode(), START, c)
+
     def test_retains_original_route_factory_and_stages_browse_only_in_scope(self):
         c, s = fixture()
         self.assertEqual(parse(c, s), c)
