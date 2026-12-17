@@ -8,7 +8,7 @@ const heading = '<heading class="centered smallCaps">Derivation</heading>';
 const wrapper = `<notes type="uscNote" id="${id(4)}"><note id="${id(5)}" topic="derivation" style="-uslm-lc:I74">${heading}<p class="indent0" style="-uslm-lc:I21">From <ref href="/us/act/1947-07-30/ch392/s1">Act</ref>, <ref href="/us/stat/61/669">61 Stat. 669</ref>.</p></note></notes>`;
 const xml = (notes = wrapper): string => `<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0" identifier="/us/usc/t9"><meta><docPublicationName>Online@119-154</docPublicationName></meta><main><title id="${id(1)}" identifier="/us/usc/t9"><num value="9">9</num><chapter id="${id(2)}" identifier="/us/usc/t9/ch1"><num value="1">1</num><section id="${id(3)}" identifier="/us/usc/t9/s1"><num value="1">1</num><heading>Title</heading><content>Operative body.</content>${notes}</section></chapter></title></main></uscDoc>`;
 
-function trace(document: string, mode: 'complete' | 'default' | 'wrong' | 'mixed' | 'extra' = 'complete') {
+function trace(document: string, mode: 'complete' | 'default' | 'wrong' | 'mixed' | 'extra' = 'complete', expectedNotes?: unknown[]) {
   const sourceSha256 = sha(document);
   const options = { title: '9', release: 'PL 119-154', generatedAt: '2026-12-17T00:00:00.000Z', sourceSha256 };
   const inventory = JSON.stringify({ schema: 'usct.publisher-owner-inventory/v1', title: '9',
@@ -16,7 +16,7 @@ function trace(document: string, mode: 'complete' | 'default' | 'wrong' | 'mixed
       chapterIdentifier:'/us/usc/t9/ch1',label:'1',sourceStatus:null,disposition:'chapter',members:null,
       path:'statutes/title-9/chapter-1/section-1.md'}] });
   const model = { owner:id(3), identifier:'/us/usc/t9/s1', edition:options.release, memberSha256:sourceSha256,
-    chapterIdentifier:'/us/usc/t9/ch1', chapterId:id(2), wrapper:id(4), notes:[{
+    chapterIdentifier:'/us/usc/t9/ch1', chapterId:id(2), wrapper:id(4), notes:expectedNotes ?? [{
       id:id(5),topic:'derivation',publisherRole:null,heading:{level:3,text:'Derivation',strong:false},paragraph:[
         {kind:'text',text:'From '},{kind:'locator',locator:'/us/act/1947-07-30/ch392/s1',text:'Act'},
         {kind:'text',text:', '},{kind:'locator',locator:'/us/stat/61/669',text:'61 Stat. 669'},{kind:'text',text:'.'},
@@ -64,5 +64,41 @@ describe('ordered complete Notes in the actual title admission entry', () => {
     ['duplicate publisher ID', wrapper.replace(id(5),id(4))],
   ])('refuses %s even after title and inventory pins are refreshed', (_name, edited) => {
     expect(trace(xml(edited)).result).toMatchObject({ok:false});
+  });
+});
+
+describe('complete ordered editorial quote source profile', () => {
+  const outer = '<ref href="/us/pl/117/90/s3">Pub. L. 117–90</ref>, <date date="2022-03-03">Mar. 3, 2022</date>, <ref href="/us/stat/136/28">136 Stat. 28</ref>, provided that: ';
+  const quote = '<quotedContent origin="/us/pl/117/90/s3">“Language <ref href="/us/usc/t9/s1">section 1</ref> before <date date="2022-03-03">Mar. 3, 2022</date>.”</quotedContent>';
+  const intro = '<heading class="centered smallCaps">Effective Date</heading>';
+  const quoteNotes = (p: string) => `<notes type="uscNote" id="${id(4)}"><note id="${id(5)}" style="-uslm-lc:I74" role="crossHeading" topic="statutoryNotes"><heading class="centered"><b>Statutory Notes</b></heading></note><note id="${id(6)}" style="-uslm-lc:I74" topic="effectiveDate">${intro}<p>${p}</p></note></notes>`;
+  const expected = [
+    { id:id(5), topic:'statutoryNotes', publisherRole:'crossHeading', heading:{level:3,text:'Statutory Notes',strong:true}, paragraph:null },
+    { id:id(6), topic:'effectiveDate', publisherRole:null, heading:{level:4,text:'Effective Date',strong:false}, paragraph:[
+      {kind:'locator',locator:'/us/pl/117/90/s3',text:'Pub. L. 117–90'},{kind:'text',text:', '},
+      {kind:'date',iso:'2022-03-03',text:'Mar. 3, 2022'},{kind:'text',text:', '},
+      {kind:'locator',locator:'/us/stat/136/28',text:'136 Stat. 28'},{kind:'text',text:', provided that: '},
+      {kind:'quote',origin:'/us/pl/117/90/s3',children:[
+        {kind:'text',text:'“Language '},{kind:'locator',locator:'/us/usc/t9/s1',text:'section 1'},{kind:'text',text:' before '},
+        {kind:'date',iso:'2022-03-03',text:'Mar. 3, 2022'},{kind:'text',text:'.”'},
+      ]},{kind:'text',text:'\n'},
+    ] },
+  ];
+  it('binds original ordered quote and inner inert source atoms through the whole wrapper entry', () => {
+    const { result, model } = trace(xml(quoteNotes(outer+quote+'\n')), 'complete', expected);
+    expect(result).toMatchObject({ok:true,value:{orderedNotes:[{status:'complete',document:model}]}});
+  });
+  it.each([
+    ['classless arbitrary text', 'Language only'],
+    ['quote before publication', quote+outer+'\n'],
+    ['same text with ref relocated outside', outer+quote.replace('<ref href="/us/usc/t9/s1">section 1</ref>', 'section 1')+'<ref href="/us/usc/t9/s1">section 1</ref>\n'],
+    ['other origin', outer+quote.replace('origin="/us/pl/117/90/s3"','origin="/us/pl/117/90/s4"')+'\n'],
+    ['same printed date, wrong machine date', outer+quote.replace('date="2022-03-03"','date="2022-03-04"')+'\n'],
+    ['same printed reference, wrong locator', outer+quote.replace('/us/usc/t9/s1','/us/usc/t9/s2')+'\n'],
+    ['foreign quote', outer+quote.replace('<quotedContent ', '<quotedContent xmlns="urn:foreign" ')+'\n'],
+    ['same grammar, different visible text', outer+quote.replace('Language','Different language')+'\n'],
+    ['authored tail omitted', outer+quote],
+  ])('refuses %s in real trace with repinned raw document', (_label, para) => {
+    expect(trace(xml(quoteNotes(para)), 'complete', expected).result).toMatchObject({ok:false});
   });
 });

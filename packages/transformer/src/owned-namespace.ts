@@ -87,7 +87,7 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 }
 
 
-const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date']);
+const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date', 'quotedContent']);
 export type TypedOwnerNamespaceScope =
   | { profile: 'notice'; owner: string }
   | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }

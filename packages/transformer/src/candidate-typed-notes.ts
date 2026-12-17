@@ -13,10 +13,12 @@ const INERT_OLRC_STYLESHEET = '<?xml-stylesheet type="text/css" href="usctitle.c
 
 type Obj = Record<string, unknown>;
 type Element = { children: unknown[]; attrs: Record<string, string> };
-export type CandidateNoteRun =
+type LiteralNoteRun =
   | { kind: 'text'; text: string }
   | { kind: 'date'; iso: string; text: string }
   | { kind: 'locator'; locator: string; text: string };
+export type CandidateNoteRun = LiteralNoteRun
+  | { kind: 'quote'; origin: string; children: LiteralNoteRun[] };
 export type CandidateNote = {
   id: string;
   topic: 'derivation' | 'statutoryNotes' | 'effectiveDate';
@@ -165,6 +167,67 @@ function inline(p: Element, derivation: boolean): CandidateNoteRun[] {
   return runs;
 }
 
+function sourceDate(node: unknown): LiteralNoteRun & { kind: 'date' } {
+  const leaf = element(node, 'date'), iso = leaf.attrs['@_date'] ?? '';
+  attr(leaf, { '@_date': iso });
+  need(locateDate(iso), 'invalid printed note date');
+  return { kind: 'date', iso, text: literal(leaf.children) };
+}
+
+function sourceLocator(node: unknown, family: 'pl' | 'stat' | 'usc'): LiteralNoteRun & { kind: 'locator' } {
+  const leaf = element(node, 'ref'), locator = leaf.attrs['@_href'] ?? '';
+  attr(leaf, { '@_href': locator });
+  const pattern = {
+    pl: /^\/us\/pl\/\d+\/\d+\/s\d+$/,
+    stat: /^\/us\/stat\/\d+\/\d+$/,
+    usc: /^\/us\/usc\/t\d+\/s\d+[a-z]?$/,
+  }[family];
+  need(pattern.test(locator), 'unsupported quoted note inert locator class');
+  return { kind: 'locator', locator, text: literal(leaf.children) };
+}
+
+/** Separate classless Effective Date atom shape; established styled paragraph profiles are unchanged. */
+function inlineEditorialQuote(p: Element): CandidateNoteRun[] {
+  attr(p, {});
+  const parts = p.children;
+  need(parts.length === 8 || parts.length === 10, 'unsupported classless quoted note lane');
+  const [publication, firstComma, signed, secondComma, statute, lead, quoteNode, tail, endDate, endTail] = parts;
+  const publicationRun = sourceLocator(publication, 'pl');
+  need(literal([firstComma]) === ', ' && literal([secondComma]) === ', '
+    && literal([lead]) === ', provided that: ', 'unexpected quoted note lead punctuation');
+  const q = element(quoteNode, 'quotedContent'), origin = q.attrs['@_origin'];
+  need(origin === publicationRun.locator, 'quoted note origin must equal preceding native publication locator');
+  attr(q, { '@_origin': origin });
+  need(q.children.length <= 5, 'bounded authored inline quotation');
+  const nested: LiteralNoteRun[] = [];
+  const grammar: string[] = [];
+  for (const raw of q.children) {
+    const part = obj(raw);
+    if (Object.hasOwn(part, '#text')) {
+      nested.push({ kind: 'text', text: literal([raw]) });
+    } else if (Object.hasOwn(part, 'date')) {
+      grammar.push('date'); nested.push(sourceDate(raw));
+    } else {
+      grammar.push('ref'); nested.push(sourceLocator(raw, 'usc'));
+    }
+  }
+  const first = nested[0], last = nested.at(-1);
+  need((grammar.join(',') === '' || grammar.join(',') === 'date' || grammar.join(',') === 'ref,date')
+    && first?.kind === 'text' && last?.kind === 'text'
+    && first.text.startsWith('“') && last.text.endsWith('”'), 'unsupported authored inline quotation');
+  const outside = literal([tail]);
+  const result: CandidateNoteRun[] = [publicationRun, { kind: 'text', text: ', ' }, sourceDate(signed),
+    { kind: 'text', text: ', ' }, sourceLocator(statute, 'stat'), { kind: 'text', text: ', provided that: ' },
+    { kind: 'quote', origin, children: nested }, { kind: 'text', text: outside }];
+  if (parts.length === 8) {
+    need(/^[ \t\r\n]+$/.test(outside), 'unsupported outside-quote tail without effective date');
+  } else {
+    need(outside.trim() && literal([endTail]) === '.', 'invalid outside-quote effective date lane');
+    result.push(sourceDate(endDate), { kind: 'text', text: '.' });
+  }
+  return result;
+}
+
 function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: boolean): CandidateNote {
   const el = element(item, 'note'), noteId = id(el);
   const cross = topic === 'statutoryNotes';
@@ -176,10 +239,12 @@ function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: b
   attr(h, { '@_class': cross ? 'centered' : 'centered smallCaps' });
   const bold = cross ? element(only(h.children, 'cross heading emphasis'), 'b') : h;
   if (cross) attr(bold, {});
+  const p = cross ? undefined : element(parts[1], 'p');
+  const quoted = p && onlyXmlWhitespace && topic === 'effectiveDate' && Object.keys(p.attrs).length === 0;
   return {
     id: noteId, topic, publisherRole: cross ? 'crossHeading' : null,
     heading: { level: topic === 'effectiveDate' ? 4 : 3, text: literal(bold.children), strong: cross },
-    paragraph: cross ? null : inline(element(parts[1], 'p'), topic === 'derivation'),
+    paragraph: p ? quoted ? inlineEditorialQuote(p) : inline(p, topic === 'derivation') : null,
   };
 }
 
