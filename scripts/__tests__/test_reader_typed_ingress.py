@@ -14,6 +14,9 @@ CLI = Path(__file__).resolve().parents[1] / "preflight-reader-partitions.py"
 STAT = "private-reader/pl-119-154/title9-proof/statute/title-9/chapter-1/section-2/index.html"
 BROWSE = "private-reader/pl-119-154/title9-proof/browse/title-9/chapter-1/index.html"
 GROUP = "appendix/pl-119-154/title-5a/dispositions/index.html"
+SINGLETON = "appendix/pl-119-154/title-18a/dispositions/index.html"
+# Independently observed in the exact PL119-154 registry and recovered HTML archive.
+SINGLETON_ID = "id99cb630f-f24e-11f1-841c-9e54cabf3cf6"
 NOTICE = "appendix/pl-119-154/title-50a/index.html"
 # Scoped subset copied from registry pinned by independent SHA 0709f9cb…; not fixture-derived.
 GROUP_BINDINGS = [
@@ -124,3 +127,29 @@ class TypedPhysicalIngress(unittest.TestCase):
                      "member digest")
         self.refused(self.run_cli({(p + "/" if p == STAT else p): b for p, b in self.files.items()}),
                      "physical TAR path spelling")
+
+    def test_genuine_singleton_group_and_independently_pinned_binding(self):
+        self.files[SINGLETON] = b"S" + BODY[1:]
+        single = self.row(SINGLETON, "grouped", [[SINGLETON_ID, SINGLETON_ID]])
+        self.parts["appendix"]["routes"][SINGLETON] = deepcopy(single)
+        self.claims[1]["routes"][SINGLETON] = deepcopy(single)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["ownerCount"], report["fileCount"]), (21, 5))
+        self.assertTrue(report["fileBytesVerified"])
+        for name in ("releaseEligible", "htmlFidelityChecked", "sourceIdentityChecked", "writerRecipeVerified"):
+            self.assertFalse(report[name])
+
+        for coordinate in (0, 1):
+            with self.subTest(coordinate=coordinate):
+                wrong = deepcopy(single)
+                wrong["bindings"][0][coordinate] = "id-wrong-same-count"
+                self.claims[1]["routes"][SINGLETON] = wrong
+                # Same physical fixture and independently pinned plan; changed claim alone is insufficient.
+                self.refused(self.run_cli(), "member mismatch")
+
+        # Even a freshly pinned empty plan and matching empty claim cannot make a group ownerless.
+        for partition in (self.parts["appendix"], self.claims[1]):
+            partition["routes"][SINGLETON] = self.row(SINGLETON, "grouped", [])
+        self.refused(self.run_cli(), "missing grouped bindings")

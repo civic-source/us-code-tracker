@@ -134,7 +134,7 @@ def typed_member(path, row, edition):
     if role in {"browse", "notice", "appendix-index"}:
         require(not bindings, "non-owner destination has owner bindings")
     elif role == "grouped":
-        require(len(bindings) >= 2, "missing grouped bindings")
+        require(bool(bindings), "missing grouped bindings")
     else:
         require(len(bindings) == 1, "ordinary destination needs one owner")
     owners, fragments, pairs = set(), set(), set()
