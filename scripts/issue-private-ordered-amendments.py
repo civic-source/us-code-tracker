@@ -48,16 +48,19 @@ def project(note, nid):
         out.append(runs)
     return h.text,out
 
-def source_model(reader, expected, limits, ids, identity, ancestry):
+def capture_source_selection(reader, expected, limits, ids, identity, ancestry, owner_scope=None):
     # No callbacks or bytes escape before parser, member pin and full roster close.
     expected_bytes, member_hash=limits
-    owner_id, wrapper_id, note_id=ids
+    owner_id, wrapper_id, note_id=ids[:3]
+    capture_id=owner_id if owner_scope is not None else note_id
+    cap_text=0
     d=hashlib.sha256()
     parser=expat.ParserCreate(namespace_separator='}')
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     stack=[]
     owned={}
     taken=collections.Counter()
+    all_ids=collections.Counter() if owner_scope is not None else None
     publication=[]
     builder=None
     note=None
@@ -92,6 +95,9 @@ def source_model(reader, expected, limits, ids, identity, ancestry):
         if path==edition_path: epoch_count+=1
         publisher=attrs.get('id')
         for aid,value in attrs.items():
+            if all_ids is not None and aid.rsplit('}',1)[-1]=='id':
+                all_ids[value]+=1
+                need(len(all_ids)<=32768,'selected source publisher ID census cap')
             if aid.rsplit('}',1)[-1]=='id' and value in ids:
                 taken[value]+=1
                 need(taken[value]==1,'duplicate source owner or Notes ID')
@@ -110,22 +116,34 @@ def source_model(reader, expected, limits, ids, identity, ancestry):
         if tag==NS+'num' and len(stack)>1 and 'owner' in stack[-2]:
             stack[-2]['nums'].append(attrs.get('value'))
         if publisher==note_id:
-            need(tag==NS+'note' and builder is None and path[-3:]==[NS+'section',NS+'notes',NS+'note']
+            need(tag==NS+'note' and (builder is None if owner_scope is None else builder is not None) and path[-3:]==[NS+'section',NS+'notes',NS+'note']
                 and tuple((p['tag'],p['attrs'].get('identifier')) for p in stack[3:-3])==ancestry
                 and stack[-3].get('owner')==owner_id and stack[-3]['attrs'].get('identifier')==identity['identifier']
                 and stack[-3]['attrs'].get('status') in (None,'active')
                 and stack[-2]['attrs']=={'id':wrapper_id,'type':'uscNote'},'note source ownership')
+        if owner_scope is not None and publisher==owner_id:
+            need(node.get('owner')==owner_id and attrs.get('identifier')==identity['identifier'] and attrs.get('status') is None
+                and tuple((p['tag'],p['attrs'].get('identifier')) for p in stack[3:-1])==ancestry
+                and [(p['tag'],p['attrs'].get('identifier'),p['attrs'].get('id')) for p in stack[2:-1]]==owner_scope,
+                'whole source owner ancestry')
+        if publisher==capture_id:
+            need(builder is None,'duplicate pending selected subtree')
             builder=ET.TreeBuilder()
             note_depth=len(stack)
         if builder is not None:
             note_events+=1
-            need(note_events<=4096 and len(stack)-note_depth<=3,'selected note source cap')
+            need(note_events<=4096 and len(stack)-note_depth<=(3 if owner_scope is None else 8),'selected note source cap')
             builder.start(tag,attrs)
     def data(t):
+        nonlocal cap_text
         if [p['tag'] for p in stack]==edition_path:
             publication.append(t)
             need(sum(map(len,publication))<=64,'publication metadata cap')
-        if builder is not None: builder.data(t)
+        if builder is not None:
+            if owner_scope is not None:
+                cap_text+=len(t.encode())
+                need(cap_text<=32*1024,'selected source owner text cap')
+            builder.data(t)
     def end(raw):
         nonlocal builder,note
         current=stack[-1]
@@ -159,6 +177,18 @@ def source_model(reader, expected, limits, ids, identity, ancestry):
          'edition or root mismatch')
     need(owned.keys()==expected.keys(),'incomplete authenticated owner census')
     need(note is not None and all(taken[i]==1 for i in ids),'missing exact Note identity')
+    if all_ids is not None:
+        claimed=[v for node in note.iter() for k,v in node.attrib.items() if k.rsplit('}',1)[-1]=='id']
+        claimed += [row[2] for row in owner_scope]
+        need(len(claimed)==len(set(claimed)) and all(all_ids[v]==1 for v in claimed),'selected source ID collision')
+    return note,events
+
+def source_model(reader, expected, limits, ids, identity, ancestry):
+    note,events=capture_source_selection(reader,expected,limits,ids,identity,ancestry)
+    return amendment_projection(note,ids,identity,limits[1]),events
+
+def amendment_projection(note,ids,identity,member_hash):
+    owner_id,wrapper_id,note_id=ids
     heading,paragraphs=project(note,note_id)
     def atom(r):
         if r[0] in ('text','em'): return {'kind':r[0],'text':r[1]}
@@ -168,7 +198,7 @@ def source_model(reader, expected, limits, ids, identity, ancestry):
          'paragraphs':[[atom(r) for r in p] for p in paragraphs]}
     wire=json.dumps(out,ensure_ascii=False,separators=(',',':')).encode()
     need(len(wire)<=192*1024,'artifact size')
-    return wire,events
+    return wire
 
 def open_regular(path):
     handle=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
