@@ -339,7 +339,128 @@ def typed_plan(plan, claims):
     return files, dirs, len(owners), projected
 
 
-def physical_ingress(plan, claims, artifact):
+SOURCE_PLACEMENT_SCHEMA = "usct.reader-independent-source-placement/v1"
+PLACEMENT_LIMIT = 4096
+REGULAR_MEMBER = re.compile(r"usc(0[1-9]|[1-4][0-9]|5[0-4])\.xml")
+APPENDIX_MEMBERS = {"usc05A.xml", "usc11a.xml", "usc18a.xml", "usc28a.xml", "usc50A.xml"}
+GROUPED_SOURCE_STATUS = {"omitted", "renumbered", "repealed", "transferred", "vacant"}
+HELD_DISPOSITIONS = {
+    "grouped-disposition-required": {"range", "list"},
+    "chapterless-routing-required": {"chapterless"},
+    "ambiguous-owner-required": {"ambiguous"},
+    "common-shell-unproved": {"chapter"},
+    "nonoperative-placement-required": {"chapter"},
+}
+
+
+def source_placement(plan, plan_pin, policy, inventory_loader):
+    """Join a bounded, externally pinned source roster to the existing physical plan.
+
+    The roster and recipe must be issued independently of workers. This gate does
+    not authenticate XML, attest a shell, parse HTML, or grant any release rights.
+    """
+    exact_map(policy, ("schema", "edition", "physicalPlanSha256", "sourceRecipe",
+                       "assetPolicy", "ownerlessPaths", "members"))
+    require(policy["schema"] == SOURCE_PLACEMENT_SCHEMA and plan["schema"] == TYPED_SCHEMA
+            and policy["edition"] == plan["edition"] and policy["physicalPlanSha256"] == plan_pin
+            and policy["sourceRecipe"] == plan["recipe"]
+            and policy["assetPolicy"] == "private-preindex-html-only", "incompatible pinned source/route/shell/asset policy")
+    ownerless = unique_list(policy["ownerlessPaths"], "independent ownerless routes")
+    routes = {}
+    actual_ownerless = set()
+    for part in plan["partitions"].values():
+        require(not part["assets"], "source placement requires an assetless retained plan")
+        for path, row in part["routes"].items():
+            if not row["bindings"]:
+                actual_ownerless.add(path)
+            for owner, fragment in row["bindings"]:
+                routes[owner] = (row["role"], path, fragment)
+    require(actual_ownerless == ownerless, "ownerless route closure differs from independent policy")
+
+    members = policy["members"]
+    require(type(members) is dict and 1 <= len(members) <= 58, "bad independent source member roster")
+    expected, joined, held = set(), set(), {}
+    for name, member in members.items():
+        regular = REGULAR_MEMBER.fullmatch(name) if type(name) is str else None
+        require(regular is not None or (type(name) is str and name in APPENDIX_MEMBERS),
+                "bad independently attested literal source member")
+        exact_map(member, ("memberSha256", "inventorySha256", "ownerCount", "rows"))
+        for k in ("memberSha256", "inventorySha256"):
+            require(type(member[k]) is str and SHA.fullmatch(member[k]), "bad independent source pin")
+        rows = member["rows"]
+        require(type(rows) is list and type(member["ownerCount"]) is int
+                and 0 < member["ownerCount"] == len(rows) <= PLACEMENT_LIMIT - len(expected),
+                "incomplete or oversized independent source member")
+        matching = []
+        for row in rows:
+            exact_map(row, ("owner", "disposition", "sourceStatus", "route", "heldReason"))
+            owner = row["owner"]
+            require(type(owner) is str and BINDING.fullmatch(owner) and owner not in expected,
+                    "missing/duplicate independent source owner")
+            expected.add(owner)
+            d, status, path, reason = (row[k] for k in ("disposition", "sourceStatus", "route", "heldReason"))
+            require(type(d) is str and d in {"chapter", "chapterless", "range", "list", "ambiguous"}
+                    and (status is None or type(status) is str and 0 < len(status) <= 32),
+                    "invalid independent source disposition")
+            if reason is not None:
+                require(type(reason) is str and d in HELD_DISPOSITIONS.get(reason, set())
+                        and path is None and owner not in routes
+                        and (reason != "nonoperative-placement-required" or status is not None)
+                        and (reason != "grouped-disposition-required" or status in GROUPED_SOURCE_STATUS),
+                        "held source owner cannot claim an unofficial route")
+                held[reason] = held.get(reason, 0) + 1
+            else:
+                require(d == "chapter" and status is None and type(path) is str
+                        and routes.get(owner) == ("statute", path, None),
+                        "unreviewed or mismatched operative source assignment")
+                # A valid owner/regular route still belongs to exactly its publisher member.
+                # The existing typed plan already validated the full literal route grammar.
+                # Only its two admitted regular-route namespaces have a title coordinate here.
+                epoch = plan["edition"].replace("Online@", "pl-")
+                route_title = re.fullmatch(
+                    rf"(?:private-reader/{epoch}/title9-proof/)?statute/title-([1-9][0-9]*)/"
+                    r"chapter-[a-z0-9-]+/section-[a-z0-9.-]+/index\.html", path)
+                require(regular is not None and route_title is not None
+                        and str(int(regular[1])) == route_title[1],
+                        "independent source member title/category does not own this route")
+                joined.add(owner)
+            matching.append((owner, d, status))
+        # This private role only packages current regular source data. Ownerless
+        # appendix notices remain possible in the exact independent ownerless plan;
+        # an appendix owner roster requires its own typed publisher witness.
+        require(regular is not None, "appendix owner disposition requires a different independent source witness")
+        title = str(int(regular[1]))
+        inv = inventory_loader(title, member["inventorySha256"])
+        require(type(inv) is dict and inv.get("schema") == "usct.publisher-owner-inventory/v1"
+                and inv.get("release") == plan["edition"].replace("Online@", "PL ")
+                and inv.get("title") == title and inv.get("sourceSha256") == member["memberSha256"]
+                and type(inv.get("records")) is list and len(inv["records"]) == len(matching),
+                "stale/wrong independent publisher inventory or owner count")
+        require(all(type(r) is dict and {"publisherId", "disposition", "sourceStatus"} <= r.keys()
+                    for r in inv["records"]), "incomplete independent publisher inventory row")
+        source = [(r["publisherId"], r["disposition"], r["sourceStatus"]) for r in inv["records"]]
+        require(source == matching, "source owner ordinal or original disposition mismatch")
+        for row in inv["records"]:
+            owner = row["publisherId"]
+            if owner not in joined:
+                continue
+            origin = row.get("path")
+            source_path = re.fullmatch(
+                rf"statutes/(title-{title}/chapter-[a-z0-9-]+/section-[a-z0-9.-]+)\.md",
+                origin if type(origin) is str else "")
+            require(source_path is not None, "unapproved independent source owner path")
+            rel = "statute/" + source_path[1] + "/index.html"
+            active = routes[owner][1]
+            prefix = "private-reader/" + plan["edition"].replace("Online@", "pl-") + "/title9-proof/"
+            require(active == rel or (title == "9" and active == prefix + rel),
+                    "independent publisher chapter/section path does not own this route")
+    require(joined == routes.keys(), "unexpected/missing independently assigned source owners")
+    return {"sourcePlacementScope": SOURCE_PLACEMENT_SCHEMA, "sourceMembersDeclared": len(members),
+            "sourceOwnersDeclared": len(expected), "sourceOwnersBound": len(joined),
+            "sourceOwnersHeld": sum(held.values()), "heldSourceDispositions": held}
+
+
+def physical_ingress(plan, claims, artifact, *, source_policy=None, plan_pin=None, inventory_loader=None):
     """Verify one exact TAR against the external plan and its declared member hashes.
 
     Edition, ownership and recipe are plan assertions, not facts recovered from
@@ -352,6 +473,7 @@ def physical_ingress(plan, claims, artifact):
     import stat
 
     files, dirs, owner_count, projected = typed_plan(plan, claims)
+    placement = source_placement(plan, plan_pin, source_policy, inventory_loader) if source_policy is not None else {}
     reader = runpy.run_path(str(Path(__file__).with_name("verify-reader-search-roster.py")))
     composed = plan["schema"] == COMPOSED_SCHEMA
     styled = plan["schema"] == STYLED_SCHEMA
@@ -399,7 +521,7 @@ def physical_ingress(plan, claims, artifact):
         after = os.fstat(fd)
         key = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         require(key(before) == key(after) and stream.count == before.st_size, "physical archive changed")
-    return {"scope": plan["schema"], "releaseEligible": False, "htmlFidelityChecked": False,
+    return {**placement, "scope": plan["schema"], "releaseEligible": False, "htmlFidelityChecked": False,
             "sourceIdentityChecked": False, "writerRecipeVerified": False,
             "fileBytesVerified": True, "fileCount": len(files), "ownerCount": owner_count,
             "edition": plan["edition"], "archiveSha256": plan["archiveSha256"],
@@ -422,6 +544,9 @@ def typed_cli():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--plan-sha256", required=True)
     parser.add_argument("--styled", action="store_true", help="Allow only the nonpublishing styled profile.")
+    parser.add_argument("--source-placement", type=Path, help="Private preindex approved source-policy join")
+    parser.add_argument("--source-placement-sha256")
+    parser.add_argument("--source-inventory-directory", type=Path)
     opts = parser.parse_args()
 
     def pairs(seq):
@@ -429,12 +554,12 @@ def typed_cli():
         require(len(value) == len(seq), "duplicate JSON keys")
         return value
 
-    def load(path, pin=None):
+    def load(path, pin=None, cap=INPUT_CAP):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
             require(stat.S_ISREG(os.fstat(fd).st_mode), "not an ordinary JSON input")
-            raw = f.read(INPUT_CAP + 1)
-        require(0 < len(raw) <= INPUT_CAP, "JSON input size limit")
+            raw = f.read(cap + 1)
+        require(0 < len(raw) <= cap, "JSON input size limit")
         if pin is not None:
             require(SHA.fullmatch(pin) and hashlib.sha256(raw).hexdigest() == pin, "wrong independent plan digest")
         return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
@@ -443,7 +568,17 @@ def typed_cli():
         plan = load(opts.plan, opts.plan_sha256)
         require(opts.styled == (type(plan) is dict and plan.get("schema") == STYLED_SCHEMA),
                 "styled profile requires matching explicit flag")
-        print(json.dumps(physical_ingress(plan, load(opts.claims), opts.archive), sort_keys=True))
+        require(len({bool(opts.source_placement), bool(opts.source_placement_sha256),
+                     bool(opts.source_inventory_directory)}) == 1,
+                "source placement, independently approved digest and inventory directory are required together")
+        policy = load(opts.source_placement, opts.source_placement_sha256) if opts.source_placement else None
+        require(not opts.source_placement or type(policy) is dict, "expected explicit source placement policy")
+        def inventory(title, pin):
+            return load(opts.source_inventory_directory / f"title-{title}.json", pin, 3 * 1024 * 1024)
+
+        print(json.dumps(physical_ingress(plan, load(opts.claims), opts.archive,
+                                         source_policy=policy, plan_pin=opts.plan_sha256,
+                                         inventory_loader=inventory), sort_keys=True))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(1, f"Typed candidate refused: {exc}\n")
 
