@@ -405,8 +405,6 @@ PREPARE_CAP = 512 * 1024
 
 def prepare_payloads(raw, grant):
     """Snapshot only the fixed checkout sources, after cap preflight on all opened descriptors."""
-    from contextlib import ExitStack
-
     expected = {"package.json": b'{"private":true,"type":"module"}',
                 "astro.config.mjs": CONFIG.encode(), "src/inputs/capsule.json": raw,
                 "src/inputs/source-notes-grant.json": wire(grant)}
@@ -417,8 +415,14 @@ def prepare_payloads(raw, grant):
          "apps/web/src/components/candidate/PrivateBrowseLayout.astro"),
         ("src/pages/browse/[...slug].astro", "scripts/private-reader-capsule-browse-route.astro"),
     ])
+    return snapshot_checkout_payloads(expected, paths)
+
+
+def snapshot_checkout_payloads(expected, paths, *, cap=PREPARE_CAP):
+    from contextlib import ExitStack
+
     total = sum(map(len, expected.values()))
-    need(total <= PREPARE_CAP, "prepared input exceeds aggregate cap")
+    need(type(cap) is int and 0 <= cap <= PREPARE_CAP and total <= cap, "prepared input exceeds aggregate cap")
     dflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
     fflags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     def open_leaf(root_fd, relative):
@@ -442,7 +446,7 @@ def prepare_payloads(raw, grant):
             fd = open_leaf(root_fd, relative)
             stack.callback(os.close,fd)
             before = os.fstat(fd)
-            need(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= min(128*1024,PREPARE_CAP-total),
+            need(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= min(128*1024,cap-total),
                  "prepared checkout input is nonregular or exceeds byte cap")
             total += before.st_size
             pending.append((out,fd,before))
@@ -461,11 +465,14 @@ def prepare_payloads(raw, grant):
     return expected
 
 
-def prepared_files(root, payloads):
+def prepared_files(root, payloads, *, private_single_owner=False):
     """Read back the exact private stage through its owned directory descriptor."""
     roles = {"package.json": "private-package", "astro.config.mjs": "private-config",
              "src/inputs/capsule.json": "candidate-capsule",
              "src/inputs/source-notes-grant.json": "source-notes-grant"}
+    if private_single_owner:
+        roles.update({"src/inputs/single-owner.json": "private-single-owner",
+                      "src/inputs/single-owner-policy.json": "private-single-owner-policy"})
     need(sum(map(len,payloads.values())) <= PREPARE_CAP, "prepared source exceeds byte cap")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
     root_fd = os.open(root, flags)

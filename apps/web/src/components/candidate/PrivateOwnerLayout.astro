@@ -24,7 +24,7 @@ type Props = {
   route: string;
   peerRoute?: string;
   navigation?: Navigation;
-  readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1';
+  readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1' | 'capsule-single-private-owner-v1';
   selected: Entry;
   sourceNotesWrapper?: Readonly<{ token: symbol; position: number; wrapper: unknown }>;
   content: Content[];
@@ -38,11 +38,15 @@ const safeKeys = (v: unknown, keys: string) => v !== null && typeof v === 'objec
   && Object.keys(v).sort().join(',') === keys;
 const navigation = props.navigation;
 const hasReaderFrame = Object.hasOwn(props, 'readerFrame');
-const normalKeys = navigation
+const singleFrame = props.readerFrame === 'capsule-single-private-owner-v1';
+const normalKeys = singleFrame ? 'approvedRoutes,base,content,edition,route,selected' : navigation
   ? 'approvedRoutes,base,content,edition,navigation,route,selected'
   : 'approvedRoutes,base,content,edition,peerRoute,route,selected';
 const frameKeys = hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys;
 const sourceNotesRequested = Object.hasOwn(props, 'sourceNotesWrapper');
+if (singleFrame && (!sourceNotesRequested || !safeKeys(approvedRoutes, route))) {
+  throw new Error('Single private owner requires its exact installed Notes and owner scope');
+}
 if (!safeKeys(props, sourceNotesRequested ? frameKeys + ',sourceNotesWrapper' : frameKeys)) {
   throw new Error('Unexpected candidate layout props');
 }
@@ -51,7 +55,7 @@ const letteredFrame = props.readerFrame === 'capsule-lettered-statute-v1';
 const frameRoute = !hasReaderFrame || typeof route !== 'string' ? null : letteredFrame
   ? /^statute\/title-(27)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*[a-z])\/$/.exec(route)
   : /^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(route);
-if (hasReaderFrame && ((!letteredFrame && !chapterFrame && props.readerFrame !== 'capsule-statute-v1') || !navigation
+if (hasReaderFrame && ((!letteredFrame && !chapterFrame && !singleFrame && props.readerFrame !== 'capsule-statute-v1') || (!singleFrame && !navigation)
     || selected?.role !== 'statute' || !frameRoute
     || (letteredFrame && (typeof edition !== 'string' || typeof selected.owner !== 'string'
       || typeof selected.memberSha256 !== 'string'))
@@ -210,7 +214,7 @@ if (chapterless) {
   }
   if (!chapterFrame) titlePath = pathFor(titleRoute);
   chapterPath = pathFor(chapterRoute);
-} else {
+} else if (!singleFrame) {
   if (typeof peerRoute !== 'string' || route === peerRoute || !Object.hasOwn(approvedRoutes, peerRoute)) {
     throw new Error('Missing distinct approved peer routes');
   }
@@ -252,7 +256,7 @@ if (sourceNotesRequested) {
   const lane = grant && Number.isSafeInteger(grant.position) && grant.position >= 0 ? content?.[grant.position] : undefined;
   const wrapper = lane && 'tag' in lane && lane.tag === 'div' && lane.attrs['data-editorial-lane'] === 'notes'
     && lane.attrs['data-pagefind-ignore'] === 'all' && lane.children.length === 1 ? lane.children[0] : undefined;
-  if (!chapterFrame || !grant || !safeKeys(grant, 'position,token,wrapper')
+  if ((!chapterFrame && !singleFrame) || !grant || !safeKeys(grant, 'position,token,wrapper')
     || grant.token !== Symbol.for('usct.private-reader-app-owned-source-notes/v1')
     || !wrapper || !('tag' in wrapper) || wrapper.tag !== 'section' || grant.wrapper !== wrapper
     || !safeKeys(wrapper.attrs, 'aria-label,id') || typeof wrapper.attrs.id !== 'string'
@@ -397,7 +401,7 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
     <meta name="candidate-edition" content={edition} />
     <title>{selected.label}</title>{smallCaps && <style is:inline>.publisher-inline-heading{font-variant-caps:small-caps}</style>}
   </head>
-  <body data-candidate-build="private-proof">
+  <body data-candidate-build={singleFrame ? 'private-single-owner-proof' : 'private-proof'}>
     <header>
       <p>Private candidate. Not published or accepted.</p>
       {peer && <nav aria-label="Other verified sample"><a href={peerPath}>{peer.label}</a></nav>}

@@ -89,7 +89,7 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 
 const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date', 'quotedContent']);
 export type TypedOwnerNamespaceScope =
-  | { profile: 'notice'; owner: string }
+  | { profile: 'notice' | 'private-composite-owner-v1'; owner: string }
   | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }
   | { profile: 'partial-editorial-quotes' };
 const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
@@ -151,6 +151,17 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
         case 'operative':
           if (typed.owners.has(owner)) validateTypedNoticeNamespace(element.children, scope, 0, OPERATIVE_TYPED);
           break;
+        case 'private-composite-owner-v1':
+          if (owner === typed.owner) {
+            const direct = element.children.filter((child) => getElementName(child));
+            if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',')
+                !== 'num,heading,content,sourceCredit,notes') {
+              throw new Error('Unexpected direct composite owner roles');
+            }
+            validateTypedNoticeNamespace(direct.slice(0, 4), scope, 0, OPERATIVE_TYPED);
+            validateTypedNoticeNamespace(direct.slice(4), scope, 0, ORDERED_NOTES_TYPED);
+          }
+          break;
         case 'partial-editorial-quotes':
           editorialQuoteNamespaces(element, scope);
           break;
@@ -174,7 +185,7 @@ export function assertOwnerNamespaces(xml: string, typed?: TypedOwnerNamespaceSc
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
   const nodes: unknown = parser.parse(xml);
   if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
-  if (typed?.profile === 'complete-ordered-notes' && nodes.filter((node) => {
+  if ((typed?.profile === 'complete-ordered-notes' || typed?.profile === 'private-composite-owner-v1') && nodes.filter((node) => {
     const name = getElementName(node);
     return name && !name.startsWith('?');
   }).length !== 1) throw new Error('Expected one USLM source root for ordered Notes');
