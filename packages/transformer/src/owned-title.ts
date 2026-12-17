@@ -775,10 +775,22 @@ function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: 
       || Object.keys(creditNode.attrs).join() !== '@_id' || !completeNoteId.test(id)) {
     throw new Error('Unsupported composite source role envelope');
   }
-  const operative = noticeAtoms(paragraph, ['date']);
+  const operativeRoles = paragraph.children.flatMap(c => {
+    const kind = getElementName(c);
+    return kind ? [kind] : [];
+  }).join();
+  if (operativeRoles !== '' && operativeRoles !== 'date' && operativeRoles !== 'ref') {
+    throw new Error('Unsupported composite operative inline role');
+  }
+  const operative = noticeAtoms(paragraph, operativeRoles === '' ? [] : [operativeRoles]);
+  const inline = operative[1];
+  const exactInline = operativeRoles === 'date' ? inline?.kind === 'date'
+    : inline?.kind === 'inert-locator' && /^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(inline.locator);
   const credit = { id, atoms: noticeAtoms(creditNode, ['ref','date','ref']) };
-  if (operative.length !== 3 || operative[0]?.kind !== 'text' || operative[1]?.kind !== 'date'
-      || operative[2]?.kind !== 'text' || operative.some(atom => Buffer.byteLength(atom.text) > 8192)
+  const exactOperative = operativeRoles === ''
+    ? operative.length === 1 && operative[0]?.kind === 'text' && operative[0].text.trim().length > 0
+    : operative.length === 3 && operative[0]?.kind === 'text' && exactInline && operative[2]?.kind === 'text';
+  if (!exactOperative || operative.some(atom => Buffer.byteLength(atom.text) > 8192)
       || credit.atoms.length !== 7 || credit.atoms.some(atom => Buffer.byteLength(atom.text) > 512)
       || orderedNotesDigest(JSON.stringify(operative)) !== expected.operativeSha256
       || orderedNotesDigest(JSON.stringify(credit)) !== expected.creditSha256) {
