@@ -425,3 +425,93 @@ it('accepts only separately approved title-only ownership without a chapter, Not
     'Reader frame requires an admitted numeric capsule statute',
   ]);
 });
+
+it('keeps numeric and opted-in literal Title 27 lettered capsule modes disjoint', () => {
+  const dir = 'statute/title-27/chapter-8/';
+  const literal = dir + 'section-219a/';
+  const numeric = dir + 'section-219/';
+  const title = 'browse/title-27/';
+  const chapter = title + 'chapter-8/';
+  const letteredFrame = 'capsule-lettered-statute-v1';
+  const numericFrame = 'capsule-statute-v1';
+  const owner = { role: 'statute', owner: 'idf185429c-d790-11f0-bdae-a8987afac842',
+    identifier: '/us/usc/t27/s219a', memberSha256: '3fb529fc14e35bc45fe4e80d7e3118434f435bb210acb45bc3ed2a6711b70d6e',
+    label: '§ 219a. Severability' };
+  const make = (route: string, selected: typeof owner, readerFrame: string) => ({
+    base, edition, route, selected, readerFrame, content,
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+    navigation: { edition, memberSha256: selected.memberSha256, titleLabel: 'Title 27', chapterLabel: 'Chapter 8',
+      routes: { [title]: { role: 'browse-title', links: [chapter] },
+        [chapter]: { role: 'browse-chapter', links: [route] } } },
+  });
+  const lettered = make(literal, owner, letteredFrame);
+  const regular = make(numeric, { ...owner, identifier: '/us/usc/t27/s219' }, numericFrame);
+  const footnote = make(literal.replace('chapter-8/section-219a', 'chapter-6/section-122b'), {
+    ...owner, owner: 'idf17bccd3-d790-11f0-bdae-a8987afac842', identifier: '/us/usc/t27/s122b',
+  }, letteredFrame);
+  const malformedRoutes = [
+    'chapter-08/section-219a', 'chapter-8/section-0219a', 'chapter-8/section-219A',
+    'chapter-8/section-219ab', 'chapter-8/section-219%61',
+  ].map(s => make(`statute/title-27/${s}/`, owner, letteredFrame));
+  const mutations = [
+    { ...lettered, readerFrame: numericFrame },
+    { ...regular, readerFrame: letteredFrame },
+    ...malformedRoutes,
+    { ...lettered, route: [literal] },
+    { ...lettered, readerFrame: [letteredFrame] },
+    { ...lettered, edition: [edition] },
+    { ...lettered, selected: { ...owner, owner: [owner.owner] } },
+    { ...lettered, selected: { ...owner, identifier: '/us/usc/t27/s219b' } },
+    { ...footnote, footnoteEvidence: { id: 'fn002000', marker: '1',
+      locator: '/us/usc/t27/s122b/xml/3/3/1/ref-1',
+      proofSha256: '4809f790f059dd50ef1bad9a8f6aaa1756d5619a5333b295388fed21f4e7b2da' } },
+  ];
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8',
+    input: JSON.stringify({ source, frameSource, cases: [lettered, regular, ...mutations],
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  expect(result.status, result.stderr).toBe(0);
+  const [a, b, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  expect(a?.html).toContain(`data-served-path="${base}${literal}"`);
+  expect(b?.html).toContain(`data-served-path="${base}${numeric}"`);
+  expect(a?.html).toContain('data-title="27" data-chapter="8"');
+  const badLetter = 'Reader frame requires an admitted literal lettered statute';
+  const badNumeric = 'Reader frame requires an admitted numeric capsule statute';
+  expect(red.map(x => x.error)).toEqual([
+    badNumeric, badLetter, ...Array(malformedRoutes.length).fill(badLetter),
+    badLetter, badNumeric, badLetter, badLetter, badLetter, 'Unexpected candidate layout props',
+  ]);
+
+  // Run the actual launcher to its pin/schema/coordinate gate, with no writable build directory.
+  const cli = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const context = 'a'.repeat(64);
+  const schemas = ['usct.private-reader-shard-capsule/v1', 'usct.private-reader-lettered-capsule/v1'];
+  const candidate = (schema: string, route: string, row: unknown, optedIn: boolean) => {
+    const stable = (value: unknown): unknown => Array.isArray(value) ? value.map(stable)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.entries(value).sort(([k], [l]) => k < l ? -1 : k > l ? 1 : 0)
+          .map(([k, v]) => [k, stable(v)]))
+        : value;
+    const bytes = JSON.stringify(stable({
+      schema, contextSha256: context, partition: 'fixture', releaseEligible: false, bodies: { [route]: row },
+    }));
+    const pin = createHash('sha256').update(bytes).digest('hex');
+    const run = spawnSync('python3', ['-BO', cli, '--capsule-sha256', pin, '--context-sha256', context,
+      '--scratch-dir', '/not-a-scratch-directory', ...(optedIn ? ['--lettered-title27'] : [])], {
+      input: bytes, encoding: 'utf8', timeout: 3000,
+    });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe('');
+    return run.stderr;
+  };
+  expect(candidate(schemas[0]!, numeric, regular, false)).toMatch(/inaccessible private input/);
+  expect(candidate(schemas[1]!, literal, lettered, true)).toMatch(/inaccessible private input/);
+  expect(candidate(schemas[0]!, numeric, regular, true)).toMatch(/not an admitted dry capsule/);
+  expect(candidate(schemas[1]!, literal, lettered, false)).toMatch(/not an admitted dry capsule/);
+  expect(candidate(schemas[1]!, numeric, regular, true)).toMatch(/unapproved capsule route or edition/);
+  expect(candidate(schemas[1]!, literal, { ...lettered, route: [literal] }, true)).toMatch(/unapproved capsule route or edition/);
+  for (const row of malformedRoutes) {
+    expect(candidate(schemas[1]!, row.route, row, true)).toMatch(/unapproved capsule route or edition/);
+  }
+});
