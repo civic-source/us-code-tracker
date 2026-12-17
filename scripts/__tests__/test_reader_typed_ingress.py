@@ -356,3 +356,66 @@ class ComposedPhysicalIngress(unittest.TestCase):
                 self.assertEqual(r.stdout, "")
                 self.assertTrue(r.stderr.startswith("Typed candidate refused: "), r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
+
+
+class StyledPhysicalIngress(unittest.TestCase):
+    def test_styled_cli(self):
+        home, css, font = "index.html", "_astro/PrivateHead.abc12345.css", "_astro/sans.abc12345.woff2"
+        law = "statute/title-26/chapter-1/section-109/index.html"
+        icon = "favicon.svg"
+        # Generated transport fixture; not previously rendered or source-approved HTML.
+        files = {home: b"Fixture home", law: b"Fixture law", css: b"Fixture CSS", font: b"Fixture font",
+                 icon: b"Fixture icon"}
+
+        def entry(p):
+            return {"bytes": len(files[p]), "sha256": digest(files[p])}
+
+        parts = {"home": {"routes": {home: {"role": "home", "bindings": [], "file": entry(home)}}, "assets": {}},
+                 "law": {"routes": {law: {"role": "statute", "bindings": [["fixture-owner", None]],
+                                         "file": entry(law)}}, "assets": {}}}
+        context = "c" * 64
+        plan = {**FIXED, "schema": "usct.reader-styled-physical/v1", "cap": 100_000, "partitions": parts,
+                "chrome": {"contextSha256": context,
+                           "assets": {p: {"role": r, "file": entry(p)} for p, r in
+                                      [(css, "css"), (font, "font"), (icon, "icon")]},
+                           "edges": {home: [css, icon], law: [css, icon], css: [font], icon: [], font: []}}}
+        claims = [{**FIXED, "id": k, "contextSha256": context, **deepcopy(p)} for k, p in parts.items()]
+
+        def call(candidate=files, mods=None, claim_mod=None, flag=True):
+            raw = seal(dict(sorted(candidate.items())))
+            manifest = {**deepcopy(plan), "archiveSha256": digest(raw)}
+            reviews = deepcopy(claims)
+            if mods:
+                mods(manifest)
+            if claim_mod:
+                claim_mod(reviews)
+            encoded = json.dumps(manifest).encode()
+            with TemporaryDirectory() as d:
+                paths = [Path(d) / name for name in ("plan", "claims", "archive")]
+                for p, value in zip(paths, (encoded, json.dumps(reviews).encode(), raw), strict=True):
+                    p.write_bytes(value)
+                return subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths), "--plan-sha256",
+                                       digest(encoded), *(["--styled"] if flag else [])],
+                                      capture_output=True, text=True, check=False)
+
+        r = call()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["fileCount"], out["ownerCount"], out["chromeAssetCount"]), (5, 1, 3))
+        self.assertTrue(out["fileBytesVerified"])
+        self.assertFalse(out["releaseEligible"])
+        self.assertFalse(out["assetSemanticsChecked"])
+        self.assertNotIn("nativeAssetCount", out)
+        cases = [
+            (call({**files, font: b"Xixture font"}), "wrong physical member digest"),
+            (call(claim_mod=lambda c: c[1].update(contextSha256="d"*64)), "wrong shared chrome context"),
+            (call(mods=lambda p: p["chrome"]["edges"][css].clear()), "unreachable styled asset"),
+            (call(mods=lambda p: p["chrome"]["edges"][law].append("_astro/foreign.js")), "wrong styled asset edge"),
+            (call(mods=lambda p: p["chrome"]["assets"][font].update(role="script")), "wrong styled asset role"),
+            (call({**files, "pagefind/pagefind.js": b"unapproved"}), "wrong physical member path or size"),
+            (call(flag=False), "styled profile requires matching explicit flag"),
+        ]
+        for result, why in cases:
+            with self.subTest(why=why):
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(why, result.stderr)

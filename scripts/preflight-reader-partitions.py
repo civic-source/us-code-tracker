@@ -109,6 +109,7 @@ def preflight(plan, partitions):
 # Versioned opt-in physical ingress. The existing preflight() stays unchanged.
 TYPED_SCHEMA = "usct.reader-partitions-physical/v1"
 COMPOSED_SCHEMA = "usct.reader-composed-query-physical/v1"
+STYLED_SCHEMA = "usct.reader-styled-physical/v1"
 QUERY_ASSET = re.compile(
     r"pagefind/(?:pagefind-entry\.json|pagefind\.js|wasm\.en\.pagefind|"
     r"pagefind\.en_[0-9a-f]+\.pf_meta|fragment/en_[0-9a-f]+\.pf_fragment|index/en_[0-9a-f]+\.pf_index)"
@@ -204,11 +205,56 @@ def typed_member(path, row, edition):
     return role, pairs, row["file"]
 
 
+def styled_assets(chrome, pages):
+    """Bind a closed independently attested asset graph, not parsed resource semantics."""
+    exact_map(chrome, ("contextSha256", "assets", "edges"))
+    assets, edges = chrome["assets"], chrome["edges"]
+    require(type(assets) is dict and 0 < len(assets) <= 256 and not assets.keys() & pages.keys(),
+            "wrong styled asset roster")
+    roles = dict.fromkeys(pages, "page")
+    members = {}
+    for path, row in assets.items():
+        check_path(path)
+        exact_map(row, ("role", "file"))
+        suffix = PurePosixPath(path).suffix
+        role = "icon" if path == "favicon.svg" else {".css": "css", ".js": "script", ".woff": "font",
+                                                     ".woff2": "font"}.get(suffix)
+        require((path == "favicon.svg" or ASSET.fullmatch(path)) and role and row["role"] == role,
+                "wrong styled asset role")
+        check_entry(row["file"])
+        require(row["file"]["bytes"] <= 1024 * 1024, "styled asset too large")
+        members[path] = row["file"]
+        roles[path] = role
+    require("favicon.svg" in members and sum(row["bytes"] for row in members.values()) <= 8 * 1024 * 1024,
+            "wrong styled asset budget or missing favicon")
+    require(type(edges) is dict and edges.keys() == roles.keys(), "wrong styled asset graph")
+    scopes = {"page": {"css", "icon", "script"}, "css": {"font"}, "script": {"script"},
+              "font": set(), "icon": set()}
+    count = 0
+    for path, links in edges.items():
+        require(type(links) is list and len(links) <= 32, "wrong styled asset edge")
+        deps = unique_list(links, "asset graph neighbors")
+        count += len(deps)
+        require(count <= MAX_CLAIMS and path not in deps and all(roles.get(d) in scopes[roles[path]] for d in deps),
+                "wrong styled asset edge")
+        if path in pages:
+            require("favicon.svg" in deps and sum(roles[d] == "css" for d in deps) == 1, "wrong styled page roots")
+    seen, pending = set(pages), list(pages)
+    while pending:
+        for path in edges[pending.pop()]:
+            if path not in seen:
+                seen.add(path)
+                pending.append(path)
+    require(seen == roles.keys(), "unreachable styled asset")
+    return members
+
+
 def typed_plan(plan, claims):
     composed = type(plan) is dict and plan.get("schema") == COMPOSED_SCHEMA
+    styled = type(plan) is dict and plan.get("schema") == STYLED_SCHEMA
     fields = ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions")
-    exact_map(plan, fields + (("queryAssets",) if composed else ()))
-    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA) and type(plan["edition"]) is str
+    exact_map(plan, fields + (("queryAssets",) if composed else ("chrome",) if styled else ()))
+    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA, STYLED_SCHEMA) and type(plan["edition"]) is str
             and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
             and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
             and type(plan["archiveSha256"]) is str and SHA.fullmatch(plan["archiveSha256"])
@@ -231,7 +277,13 @@ def typed_plan(plan, claims):
         files[path] = meta
 
     for claim in claims:
-        exact_map(claim, ("id", "edition", "recipe", "routes", "assets"))
+        fields = ("id", "edition", "recipe", "routes", "assets")
+        exact_map(claim, fields + (("contextSha256",) if styled else ()))
+        if styled:
+            chrome = exact_map(plan["chrome"], ("contextSha256", "assets", "edges"))
+            context = claim["contextSha256"]
+            require(type(context) is str and SHA.fullmatch(context) and context == chrome["contextSha256"],
+                    "wrong shared chrome context")
         name = claim["id"]
         require(type(name) is str and PARTITION.fullmatch(name) and name in parts
                 and name not in seen, "wrong typed partition identity")
@@ -245,9 +297,18 @@ def typed_plan(plan, claims):
         require(bool(target["routes"]) and count <= MAX_CLAIMS, "typed member count limit")
         require(not composed or (not claim["assets"] and not target["assets"]),
                 "composed query scope rejects partition assets")
+        require(not styled or not (claim["assets"] or target["assets"]), "styled assets must use shared authority")
         for path, row in claim["routes"].items():
-            meta = typed_member(path, row, edition)
-            want = typed_member(path, target["routes"][path], edition)
+            approved = target["routes"][path]
+            if styled and path == "index.html":
+                for candidate in (row, approved):
+                    exact_map(candidate, ("role", "bindings", "file"))
+                    require(candidate["role"] == "home" and candidate["bindings"] == [],
+                            "wrong ownerless styled home role")
+                    check_entry(candidate["file"])
+                meta, want = ("home", (), row["file"]), ("home", (), approved["file"])
+            else:
+                meta, want = typed_member(path, row, edition), typed_member(path, approved, edition)
             require(meta == want, "typed role, owner, fragment or member mismatch")
             ids = {binding[0] for binding in want[1]}
             count += len(ids)
@@ -262,14 +323,16 @@ def typed_plan(plan, claims):
             require(ASSET.fullmatch(path) and meta == target["assets"][path], "wrong scoped asset claim")
             check_entry(target["assets"][path])
             register(path, meta, True)
-    assets = composed_search(plan) if composed else {}
+    if styled:
+        require("index.html" in files, "missing ownerless styled home")
+    assets = composed_search(plan) if composed else styled_assets(plan["chrome"], files) if styled else {}
     require(not composed or (indexed and len(indexed) == sum(bool(QUERY_FRAGMENT.fullmatch(p)) for p in assets)),
             "composed search coverage does not match operative routes")
     for path, entry in assets.items():
         count += 1
         require(count <= MAX_CLAIMS, "composed member count limit")
         register(path, entry, False)
-    overhead = 2 if composed else 1 + len(dirs) + 2
+    overhead = 2 if composed or styled else 1 + len(dirs) + 2
     blocks = overhead + sum(1 + (row["bytes"] + 511) // 512 for row in files.values())
     projected = ((blocks + 19) // 20) * 10240
     require(projected <= plan["cap"], "bounded USTAR projection exceeds cap")
@@ -291,6 +354,7 @@ def physical_ingress(plan, claims, artifact):
     files, dirs, owner_count, projected = typed_plan(plan, claims)
     reader = runpy.run_path(str(Path(__file__).with_name("verify-reader-search-roster.py")))
     composed = plan["schema"] == COMPOSED_SCHEMA
+    styled = plan["schema"] == STYLED_SCHEMA
     expected_search = None
     if composed:
         expected_search = {
@@ -303,9 +367,10 @@ def physical_ingress(plan, claims, artifact):
         before = os.fstat(fd)
         require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= plan["cap"], "wrong physical archive envelope")
         require(not composed or before.st_size == projected, "wrong exact composed USTAR length")
+        require(not styled or before.st_size == projected, "wrong exact styled USTAR length")
         stream = reader["gate"].HashingStream(archive)
         seen, seen_files = set(), set()
-        members = reader["physical_members"](stream, before.st_size, canonical_regular=True) if composed else (
+        members = reader["physical_members"](stream, before.st_size, canonical_regular=True) if composed or styled else (
             reader["physical_members"](stream, before.st_size)
         )
         for path, directory, size in members:
@@ -339,6 +404,7 @@ def physical_ingress(plan, claims, artifact):
             "fileBytesVerified": True, "fileCount": len(files), "ownerCount": owner_count,
             "edition": plan["edition"], "archiveSha256": plan["archiveSha256"],
             "archiveBytes": first_count, "chosenWriterProjectedUstarBytes": projected,
+            **({"chromeAssetCount": len(plan["chrome"]["assets"]), "assetSemanticsChecked": False} if styled else {}),
             **({"nativeAssetCount": search_assets, "indexedStatuteCount": readback,
                 "nativePositionsChecked": False, "queryBehaviorChecked": False} if composed else {})}
 
@@ -355,6 +421,7 @@ def typed_cli():
     parser.add_argument("claims", type=Path)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--plan-sha256", required=True)
+    parser.add_argument("--styled", action="store_true", help="Allow only the nonpublishing styled profile.")
     opts = parser.parse_args()
 
     def pairs(seq):
@@ -373,7 +440,10 @@ def typed_cli():
         return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
 
     try:
-        print(json.dumps(physical_ingress(load(opts.plan, opts.plan_sha256), load(opts.claims), opts.archive), sort_keys=True))
+        plan = load(opts.plan, opts.plan_sha256)
+        require(opts.styled == (type(plan) is dict and plan.get("schema") == STYLED_SCHEMA),
+                "styled profile requires matching explicit flag")
+        print(json.dumps(physical_ingress(plan, load(opts.claims), opts.archive), sort_keys=True))
     except (ValueError, OSError, RecursionError) as exc:
         parser.exit(1, f"Typed candidate refused: {exc}\n")
 
