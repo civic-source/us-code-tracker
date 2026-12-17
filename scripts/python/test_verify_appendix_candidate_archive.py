@@ -1,6 +1,10 @@
+import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -11,6 +15,7 @@ spec = importlib.util.spec_from_file_location('appendix_candidate_archive', SCRI
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 from appendix_candidate_registry import ARCHIVE_SHA, BASE, EDITION, INDEX_PATH, NOTICE_PATH, SCHEMA
+from appendix_owner_inventory import PINS
 
 
 def id_(n):
@@ -158,6 +163,173 @@ class AppendixArchiveTests(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 self.verify([(CIV,rendered)]+self.entries[1:])
+
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def uid(n):
+    return f'id00000000-0000-0000-0000-{n:012x}'
+
+
+class RetainedMemberTest(unittest.TestCase):
+    def test_real_cli_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            witness, registry, tar_path = [d / name for name in ('source.json', 'routes.json', 'pages.tar')]
+            rows, documents = [], []
+            pages = {INDEX_PATH: '<html></html>', NOTICE_PATH: '<html></html>'}
+            selected = set()
+            group = BASE + 'title-18a/dispositions/index.html'
+            context = uid(800)
+            count = 0
+            for member, (title, _, digest, roles) in PINS.items():
+                doc = dict(document=member, title=title, memberSha256=digest, ownerRecords=[])
+                documents.append(doc)
+                if title == '50a':
+                    doc['documentNotice'] = 'Separate document notice.'
+                for role, amount in roles.items():
+                    for i in range(amount):
+                        count += 1
+                        owner = uid(count)
+                        grouped = title == '18a' and role == 'section' and i == 0
+                        status = 'repealed' if grouped else None
+                        identifier = None if grouped else '/synthetic/' + str(count)
+                        doc['ownerRecords'].append(dict(role=role, publisherId=owner, parents=[dict(publisherId=context)],
+                                                        identifier=identifier, declaredStatus=status))
+                        route = group if grouped else BASE + f'title-{title}/s-{count}/index.html'
+                        rows.append([owner, route, owner if grouped else None])
+                        if title != '18a':
+                            pages[route] = '<html></html>'
+                            continue
+                        selected.add(route)
+                        if grouped:
+                            pages[route] = (
+                                f'<html><body><main data-pagefind-ignore="all" data-edition="pl-119-154" '
+                                f'data-source-member="{member}" data-member-sha256="{digest}" '
+                                'data-publisher-id="id99cb630b-f24e-11f1-841c-9e54cabf3cf6">'
+                                f'<section data-owner="{context}"><ul><li id="{owner}" data-publisher-status="{status}">'
+                                'Same words.</li></ul></section></main></body></html>'
+                            )
+                        else:
+                            target = 'appendix-rule-owner' if role == 'courtRule' else 'appendix-act-owner'
+                            pages[route] = (
+                                f'<html><body><main><div id="{target}" data-appendix-edition="{EDITION}" '
+                                f'data-member-sha256="{digest}" data-context-owner="{context}" '
+                                f'data-publisher-id="{owner}" data-publisher-identifier="{identifier}">'
+                                'Same words.</div></main></body></html>'
+                            )
+            witness.write_text(json.dumps({'scope': 'Appendix publisher ownership, not an admission or route manifest',
+                                           'publisherArchiveSha256': ARCHIVE_SHA, 'documents': documents}),
+                               encoding='utf-8')
+            registry.write_text(json.dumps(dict(schema=SCHEMA, edition=EDITION, sourceArchiveSha256=ARCHIVE_SHA,
+                                                candidateOnly=True, releaseEligible=False, owners=rows,
+                                                noticePath=NOTICE_PATH, indexPath=INDEX_PATH)), encoding='utf-8')
+            source_args = [
+                '--source-witness', str(witness), '--source-witness-sha256', sha(witness.read_bytes()),
+                '--source-member', 'usc18a.xml',
+            ]
+            base = [
+                sys.executable, '-BO', str(SCRIPTS / 'verify-appendix-candidate-archive.py'),
+                '--registry', str(registry), '--registry-sha256', sha(registry.read_bytes()),
+                '--archive', str(tar_path),
+            ]
+            def emit(overrides):
+                with tarfile.open(tar_path, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+                    for path, html in sorted((pages | overrides).items()):
+                        raw = html.encode('utf-8')
+                        item = tarfile.TarInfo(path)
+                        item.size = len(raw)
+                        archive.addfile(item, io.BytesIO(raw))
+                return sha(tar_path.read_bytes())
+
+            def run(args, *, synthetic_witness=True, current_base=None):
+                invocation = base if current_base is None else current_base
+                command = invocation
+                if synthetic_witness:
+                    # Named test-only launcher exercises the actual CLI with a deterministic
+                    # synthetic trust root. The shipping command never accepts this override.
+                    command = [
+                        sys.executable, '-BO', '-c',
+                        'import runpy,sys; f=sys.argv.pop(1); digest=sys.argv.pop(1); '
+                        'main=runpy.run_path(f)["main"]; '
+                        'main.__globals__["RETAINED_SOURCE_WITNESS_SHA256"]=digest; main()',
+                        invocation[2], sha(witness.read_bytes()), *invocation[3:],
+                    ]
+                return subprocess.run(command + args, capture_output=True, text=True, check=False, timeout=10)
+
+            def reject(proc, message):
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout, '')
+                self.assertIn(message, proc.stderr)
+
+            original = emit({})
+            green = run(source_args + ['--archive-sha256', original])
+            self.assertEqual(green.returncode, 0, green.stderr)
+            result = json.loads(green.stdout)
+            self.assertEqual((result['ownerCount'], result['checkedMemberHtmlCount']), (104, 104))
+            self.assertFalse(result['sourceXmlRead'])
+            self.assertFalse(result['releaseEligible'])
+            self.assertFalse(result['sharedReaderRecipeVerified'])
+            # The same coordinated source roster, matching registry and matching TAR
+            # just passed the synthetic test trust root. Supplying all three fresh
+            # pins cannot substitute them at the unmodified shipping entry.
+            reject(run(source_args + ['--archive-sha256', original], synthetic_witness=False),
+                   'not the independently approved digest')
+            reject(run(source_args + ['--archive-sha256', '0' * 64]), 'TAR digest mismatch')
+            reject(run(source_args), 'together')
+            reject(run(source_args + ['--archive-sha256', original, '--publisher-zip', str(witness)]),
+                   'not allowed with argument')
+            reject(run([*source_args[:3], '0' * 64, *source_args[4:], '--archive-sha256', original]),
+                   'not the independently approved digest')
+
+            a, b = sorted(selected - {group})[:2]
+            grouped = pages[group]
+            fragment = next(row[2] for row in rows if row[1] == group)
+            for name, changes, reason in [
+                ('same_count_owner_path_swap', {a: pages[b], b: pages[a]}, 'data-publisher-id'),
+                ('same_count_status', {group: grouped.replace('"repealed"', '"omitted"')}, 'data-publisher-status'),
+                ('same_count_member', {group: grouped.replace('"usc18a.xml"', '"usc05A.xml"')}, 'data-source-member'),
+                ('same_count_context', {group: grouped.replace(context, uid(801))}, 'outside its source owner context'),
+                ('same_count_fragment', {group: grouped.replace(fragment, uid(802))}, 'Unregistered grouped owner'),
+            ]:
+                with self.subTest(name=name):
+                    reject(run(source_args + ['--archive-sha256', emit(changes)]), reason)
+
+            # Coordinate status/context/owner/fragment in every authority and page,
+            # refresh all caller-supplied pins, and prove the mutable test root would pass.
+            replacement = uid(803)
+            self.assertIsNotNone(fragment)
+            owner_row = next(row for doc in documents for row in doc['ownerRecords']
+                             if row['publisherId'] == fragment)
+            owner_row.update(publisherId=replacement, declaredStatus='omitted', parents=[dict(publisherId=uid(804))])
+            for row in rows:
+                if row[0] == fragment:
+                    row[0] = row[2] = replacement
+            rows.sort()
+            altered_witness = json.loads(witness.read_text(encoding='utf-8'))
+            altered_witness['documents'] = documents
+            witness.write_text(json.dumps(altered_witness), encoding='utf-8')
+            altered_registry = json.loads(registry.read_text(encoding='utf-8'))
+            altered_registry['owners'] = rows
+            registry.write_text(json.dumps(altered_registry), encoding='utf-8')
+            updated_base = base.copy()
+            updated_base[updated_base.index('--registry-sha256') + 1] = sha(registry.read_bytes())
+            updated_source = source_args.copy()
+            updated_source[updated_source.index('--source-witness-sha256') + 1] = sha(witness.read_bytes())
+            new_archive_pin = emit({group: grouped.replace(fragment, replacement)
+                                    .replace('"repealed"', '"omitted"').replace(context, uid(804))})
+            fresh = updated_source + ['--archive-sha256', new_archive_pin]
+            coherent = run(fresh, current_base=updated_base)
+            self.assertEqual(coherent.returncode, 0, coherent.stderr)
+            reject(run(fresh, current_base=updated_base, synthetic_witness=False),
+                   'not the independently approved digest')
+            fresh[fresh.index('--source-witness-sha256') + 1] = gate.RETAINED_SOURCE_WITNESS_SHA256
+            reject(run(fresh, current_base=updated_base, synthetic_witness=False),
+                   'source witness digest mismatch')
+
 
 
 if __name__ == '__main__':
