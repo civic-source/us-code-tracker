@@ -31,7 +31,13 @@ afterEach(() => { observation.afterRealpath = undefined; vi.restoreAllMocks(); f
 
 describe('historical generation real filesystem admission', () => {
   it('reads a complete regular reviewed registry and all referenced products', () => {
-    expect(readHistoricalGenerations().generations).toHaveLength(2);
+    const registry = readHistoricalGenerations();
+    expect(registry.generations.map(generation => generation.recipeSha256)).toEqual([
+      '3c19099e859fe3e6c807ebffd5c01fa2d25d230fa2ac38be03900fdcb4e1a5ad',
+      'ec6bdb638f414a142a29770af66d4e2895664bfc0290e168d17d6ac67e9c4d3f',
+      'bba62adada5c28a9fcb6f4fe91d8c66a0643e1b04ca24b9664ee09e41c728a66',
+    ]);
+    expect(new Set(Object.values(registry.active))).toEqual(new Set([registry.generations[2]!.recipeSha256]));
   });
 
   it('cannot redirect a checked registry to a replacement symlink', () => {

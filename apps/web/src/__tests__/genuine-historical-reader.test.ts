@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { gunzipSync } from 'node:zlib';
+import { historicalSourcePins } from '../../../../scripts/lib/olrc-historical-sources.js';
 import { createHash } from 'node:crypto';
 import { compileHistoricalSection } from '../../../../scripts/lib/olrc-history-materialize.js';
 import { readReviewedHistoricalVersions, readActiveHistoricalVersions } from '../../../../scripts/lib/genuine-history-catalog.js';
@@ -31,7 +33,7 @@ async function prepareReader(directory: string): Promise<void> {
     await writeFile(destination, code);
   }
   await writeFile(join(directory, 'src/pages/current.astro'), '<html lang="en"><body><article data-pagefind-body>Current-only sentinel</article></body></html>');
-  await writeFile(join(directory, 'astro.config.mjs'), 'import { defineConfig } from "astro/config"; export default defineConfig({base:"/us-code-tracker/",site:"https://local.invalid"});');
+  await writeFile(join(directory, 'astro.config.mjs'), 'import { defineConfig } from "astro/config"; export default defineConfig({base:"/",site:"https://local.invalid"});');
 }
 
 async function independentWitness(path: string, fixture: typeof provenance.records[number]): Promise<void> {
@@ -44,6 +46,21 @@ async function independentWitness(path: string, fixture: typeof provenance.recor
 }
 
 type HistoricalVersion = Awaited<ReturnType<typeof readReviewedHistoricalVersions>>[number];
+function assertHistoricalChrome(html: string, version: HistoricalVersion, collection: string): void {
+  const proof = version.sourceQualification!;
+  const source = historicalSourcePins.find(item => item.releaseId === proof.releaseId)!;
+  expect(html).toContain(`href="${source.requestedUrl}"`);
+  expect(html).toContain('not a statement of current law');
+  // This isolated Astro fixture is built at the root mount, not the deployed site.
+  const root = `/history/collection/${collection}/18/`;
+  const peerNav = html.match(/<nav aria-label="Independently checked provisions in this same edition"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
+  expect([...peerNav.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual(
+    ['1001', '111', '1114'].map(section => `${root}${section}/`));
+  expect(html).toContain(`href="${root}${version.uscSection}/"`);
+  expect(html).not.toMatch(/<meta[^>]*http-equiv\s*=\s*['"]?refresh/i);
+  expect(html.match(/<article id="current-statute-body"[^>]*>([\s\S]*?)<\/article>/)?.[1]).toBe(version.renderedHtml);
+}
+
 async function immutableReaderWitness(directory: string, version: HistoricalVersion): Promise<void> {
   const proof = version.sourceQualification!;
   const collection = historicalMembership(version).sourceReleaseId;
@@ -52,8 +69,7 @@ async function immutableReaderWitness(directory: string, version: HistoricalVers
   const html = await readFile(path, 'utf8');
   expect(html).toContain(`data-collection-id="${collection}"`);
   expect(html).toContain('3 of 1399');
-  expect(html).toContain(`/history/collection/${collection}/18/1114/`);
-  expect(html.match(/<article id="current-statute-body"[^>]*>([\s\S]*?)<\/article>/)?.[1]).toBe(version.renderedHtml);
+  assertHistoricalChrome(html, version, collection);
   await independentWitness(path, fixture);
 }
 
@@ -63,6 +79,7 @@ async function activeReaderWitness(directory: string, version: HistoricalVersion
   const html = await readFile(path, 'utf8');
   expect(html).toContain(`data-collection-id="${historicalMembership(version).sourceReleaseId}"`);
   expect(html).toContain('explicitly selected reviewed generation');
+  assertHistoricalChrome(html, version, historicalMembership(version).sourceReleaseId);
   const fixture = provenance.records.find(item => item.releaseId === proof.releaseId && item.section === version.uscSection)!;
   const compiled = await compileHistoricalSection({ xml: await readFile(join(root, 'scripts/__tests__/fixtures/genuine-olrc', fixture.fixture), 'utf8'),
     releaseId: fixture.releaseId, section: fixture.section });
@@ -73,7 +90,7 @@ async function activeReaderWitness(directory: string, version: HistoricalVersion
 }
 
 describe('actual static historical reader templates', () => {
-  it('builds twelve immutable generation pages and six explicit active aliases with source witnesses', async () => {
+  it('builds eighteen immutable generation pages and six explicit active aliases with source witnesses', async () => {
     await mkdir(join(process.cwd(), '.workbench'), { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), '.workbench/historical-reader-'));
     try {
@@ -81,14 +98,41 @@ describe('actual static historical reader templates', () => {
       await execute('pnpm', ['exec', 'astro', 'build', '--root', directory], { timeout: 60_000, maxBuffer: 2 * 1024 ** 2 });
       const indexed = await execute('pnpm', ['exec', 'pagefind', '--site', join(directory, 'dist')], { timeout: 30_000, maxBuffer: 2 * 1024 ** 2 });
       expect(indexed.stdout).toMatch(/Indexed 1 page/);
+      const fragmentDir = join(directory, 'dist/pagefind/fragment');
+      const fragments = await readdir(fragmentDir);
+      expect(fragments).toHaveLength(1);
+      expect(fragments[0]).toMatch(/\.pf_fragment$/);
+      const raw = gunzipSync(await readFile(join(fragmentDir, fragments[0]!))).toString('utf8');
+      const offset = raw.indexOf('{');
+      expect(raw.slice(0, offset)).toMatch(/^pagefind_[a-z0-9]+$/);
+      expect(JSON.parse(raw.slice(offset))).toMatchObject({ url: '/current/', content: 'Current-only sentinel.' });
       const versions = await readReviewedHistoricalVersions();
       const active = await readActiveHistoricalVersions();
-      expect(versions).toHaveLength(12); expect(active).toHaveLength(6);
+      expect(versions).toHaveLength(18); expect(active).toHaveLength(6);
+      const approvedAliases: Record<string, string> = {
+        'pl-119-73': 'olrc-pilot-680b40082c60e4cd64c0eeaf722d399a0341055b74c3a9950944c528e698975d',
+        'pl-119-142': 'olrc-pilot-1e619fb5b147ecf097678ef46d30c7f1f58fd549fb6bfcc43729d09c0eb25471',
+      };
+      for (const version of active) {
+        const proof = version.sourceQualification!;
+        expect(proof.recipeSha256).toBe('bba62adada5c28a9fcb6f4fe91d8c66a0643e1b04ca24b9664ee09e41c728a66');
+        expect(historicalMembership(version).sourceReleaseId).toBe(approvedAliases[proof.releaseId]);
+      }
+      const registry = await readFile(join(root, 'data/olrc-history-pilot/generations.json'), 'utf8');
+      const prior = JSON.parse(registry).generations.slice(0, 2);
+      expect(prior.map((item: { materializationsSha256: string }) => item.materializationsSha256)).toEqual([
+        '14472b9dc765216b600292e9df1dbb70d51783748129fd4afee7a1827bfeaeec',
+        'e88771767d692f0f2c7e10d6c43b8ac4610eae60cee1cf31e49c993136f8af75',
+      ]);
+      const current = await readFile(join(directory, 'dist/current/index.html'), 'utf8');
+      expect(current).toContain('Current-only sentinel');
+      expect(current).not.toContain('data-collection-id');
       const files = await readdir(join(directory, 'dist/history'), { recursive: true });
-      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(18);
+      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(24);
       for (const version of versions) await immutableReaderWitness(directory, version);
       for (const version of active) await activeReaderWitness(directory, version);
       await expect(readFile(join(directory, 'dist/history/collection', `olrc-pilot-${'f'.repeat(64)}`, '18/111/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(directory, 'dist/history', 'pl-119-999', '18/111/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });
       const known = historicalMembership(versions[0]!).sourceReleaseId;
       await expect(readFile(join(directory, 'dist/history/collection', known, '18/999999/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await rm(directory, { recursive: true }); }

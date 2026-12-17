@@ -10,8 +10,7 @@ import stat
 import platform
 import unicodedata
 import tempfile
-
-import uslm_fidelity as oracle
+from xml.etree.ElementTree import ParseError
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -39,7 +38,7 @@ def provision_map(data):
     return result
 
 
-def inspect(check, inputs, blobs, baseline):
+def inspect(check, inputs, blobs, baseline, oracle):
     if check["type"] == "coverage":
         expected = provision_map(blobs[check["inventory"]])
         observed = provision_map(blobs[check["observed"]])
@@ -112,7 +111,9 @@ def replay():
     corpus, rubric, split = (json.loads(pinned(FIXTURES / name, freeze[name]))
                              for name in ("corpus.json", "rubric.json", "split.json"))
     baseline = rubric["baseline"]
-    pinned(HERE / "uslm_fidelity.py", baseline["oracleSha256"])
+    # Replay the reviewed #412 oracle, never the evolving live verifier.
+    pinned(FIXTURES / "uslm_fidelity_412.py", baseline["oracleSha256"])
+    from triage_quality_fixtures import uslm_fidelity_412 as oracle
     cases = corpus["cases"]
     if split != [{k: c[k] for k in ("id", "group", "split")} for c in cases]:
         raise ValueError("Frozen case partition differs")
@@ -121,7 +122,7 @@ def replay():
     rows = []
     for case in cases:
         row = {k: case[k] for k in ("id", "group", "kind", "split", "evidence")}
-        row.update(inspect(case["check"], inputs, blobs, baseline))
+        row.update(inspect(case["check"], inputs, blobs, baseline, oracle))
         rows.append(row)
     metrics = {part: measure([c for c in cases if c["split"] == part], rows) for part in ("holdout", "calibration")}
     result = dict(schemaVersion="triage-baseline/v1", freeze_sha256=FREEZE_SHA, frozen_inputs=freeze,
@@ -140,7 +141,7 @@ def main():
     args = parser.parse_args()
     try:
         result, corpus, freeze = replay()
-    except (ValueError, OSError, KeyError, oracle.ET.ParseError):
+    except (ValueError, OSError, KeyError, ParseError):
         print(json.dumps(dict(state="inconclusive", error="Could not verify the pinned baseline inputs.")))
         return 2
     if not args.deterministic_only:
