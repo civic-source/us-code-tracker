@@ -20,7 +20,8 @@ const row = {
     { kind: 'text', text: ', 3.)' },
   ],
 };
-const { schema: _schema, runs, edition, ...identity } = row;
+const { runs, edition } = row;
+const identity = { owner: row.owner, identifier: row.identifier, memberSha256: row.memberSha256, creditId: row.creditId };
 const wire = (value: unknown) => Buffer.from(JSON.stringify(value));
 const pin = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const raw = wire(row);
