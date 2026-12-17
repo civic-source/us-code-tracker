@@ -1,14 +1,17 @@
 """Generated TAR fixture; real scopes and group roster, not saved Appendix HTML."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "preflight-reader-partitions.py"
 STAT = "private-reader/pl-119-154/title9-proof/statute/title-9/chapter-1/section-2/index.html"
@@ -58,6 +61,27 @@ def seal(files):
     return out.getvalue()
 
 
+def invoke_typed(*args, fresh=False):
+    """Exercise real __main__ for generated permutations without starting Python each time."""
+    argv = [str(CLI), *map(str, args)]
+    stdout, stderr = StringIO(), StringIO()
+    status = 0
+    with patch.object(sys, "argv", argv.copy()), redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            runpy.run_path(str(CLI), run_name="__main__")
+        except SystemExit as exc:
+            if not isinstance(exc.code, int):
+                raise
+            status = exc.code
+    result = subprocess.CompletedProcess(argv, status, stdout.getvalue(), stderr.getvalue())
+    if fresh:
+        command = [sys.executable, "-BO", *argv]
+        child = subprocess.run(command, capture_output=True, text=True, check=False)
+        if (child.returncode, child.stdout, child.stderr) != (result.returncode, result.stdout, result.stderr):
+            raise AssertionError(f"spawned and in-process CLI results differ: {child!r} != {result!r}")
+    return result
+
+
 class TypedPhysicalIngress(unittest.TestCase):
     def setUp(self):
         self.files = {p: bytes([65+i]) + BODY[1:] for i, p in enumerate((STAT, BROWSE, GROUP, NOTICE))}
@@ -72,7 +96,7 @@ class TypedPhysicalIngress(unittest.TestCase):
     def row(self, path, role, bindings):
         return {"role": role, "bindings": deepcopy(bindings), "file": {"bytes": len(BODY), "sha256": digest(self.files[path])}}
 
-    def run_cli(self, replacement=None):
+    def run_cli(self, replacement=None, *, fresh=False):
         raw = seal(self.files if replacement is None else replacement)
         plan = {**FIXED, "schema": "usct.reader-partitions-physical/v1", "archiveSha256": digest(raw),
                 "cap": 100000, "partitions": self.parts}
@@ -81,8 +105,7 @@ class TypedPhysicalIngress(unittest.TestCase):
             paths = [Path(d) / name for name in ("plan", "claims", "archive")]
             for p, value in zip(paths, (encoded, json.dumps(self.claims).encode(), raw), strict=True):
                 p.write_bytes(value)
-            return subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths),
-                                   "--plan-sha256", digest(encoded)], capture_output=True, text=True, check=False)
+            return invoke_typed(*paths, "--plan-sha256", digest(encoded), fresh=fresh)
 
     def refused(self, result, why):
         self.assertEqual(result.returncode, 1, result.stderr)
@@ -95,7 +118,7 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.files[STAT] = data
         for row in (self.parts["title9"], self.claims[0]):
             row["routes"][STAT]["file"] = {"bytes": len(data), "sha256": digest(data)}
-        result = self.run_cli()
+        result = self.run_cli(fresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual((report["ownerCount"], report["fileCount"]), (20, 4))
@@ -108,6 +131,20 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.assertEqual(report["archiveBytes"], len(seal(self.files)))
         self.assertFalse(report["releaseEligible"])
 
+    def test_generated_cases_do_not_spawn_or_retain_argv_and_output(self):
+        original_argv = sys.argv
+        with patch.object(subprocess, "run", side_effect=AssertionError("generated cases must not spawn Python")):
+            first = self.run_cli()
+            self.claims[1]["routes"][GROUP]["bindings"][0][0] = "id-wrong-owner"
+            bad = self.run_cli()
+            self.setUp()
+            third = self.run_cli()
+        self.assertIs(sys.argv, original_argv)
+        self.assertEqual((first.returncode, first.stderr), (0, ""))
+        self.refused(bad, "member mismatch")
+        self.assertEqual(bad.stdout, "")
+        self.assertEqual((third.returncode, third.stdout, third.stderr), (0, first.stdout, ""))
+
     def test_owner_role_fragment_and_physical_bytes_are_bound(self):
         group = self.claims[1]["routes"][GROUP]["bindings"]
         group[0][0] = "id-same-count-replacement"
@@ -115,7 +152,7 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.setUp()
         group = self.claims[1]["routes"][GROUP]["bindings"]
         group[0][1] = group[1][1]
-        self.refused(self.run_cli(), "duplicate owner fragment")
+        self.refused(self.run_cli(fresh=True), "duplicate owner fragment")
         self.setUp()
         self.claims[0]["routes"][BROWSE]["role"] = "statute"
         self.refused(self.run_cli(), "literal destination role")
@@ -190,7 +227,7 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.files[path] = catalog
         self.parts["title27"] = {"routes": {path: deepcopy(row)}, "assets": {}}
         self.claims.append({**FIXED, "id": "title27", **deepcopy(self.parts["title27"])})
-        result = self.run_cli()
+        result = self.run_cli(fresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual((report["ownerCount"], report["fileCount"]), (43, 5))
@@ -226,7 +263,7 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.parts["title27"]["routes"] = {wrong: deepcopy(row)}
         self.claims[-1]["routes"] = {wrong: deepcopy(row)}
         self.files[wrong] = self.files.pop(path)
-        self.refused(self.run_cli(), "wrong literal destination role")
+        self.refused(self.run_cli(fresh=True), "wrong literal destination role")
 
 
 class ComposedPhysicalIngress(unittest.TestCase):
@@ -270,7 +307,7 @@ class ComposedPhysicalIngress(unittest.TestCase):
         return {"bytes": len(b), "sha256": digest(b)}
 
     def run_cli(self, *, remove=None, reverse=False, wrong_owner=False, schema="usct.reader-composed-query-physical/v1",
-                raw_mutator=None):
+                raw_mutator=None, fresh=False):
         records = {**self.pages, **self.assets}
         if remove:
             del records[remove]
@@ -288,15 +325,14 @@ class ComposedPhysicalIngress(unittest.TestCase):
             paths = [Path(d) / name for name in ("plan", "claims", "archive")]
             for p, value in zip(paths, (encoded, json.dumps(claims).encode(), raw), strict=True):
                 p.write_bytes(value)
-            return subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths),
-                                   "--plan-sha256", digest(encoded)], capture_output=True, text=True, check=False)
+            return invoke_typed(*paths, "--plan-sha256", digest(encoded), fresh=fresh)
 
     def fail_on(self, result, why):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(why, result.stderr)
 
     def test_exact_scope_with_physical_runtime_roster(self):
-        result = self.run_cli()
+        result = self.run_cli(fresh=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         r = json.loads(result.stdout)
         self.assertEqual((r["fileCount"], r["ownerCount"], r["indexedStatuteCount"], r["nativeAssetCount"]), (8, 1, 1, 6))
@@ -315,7 +351,7 @@ class ComposedPhysicalIngress(unittest.TestCase):
         for url in (self.browse_url, "/private-reader/pl-119-154/statute/title-9/chapter-1/section-2/"):
             with self.subTest(url=url):
                 self.assets[self.fragment] = self.native_fragment(url)
-                self.fail_on(self.run_cli(), "native fragment URL roster mismatch")
+                self.fail_on(self.run_cli(fresh=url == self.browse_url), "native fragment URL roster mismatch")
 
     def test_no_ui_and_no_missing_runtime_dependency(self):
         self.fail_on(self.run_cli(remove=self.meta), "incomplete physical archive")
@@ -339,8 +375,7 @@ class ComposedPhysicalIngress(unittest.TestCase):
             paths = [Path(d) / name for name in ("plan", "claims", "archive")]
             for p, val in zip(paths, (encoded, json.dumps(claims).encode(), legacy), strict=True):
                 p.write_bytes(val)
-            result = subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths),
-                                     "--plan-sha256", digest(encoded)], capture_output=True, text=True, check=False)
+            result = invoke_typed(*paths, "--plan-sha256", digest(encoded))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["fileCount"], 3)
 
@@ -351,7 +386,7 @@ class ComposedPhysicalIngress(unittest.TestCase):
         for bad in (genuine[:-4], bad_deflate):
             with self.subTest(compressed=bad[:12]):
                 self.assets[self.fragment] = bad
-                r = self.run_cli()
+                r = self.run_cli(fresh=bad == genuine[:-4])
                 self.fail_on(r, "invalid native fragment compression")
                 self.assertEqual(r.stdout, "")
                 self.assertTrue(r.stderr.startswith("Typed candidate refused: "), r.stderr)
@@ -381,7 +416,7 @@ class StyledPhysicalIngress(unittest.TestCase):
                            "edges": {home: [css, icon], law: [css, icon], css: [font], icon: [], font: []}}}
         claims = [{**FIXED, "id": k, "contextSha256": context, **deepcopy(p)} for k, p in parts.items()]
 
-        def call(candidate=files, mods=None, claim_mod=None, flag=True):
+        def call(candidate=files, mods=None, claim_mod=None, flag=True, *, fresh=False):
             raw = seal(dict(sorted(candidate.items())))
             manifest = {**deepcopy(plan), "archiveSha256": digest(raw)}
             reviews = deepcopy(claims)
@@ -394,11 +429,10 @@ class StyledPhysicalIngress(unittest.TestCase):
                 paths = [Path(d) / name for name in ("plan", "claims", "archive")]
                 for p, value in zip(paths, (encoded, json.dumps(reviews).encode(), raw), strict=True):
                     p.write_bytes(value)
-                return subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths), "--plan-sha256",
-                                       digest(encoded), *(["--styled"] if flag else [])],
-                                      capture_output=True, text=True, check=False)
+                return invoke_typed(*paths, "--plan-sha256", digest(encoded),
+                                    *(["--styled"] if flag else []), fresh=fresh)
 
-        r = call()
+        r = call(fresh=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
         self.assertEqual((out["fileCount"], out["ownerCount"], out["chromeAssetCount"]), (5, 1, 3))
@@ -408,12 +442,12 @@ class StyledPhysicalIngress(unittest.TestCase):
         self.assertNotIn("nativeAssetCount", out)
         cases = [
             (call({**files, font: b"Xixture font"}), "wrong physical member digest"),
-            (call(claim_mod=lambda c: c[1].update(contextSha256="d"*64)), "wrong shared chrome context"),
+            (call(claim_mod=lambda c: c[1].update(contextSha256="d"*64), fresh=True), "wrong shared chrome context"),
             (call(mods=lambda p: p["chrome"]["edges"][css].clear()), "unreachable styled asset"),
             (call(mods=lambda p: p["chrome"]["edges"][law].append("_astro/foreign.js")), "wrong styled asset edge"),
             (call(mods=lambda p: p["chrome"]["assets"][font].update(role="script")), "wrong styled asset role"),
             (call({**files, "pagefind/pagefind.js": b"unapproved"}), "wrong physical member path or size"),
-            (call(flag=False), "styled profile requires matching explicit flag"),
+            (call(flag=False, fresh=True), "styled profile requires matching explicit flag"),
         ]
         for result, why in cases:
             with self.subTest(why=why):
@@ -424,7 +458,7 @@ class StyledPhysicalIngress(unittest.TestCase):
 class IndependentSourcePlacement(unittest.TestCase):
     """Tiny real CLI, transport witness only. Not a source/legal fidelity claim."""
 
-    def execute(self, mutate=None, *, legacy=False, wrong_pin=False, wrong_chapter=False):
+    def execute(self, mutate=None, *, legacy=False, wrong_pin=False, wrong_chapter=False, fresh=False):
         owner = "id7c9e5687-76cd-11f0-b8ae-e369934592a4"
         held = "id00000001-0000-0000-0000-000000000000"
         actual_stat = STAT.replace("chapter-1", "chapter-2") if wrong_chapter else STAT
@@ -463,15 +497,15 @@ class IndependentSourcePlacement(unittest.TestCase):
                 path.write_bytes(content)
             for title, evidence in inventories.items():
                 (Path(d) / f"title-{title}.json").write_bytes(evidence)
-            cli = [sys.executable, "-BO", str(CLI), *map(str, paths[:3]), "--plan-sha256", digest(plan_raw)]
+            cli = [*paths[:3], "--plan-sha256", digest(plan_raw)]
             if not legacy:
                 cli += ["--source-placement", str(paths[3]), "--source-placement-sha256",
                         "0"*64 if wrong_pin else digest(scope_raw),
                         "--source-inventory-directory", d]
-            return subprocess.run(cli, capture_output=True, text=True, check=False)
+            return invoke_typed(*cli, fresh=fresh)
 
     def test_pins_joined_source_and_explicit_withhold_without_adoption(self):
-        positive = self.execute()
+        positive = self.execute(fresh=True)
         self.assertEqual(positive.returncode, 0, positive.stderr)
         result = json.loads(positive.stdout)
         self.assertEqual((result["sourceMembersDeclared"], result["sourceOwnersBound"], result["sourceOwnersHeld"]),
@@ -524,7 +558,7 @@ class IndependentSourcePlacement(unittest.TestCase):
                 self.assertIn(reason, result.stderr)
 
     def test_same_title_reissued_wrong_chapter_refused(self):
-        result = self.execute(wrong_chapter=True)
+        result = self.execute(wrong_chapter=True, fresh=True)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertIn("independent publisher chapter/section path does not own this route", result.stderr)
