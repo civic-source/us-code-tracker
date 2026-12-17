@@ -227,3 +227,132 @@ class TypedPhysicalIngress(unittest.TestCase):
         self.claims[-1]["routes"] = {wrong: deepcopy(row)}
         self.files[wrong] = self.files.pop(path)
         self.refused(self.run_cli(), "wrong literal destination role")
+
+
+class ComposedPhysicalIngress(unittest.TestCase):
+    """Source roles/URLs are fixture-issued, not inferred from HTML or native file counts."""
+
+    statute = "statute/title-9/chapter-1/section-2/index.html"
+    browse = "browse/title-9/chapter-1/index.html"
+    approved_url = "/us-code-tracker/statute/title-9/chapter-1/section-2/"
+    browse_url = "/us-code-tracker/browse/title-9/chapter-1/"
+    publisher = "id7c9e5687-76cd-11f0-b8ae-e369934592a4"
+    fragment = "pagefind/fragment/en_12.pf_fragment"
+    meta = "pagefind/pagefind.en_ab.pf_meta"
+
+    def setUp(self):
+        from gzip import compress
+        self.compress = compress
+        self.assets = {
+            "pagefind/pagefind-entry.json": b'{"version":"1.5.2","languages":{"en":{"wasm":"en","hash":"en_ab","page_count":1}}}',
+            "pagefind/wasm.en.pagefind": b"fixture stub; engine not run",
+            "pagefind/pagefind.js": b"fixture stub; not executable",
+            "pagefind/index/en_34.pf_index": b"fixture stub; not a query test",
+            self.meta: b"fixture stub; not raw native execution",
+            self.fragment: self.native_fragment(self.approved_url),
+        }
+        self.pages = {self.statute: b"<article>Fixture law only</article>", self.browse: b"<p>Fixture browse</p>"}
+        self.part = {
+            "routes": {
+                self.statute: self.row(self.statute, "statute", [[self.publisher, None]]),
+                self.browse: self.row(self.browse, "browse", []),
+            },
+            "assets": {},
+        }
+
+    def native_fragment(self, url):
+        return self.compress(b'pagefind_dcd' + json.dumps({"url": url}).encode(), mtime=0)
+
+    def row(self, p, role, bindings):
+        return {"role": role, "bindings": bindings, "file": self.file(self.pages[p])}
+
+    def file(self, b):
+        return {"bytes": len(b), "sha256": digest(b)}
+
+    def run_cli(self, *, remove=None, reverse=False, wrong_owner=False, schema="usct.reader-composed-query-physical/v1",
+                raw_mutator=None):
+        records = {**self.pages, **self.assets}
+        if remove:
+            del records[remove]
+        raw = seal({p: records[p] for p in sorted(records, reverse=reverse)})
+        if raw_mutator:
+            raw = raw_mutator(raw)
+        plan = {**FIXED, "schema": schema, "archiveSha256": digest(raw), "cap": 100_000,
+                "partitions": {"title9": self.part},
+                "queryAssets": {path: self.file(v) for path, v in self.assets.items()}}
+        claims = [{**FIXED, "id": "title9", **deepcopy(self.part)}]
+        if wrong_owner:
+            claims[0]["routes"][self.statute]["bindings"] = [["id-different-owner", None]]
+        encoded = json.dumps(plan).encode()
+        with TemporaryDirectory() as d:
+            paths = [Path(d) / name for name in ("plan", "claims", "archive")]
+            for p, value in zip(paths, (encoded, json.dumps(claims).encode(), raw), strict=True):
+                p.write_bytes(value)
+            return subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths),
+                                   "--plan-sha256", digest(encoded)], capture_output=True, text=True, check=False)
+
+    def fail_on(self, result, why):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(why, result.stderr)
+
+    def test_exact_scope_with_physical_runtime_roster(self):
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        r = json.loads(result.stdout)
+        self.assertEqual((r["fileCount"], r["ownerCount"], r["indexedStatuteCount"], r["nativeAssetCount"]), (8, 1, 1, 6))
+        self.assertEqual(r["archiveBytes"], r["chosenWriterProjectedUstarBytes"])
+        for k in ("releaseEligible", "sourceIdentityChecked", "htmlFidelityChecked", "writerRecipeVerified",
+                  "nativePositionsChecked", "queryBehaviorChecked"):
+            self.assertFalse(r[k])
+
+    def test_separate_claims_and_canonical_physical_order(self):
+        self.fail_on(self.run_cli(wrong_owner=True), "typed role, owner, fragment or member mismatch")
+        self.fail_on(self.run_cli(reverse=True), "noncanonical composed regular path order")
+        self.fail_on(self.run_cli(schema="usct.reader-partitions-physical/v1"), "invalid manifest fields")
+        self.fail_on(self.run_cli(raw_mutator=lambda raw: raw + bytes(10240)), "wrong exact composed USTAR length")
+
+    def test_same_count_stale_or_nonoperative_fragment_with_fresh_plan_pins(self):
+        for url in (self.browse_url, "/private-reader/pl-119-154/statute/title-9/chapter-1/section-2/"):
+            with self.subTest(url=url):
+                self.assets[self.fragment] = self.native_fragment(url)
+                self.fail_on(self.run_cli(), "native fragment URL roster mismatch")
+
+    def test_no_ui_and_no_missing_runtime_dependency(self):
+        self.fail_on(self.run_cli(remove=self.meta), "incomplete physical archive")
+        self.assets["pagefind/pagefind-ui.js"] = b"not admitted just because byte-pinned"
+        self.fail_on(self.run_cli(), "unsupported composed query asset")
+
+
+    def test_composed_scope_refuses_unrelated_astro_partition_assets(self):
+        path = "_astro/foreign-hydrated.js"
+        raw = b"source role may not authorize unrelated app resource"
+        self.pages[path] = raw
+        self.part["assets"][path] = self.file(raw)
+        self.fail_on(self.run_cli(), "composed query scope rejects partition assets")
+        # Existing standalone archive profile still permits explicitly approved _astro assets.
+        legacy = seal(self.pages)
+        plan = {**FIXED, "schema": "usct.reader-partitions-physical/v1", "archiveSha256": digest(legacy),
+                "cap": 100_000, "partitions": {"title9": self.part}}
+        encoded = json.dumps(plan).encode()
+        claims = [{**FIXED, "id": "title9", **deepcopy(self.part)}]
+        with TemporaryDirectory() as d:
+            paths = [Path(d) / name for name in ("plan", "claims", "archive")]
+            for p, val in zip(paths, (encoded, json.dumps(claims).encode(), legacy), strict=True):
+                p.write_bytes(val)
+            result = subprocess.run([sys.executable, "-BO", str(CLI), *map(str, paths),
+                                     "--plan-sha256", digest(encoded)], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["fileCount"], 3)
+
+    def test_composed_scope_refuses_truncated_and_corrupt_gzip_as_typed_error(self):
+        genuine = self.assets[self.fragment]
+        # Truncated trailer reliably causes EOFError; malformed deflate block causes zlib.error.
+        bad_deflate = bytes(genuine[:10]) + b"\xff" * (len(genuine) - 10)
+        for bad in (genuine[:-4], bad_deflate):
+            with self.subTest(compressed=bad[:12]):
+                self.assets[self.fragment] = bad
+                r = self.run_cli()
+                self.fail_on(r, "invalid native fragment compression")
+                self.assertEqual(r.stdout, "")
+                self.assertTrue(r.stderr.startswith("Typed candidate refused: "), r.stderr)
+                self.assertNotIn("Traceback", r.stderr)

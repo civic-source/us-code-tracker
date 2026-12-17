@@ -8,3 +8,11 @@ it('runs the public standalone, prepared and bounded batch oracle controls in no
   { encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 ** 2 });
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 30_000);
+
+it('checks independently pinned typed reader and composed query archive fixtures in normal CI', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/__tests__'), '-p', 'test_reader_typed_ingress.py'],
+  { encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 ** 2 });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 30_000);

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 from urllib.parse import urlsplit
+import zlib
 
 import importlib.util
 _spec = importlib.util.spec_from_file_location("reader_archive", Path(__file__).with_name("verify-reader-archive.py"))
@@ -84,18 +85,22 @@ def drain(stream, size, *, zero=False):
             need(not data.strip(b"\x00"), "unexpected content after the TAR terminator")
 
 
-def physical_members(stream, length):
+def physical_members(stream, length, *, canonical_regular=False):
     """Yield checked headers and require their payloads to be read on the same stream.
 
     This narrow GNU short-name / plain USTAR profile does not interpret extensions.
     Header, payload, padding and terminator bytes are each hashed as consumed.
     """
     count = 0
+    previous = ""
     while stream.count + 512 <= length:
         offset = stream.count
         block = read_exact(stream, 512)
         if not any(block):
             need(length - offset >= 1024 and length % 512 == 0, "incomplete TAR terminator")
+            if canonical_regular:
+                need((offset + 1024 + 10239) // 10240 * 10240 == length,
+                     "noncanonical composed TAR trailer length")
             drain(stream, length - stream.count, zero=True)
             return
         need(count < MEMBER_CAP, "physical TAR member ceiling")
@@ -131,6 +136,16 @@ def physical_members(stream, length):
         size = int(block[124:135], 8)
         need(len(path) <= 255 and (path or kind == b"5") and (kind != b"5" or size == 0),
              "invalid physical TAR path/kind/size")
+        if canonical_regular:
+            import tarfile
+            need(kind == b"0" and name == path and path > previous and size > 0,
+                 "noncanonical composed regular path order or spelling")
+            member = tarfile.TarInfo(path)
+            member.size = size
+            member.mode = 0o644
+            need(block == member.tobuf(format=tarfile.USTAR_FORMAT),
+                 "noncanonical composed member header")
+            previous = path
         end = offset + 512 + size
         next_offset = (end + 511) // 512 * 512
         need(next_offset + 1024 <= length, "physical TAR member exceeds envelope")
@@ -167,8 +182,11 @@ def inspect(stream, expected, length):
         if path == PREFIX+"pagefind-entry.json":
             actual_entry = strict(data)
         elif FRAGMENT.fullmatch(path):
-            with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
-                decoded = f.read(EXPANDED_FRAG_CAP + 1)
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+                    decoded = f.read(EXPANDED_FRAG_CAP + 1)
+            except (EOFError, gzip.BadGzipFile, zlib.error):
+                raise ValueError("invalid native fragment compression") from None
             need(len(decoded) <= EXPANDED_FRAG_CAP and decoded.startswith(MAGIC), "invalid native fragment envelope")
             expanded += len(decoded)
             need(expanded <= EXPANDED_INDEX_CAP, 'expanded native data budget')
