@@ -247,6 +247,101 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
     return val
 
 
+def parse_title_composition(raw, expected, authority_raw, expected_authority, child_bytes):
+    """Verify a bounded, parse-only title graph of existing legacy chapter capsules."""
+    def pin(value, sha, cap, label):
+        need(type(value) is bytes and 0 < len(value) <= cap and type(sha) is str
+             and SHA256.fullmatch(sha) and digest(value) == sha, f"{label} byte envelope or independent pin mismatch")
+
+    def model(value, keys, label):
+        try:
+            row = json.loads(value)
+            canonical = wire(row) == value
+        except (UnicodeError, ValueError, RecursionError):
+            raise Refused(f"invalid canonical {label}") from None
+        need(canonical and type(row) is dict and row.keys() == set(keys.split()),
+             f"invalid canonical {label}")
+        return row
+
+    def identity(value):
+        return type(value) is str and bool(re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value))
+
+    def label(value):
+        return type(value) is str and 0 < len(value.strip()) <= 240 and len(value) <= 240
+
+    pin(authority_raw, expected_authority, 32 * 1024, "title authority")
+    pin(raw, expected, 32 * 1024, "title composition")
+    authority = model(authority_raw, "schema edition memberSha256 titleId titleIdentifier rootSha256 children roles orderedEdges",
+                      "title authority")
+    packet = model(raw, "schema authoritySha256 children root orderedEdges", "title composition")
+    title = re.fullmatch(r"/us/usc/t([1-9][0-9]{0,2})", authority["titleIdentifier"]) \
+        if type(authority["titleIdentifier"]) is str else None
+    need(authority["schema"] == "usct.private-reader-title-authority/v1"
+         and packet["schema"] == "usct.private-reader-title-composition/v1"
+         and packet["authoritySha256"] == expected_authority and title and identity(authority["titleId"]),
+         "wrong title identity or detached authority")
+    root_route = f"browse/title-{title[1]}/"
+    root = packet["root"]
+    need(type(root) is dict and root.keys() == {"route", "role", "owner", "heading", "notes"}
+         and root["route"] == root_route and root["role"] == "browse-title" and root["owner"] is None
+         and label(root["heading"]) and digest(wire(root)) == authority["rootSha256"],
+         "wrong independently pinned ownerless title root")
+    notes = root["notes"]
+    need(type(notes) is dict and notes.keys() == {"role", "id", "text"}
+         and notes["role"] == "publisher-title-direct" and identity(notes["id"])
+         and type(notes["text"]) is str and 0 < len(notes["text"].strip()) <= 4096 and len(notes["text"]) <= 4096
+         and notes["id"] != authority["titleId"], "wrong ownerless title root Notes")
+    descriptors = authority["children"]
+    need(type(descriptors) is list and 1 <= len(descriptors) <= 16 and packet["children"] == descriptors
+         and type(child_bytes) in (list, tuple) and len(child_bytes) == len(descriptors),
+         "wrong independently pinned ordered title children")
+    total = len(raw) + len(authority_raw)
+    for row, pair in zip(descriptors, child_bytes, strict=True):
+        need(type(row) is dict and row.keys() == {"route", "chapterId", "contextSha256", "capsuleSha256"}
+             and type(pair) in (list, tuple) and len(pair) == 2
+             and type(row["route"]) is str and identity(row["chapterId"]), "invalid title child descriptor")
+        pin(pair[0], row["contextSha256"], 32 * 1024, "title child authority")
+        pin(pair[1], row["capsuleSha256"], CAP, "title child capsule")
+        total += len(pair[0]) + len(pair[1])
+        need(total <= 512 * 1024, "title composition aggregate byte cap")
+    roles = {root_route: "browse-title"}
+    ids = {authority["titleId"], notes["id"]}
+    root_edges, chapter_edges, owner_edges = [], [], []
+    for row, (child_authority, child_capsule) in zip(descriptors, child_bytes, strict=True):
+        source = model(child_authority, "schema edition memberSha256 titleId chapterId chapterIdentifier heading chapterNotes owners",
+                       "title child authority")
+        match = re.fullmatch(re.escape(root_route) + r"chapter-([1-9][0-9]*)/", row["route"])
+        need(match and row["route"] not in roles and row["chapterId"] not in ids
+             and source["schema"] == "usct.private-reader-chapter-authority/v1"
+             and source["edition"] == authority["edition"] and source["memberSha256"] == authority["memberSha256"]
+             and source["titleId"] == authority["titleId"] and source["chapterId"] == row["chapterId"]
+             and source["chapterIdentifier"] == f"{authority['titleIdentifier']}/ch{match[1]}",
+             "wrong or duplicate title child identity")
+        try:
+            child = parse_capsule(child_capsule, row["capsuleSha256"], row["contextSha256"], source_chapter=source)
+        except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
+            raise Refused("invalid reusable title child capsule") from None
+        browse = child["browse"]
+        path = browse["route"]
+        need(path == row["route"], "title child placement differs")
+        roles[path] = "browse-chapter"
+        ids.add(row["chapterId"])
+        approved = browse["approved"]["routes"]
+        root_edges.append([root_route, path, approved[path]["label"]])
+        chapter_edges.append([path, root_route, f"Title {title[1]}"])
+        for leaf in approved[path]["links"]:
+            owner = child["bodies"][leaf]["selected"]["owner"]
+            need(leaf not in roles and owner not in ids, "duplicate title child owner or route")
+            roles[leaf] = "statute"
+            ids.add(owner)
+            chapter_edges.append([path, leaf, approved[leaf]["label"]])
+            owner_edges.append([leaf, path, approved[path]["label"]])
+    edges = root_edges + chapter_edges + owner_edges
+    need(roles == authority["roles"] and edges == authority["orderedEdges"] == packet["orderedEdges"],
+         "title graph differs from independently expected roles or ordered reciprocal edges")
+    return {"roles": roles, "orderedEdges": edges, "searchEligible": False, "releaseEligible": False}
+
+
 # The source projection uses producer insertion order (not capsule wire order).
 def source_notes_model_wire(value):
     return json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
