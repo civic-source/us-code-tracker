@@ -262,6 +262,7 @@ export type OwnedTitleAdmissionTrace = {
   release: string;
   sourceSha256: string;
   manifestSha256: string;
+  compositeOwner?: CompositeOwner;
   typedNotice?: TypedNotice;
   typedOperatives?: TypedOperative[];
   typedEditorialQuotes?: QuoteOwnerProjection[];
@@ -319,12 +320,27 @@ const TRACE_FIELDS = ['publisherId', 'identifier', 'chapterIdentifier', 'label',
 export type EditorialTitleTraceProfile =
   | { profile: 'partial-editorial-quotes' | 'partial-inline-editorial-reference-quotes'; receipt: QuoteTitleAuthority }
   | { profile: 'complete-ordered-notes'; receipt: QuoteTitleAuthority };
+type CompositeOwnerTraceOption = {
+  profile: 'private-composite-owner-v1';
+  receiptJson: string;
+  /** Separately held by trusted caller, never read from receiptJson. */
+  expectedReceiptSha256: string;
+};
+type ReadTraceProfile = EditorialTitleTraceProfile
+  | { profile: 'private-composite-owner-v1'; receipt: QuoteTitleAuthority };
 
-function readEditorialTitleTraceProfile(value: unknown): EditorialTitleTraceProfile {
+function readEditorialTitleTraceProfile(value: unknown): ReadTraceProfile {
   if (value === null || typeof value !== 'object') throw new Error('Invalid typed editorial profile');
   if (!Object.hasOwn(value, 'profile')) {
     // Preserve #497's existing seventh-argument receipt form without adding another positional flag.
     return { profile: 'partial-editorial-quotes', receipt: requireEditorialReceipt(value) };
+  }
+  if ('profile' in value && value.profile === 'private-composite-owner-v1') {
+    const c = exactObject(value, ['profile', 'receiptJson', 'expectedReceiptSha256']);
+    if (typeof c.receiptJson !== 'string' || typeof c.expectedReceiptSha256 !== 'string') {
+      throw new Error('Invalid detached composite authority scalars');
+    }
+    return { profile: 'private-composite-owner-v1', receipt: {json:c.receiptJson, sha256:c.expectedReceiptSha256} };
   }
   const pair = exactObject(value, ['profile', 'receipt']);
   if (pair.profile !== 'partial-editorial-quotes' && pair.profile !== 'partial-inline-editorial-reference-quotes' && pair.profile !== 'complete-ordered-notes') {
@@ -356,7 +372,7 @@ export function traceOwnedTitleAdmission(
   expectedManifestSha256: string,
   independentlyIssuedNotice?: { json: string; sha256: string },
   independentlyIssuedOperatives?: { json: string; sha256: string },
-  editorialOption?: QuoteTitleAuthority | EditorialTitleTraceProfile,
+  editorialOption?: QuoteTitleAuthority | EditorialTitleTraceProfile | CompositeOwnerTraceOption,
   ...unexpected: never[]
 ): Result<OwnedTitleAdmissionTrace> {
   try {
@@ -385,12 +401,16 @@ export function traceOwnedTitleAdmission(
       readOperativeReceipts(independentlyIssuedOperatives, options.sourceSha256, expectedManifestSha256) : undefined;
     const notePins = editorial?.profile === 'complete-ordered-notes' ? readOrderedNotesPins(editorial.receipt,
       options, expectedManifestSha256) : undefined;
+    const composite = editorial?.profile === 'private-composite-owner-v1'
+      ? readCompositeOwnerExpected(editorial.receipt, options, expectedManifestSha256) : undefined;
+    let compositeOwner: CompositeOwner | undefined;
     const orderedNotes: NonNullable<OwnedTitleAdmissionTrace['orderedNotes']> = [];
     let completeNotesCount = 0;
     const typedEditorialQuotes: QuoteOwnerProjection[] = [];
     const typedOperatives: TypedOperative[] = [];
     let typedNotice: TypedNotice | undefined;
-    const scope: TypedOwnerNamespaceScope | undefined = noticeReceipt ? { profile: 'notice', owner: noticeReceipt.owner }
+    const scope: TypedOwnerNamespaceScope | undefined = composite ? { profile: 'private-composite-owner-v1', owner: composite.owner }
+      : noticeReceipt ? { profile: 'notice', owner: noticeReceipt.owner }
       : operativeReceipts ? { profile: 'operative', owners: new Set(operativeReceipts.keys()) }
       : notePins ? { profile: 'complete-ordered-notes', owners: new Set(notePins.keys()) }
       : independentlyIssuedEditorialQuotes ? { profile: 'partial-editorial-quotes' } : undefined;
@@ -402,7 +422,7 @@ export function traceOwnedTitleAdmission(
     const paths = new Set<string>();
     const atomic = new Set<string>();
     const ancestry: Context = { parent: identifier, chapter: null };
-    if (noticeReceipt || operativeReceipts || notePins) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
+    if (noticeReceipt || operativeReceipts || notePins || composite) ancestry.ancestors = [['title', identifier, title.attrs['@_id'] ?? '']];
     for (const entry of sections(title.children, ancestry)) {
       const source = sectionOwner(entry.element, identifier, entry.chapter);
       const index = records.length;
@@ -448,6 +468,10 @@ export function traceOwnedTitleAdmission(
           orderedNotes.push({ publisherId: source.publisherId, status: 'complete', document });
         }
       }
+      if (composite?.owner === source.publisherId) {
+        if (reason || source.statusEvidence !== 'unmarked') throw new Error('Unsupported composite owner disposition');
+        compositeOwner = qualifyCompositeOwner(entry, source, options, path, composite);
+      }
       const operative = operativeReceipts?.get(source.publisherId);
       if (operative) {
         if (reason || source.statusEvidence !== 'unmarked' || !entry.chapter) {
@@ -467,6 +491,9 @@ export function traceOwnedTitleAdmission(
       }
     }
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
+    if (composite && (!compositeOwner || Buffer.byteLength(JSON.stringify(compositeOwner)) > 24 * 1024)) {
+      throw new Error('Missing or oversized independently reviewed composite owner');
+    }
     if (independentlyIssuedEditorialQuotes) checkEditorialQuoteAuthority(independentlyIssuedEditorialQuotes,
       options.sourceSha256, expectedManifestSha256, options.release, typedEditorialQuotes, inlineEditorialQuotes);
     if (notePins && (completeNotesCount !== notePins.size
@@ -480,6 +507,7 @@ export function traceOwnedTitleAdmission(
     if (operativeReceipts && Buffer.byteLength(JSON.stringify(typedOperatives)) > 128 * 1024) throw new Error('Bounded typed operative result');
     return ok({ candidateOnly: true, releaseEligible: false, title: options.title, release: options.release,
       sourceSha256: options.sourceSha256, manifestSha256: expectedManifestSha256, records,
+      ...(compositeOwner ? { compositeOwner } : {}),
       ...(notePins ? { orderedNotes } : {}),
       ...(typedNotice ? { typedNotice } : {}),
       ...(operativeReceipts ? { typedOperatives } : {}),
@@ -693,6 +721,72 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
     throw new Error('Independent exact operative model digest mismatch');
   }
   return model;
+}
+
+
+type CompositeExpected = {
+  owner: string; identifier: string; ancestors: unknown[]; path: string;
+  operativeSha256: string; creditSha256: string; notesSha256: string;
+};
+type CompositeOwner = {
+  profile: 'private-composite-owner-v1'; owner: string; identifier: string; path: string;
+  operative: NoticeAtom[]; credit: { id: string; atoms: NoticeAtom[] }; notes: CompleteNotes;
+  candidateOnly: true; releaseEligible: false; stageEligible: false;
+};
+
+function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTitleOptions, inventory: string): CompositeExpected {
+  if (Buffer.byteLength(pair.json) > 8192 || !SHA256.test(pair.sha256)
+      || createHash('sha256').update(pair.json).digest('hex') !== pair.sha256) {
+    throw new Error('Independent composite owner receipt differs');
+  }
+  const parsed: unknown = JSON.parse(pair.json);
+  if (JSON.stringify(parsed) !== pair.json) throw new Error('Invalid canonical composite owner receipt');
+  const r = exactObject(parsed, ['schema','edition','sourceSha256','inventorySha256','owner','identifier','ancestors','path',
+    'operativeSha256','creditSha256','notesSha256']);
+  const { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256 } = r;
+  if (r.schema !== 'usct.private-composite-owner-v1' || r.edition !== options.release
+      || r.sourceSha256 !== options.sourceSha256 || r.inventorySha256 !== inventory
+      || typeof owner !== 'string' || !completeNoteId.test(owner)
+      || typeof identifier !== 'string' || !/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*$/.test(identifier)
+      || !Array.isArray(ancestors) || ancestors.length !== 2
+      || typeof path !== 'string' || !/^statutes\/title-[1-9][0-9]*\/chapter-[1-9][0-9]*\/section-[1-9][0-9]*\.md$/.test(path)
+      || typeof operativeSha256 !== 'string' || !SHA256.test(operativeSha256)
+      || typeof creditSha256 !== 'string' || !SHA256.test(creditSha256)
+      || typeof notesSha256 !== 'string' || !SHA256.test(notesSha256)) {
+    throw new Error('Unsupported composite receipt scope');
+  }
+  return { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256 };
+}
+
+function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: OwnedTitleOptions,
+  path: string | null, expected: CompositeExpected): CompositeOwner {
+  if (path !== expected.path || owner.identifier !== expected.identifier || owner.publisherId !== expected.owner
+      || JSON.stringify(entry.ancestors) !== JSON.stringify(expected.ancestors)
+      || directNoticeChildren(entry.element).join() !== 'num,heading,content,sourceCredit,notes') {
+    throw new Error('Composite owner identity or direct roles differ');
+  }
+  const content = one(entry.element.children, 'content');
+  const creditNode = one(entry.element.children, 'sourceCredit');
+  const paragraph = one(content.children, 'p');
+  const id = creditNode.attrs['@_id'] ?? '';
+  if (Object.keys(content.attrs).length || directNoticeChildren(content).join() !== 'p'
+      || Object.keys(paragraph.attrs).sort().join() !== '@_class,@_style'
+      || paragraph.attrs['@_class'] !== 'indent0' || paragraph.attrs['@_style'] !== '-uslm-lc:I11'
+      || Object.keys(creditNode.attrs).join() !== '@_id' || !completeNoteId.test(id)) {
+    throw new Error('Unsupported composite source role envelope');
+  }
+  const operative = noticeAtoms(paragraph, ['date']);
+  const credit = { id, atoms: noticeAtoms(creditNode, ['ref','date','ref']) };
+  if (operative.length !== 3 || operative[0]?.kind !== 'text' || operative[1]?.kind !== 'date'
+      || operative[2]?.kind !== 'text' || operative.some(atom => Buffer.byteLength(atom.text) > 8192)
+      || credit.atoms.length !== 7 || credit.atoms.some(atom => Buffer.byteLength(atom.text) > 512)
+      || orderedNotesDigest(JSON.stringify(operative)) !== expected.operativeSha256
+      || orderedNotesDigest(JSON.stringify(credit)) !== expected.creditSha256) {
+    throw new Error('Independent composite operative or Credit roles differ');
+  }
+  const notes = qualifyOrderedNotes(entry, owner, options, expected.notesSha256);
+  return { profile:'private-composite-owner-v1', owner: owner.publisherId, identifier: owner.identifier, path,
+    operative, credit, notes, candidateOnly: true, releaseEligible: false, stageEligible: false };
 }
 
 type CompleteNotes = CandidateNotes & {titleId: string; wrapperSlot: number};
