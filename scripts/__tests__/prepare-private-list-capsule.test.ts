@@ -118,7 +118,7 @@ for chapter in (False, True):
         stage=Path(temp)
         capsule["paths_for"](stage,payload,chapter=chapter)
         copied=shared | ({mode_browse} if chapter else set())
-        paths=copied | {"package.json","astro.config.mjs","src/inputs/capsule.json",statute_route}
+        paths=copied | {"package.json","astro.config.mjs","src/inputs/capsule.json","src/inputs/source-notes-grant.json",statute_route}
         if chapter:
             paths.add(browse_route)
         files={p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
@@ -131,6 +131,8 @@ for chapter in (False, True):
                 raise ValueError("altered protected staged component: "+path)
         if (stage/"src/inputs/capsule.json").read_bytes()!=payload:
             raise ValueError("staging changed private capsule bytes")
+        if (stage/"src/inputs/source-notes-grant.json").read_bytes()!=b"null":
+            raise ValueError("ordinary stage gained a source Notes grant")
         if (stage/"astro.config.mjs").read_text()!=capsule["CONFIG"]:
             raise ValueError("staging changed private capsule config")
         if (stage/statute_route).read_bytes()!=(entry.parent/"private-reader-capsule-route.astro").read_bytes():
@@ -139,6 +141,88 @@ for chapter in (False, True):
             raise ValueError("staging changed browse route")
 `;
   const run = spawnSync('python3', ['-I', '-B', '-c', fixture,
+    fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url))],
+  { encoding: 'utf8', timeout: 5000 });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toBe('');
+  expect(run.stderr).toBe('');
+});
+
+test('source Notes grant joins separately pinned native projection to the complete chapter body', () => {
+  // This tiny deterministic profile is mechanics-only; genuine owner authority is not committed.
+  const fixture = String.raw`
+import copy, json, runpy, sys
+g=runpy.run_path(sys.argv[1])
+D=g["digest"]
+W=g["wire"]
+S=g["source_notes_model_wire"]
+def need(x):
+    if not x:
+        raise ValueError("source Notes test failure")
+def uid(n):
+    return "id%08x-0000-0000-0000-000000000000"%n
+def node(tag, attrs, *children):
+    return dict(tag=tag,attrs=attrs,children=list(children))
+owner, wrapper, nh, na, title, chapter=map(uid,range(1,7))
+identifier="/us/usc/t3/s2"
+route="statute/title-3/chapter-1/section-2/"
+citation="/us/pl/120/1"
+member="f"*64
+text=lambda s:{"text":s}
+model={"owner":owner,"identifier":identifier,"edition":"PL 120-1","memberSha256":member,
+    "chapterIdentifier":"/us/usc/t3/ch1","chapterId":chapter,"titleId":title,"wrapper":wrapper,
+    "wrapperSlot":5,"notes":[
+        {"id":nh,"topic":"editorialNotes","publisherRole":"crossHeading",
+         "heading":{"level":2,"text":"Editorial Notes","strong":True},"paragraph":None},
+        {"id":na,"topic":"amendments","publisherRole":None,
+         "heading":{"level":3,"text":"Amendments","strong":False},
+         "paragraph":[{"kind":"text","text":"In "},{"kind":"locator","text":"the Act","locator":citation},
+                      {"kind":"text","text":"."}]}]}
+lane=node("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+    node("section",{"id":wrapper,"aria-label":"Editorial Notes"},
+        node("div",{"id":nh,"data-note-role":"editorialNotes"},
+            node("h2",{},node("b",{},text("Editorial Notes")))),
+        node("div",{"id":na,"data-note-role":"amendments"},
+            node("h3",{},text("Amendments")),
+            node("p",{},text("In "),node("span",{"data-source-locator":citation},text("the Act")),text(".")))))
+receipt={"schema":"usct.owned-complete-ordered-notes/v1","title":"3","edition":"PL 120-1",
+    "inventorySha256":"e"*64,"memberSha256":member,"owners":[{"owner":owner,"projectionSha256":D(S(model))}]}
+pins=D(S(receipt))
+content=[node("h1",{},text("§ 2")),node("p",{},text("Fixture")),lane]
+row={"owner":owner,"identifier":identifier,"route":route,"bodySha256":D(W(content))}
+context={k:model[k] for k in ("memberSha256","titleId","chapterId","chapterIdentifier")}
+context.update(owners=[row],edition="pl-120-1")
+capsule={"schema":g["CHAPTER_SCHEMA"],"bodies":{route:{"base":g["BASE"],"route":route,
+    "edition":"pl-120-1","content":content,"selected":{"owner":owner,"identifier":identifier,
+        "memberSha256":member}}}}
+admit=g["admitted_source_notes"]
+grant=admit(capsule,context,S(receipt),pins,S(model))
+need(grant==dict(route=route,owner=owner,edition="pl-120-1",memberSha256=member,
+    identifier=identifier,position=2,wrapper=wrapper))
+def red(c= capsule,x=context,r=receipt,m=model,why=None):
+    try:
+        admit(c,x,S(r),pins,S(m))
+    except g["Refused"] as e:
+        need(why is None or why in str(e))
+    else:
+        raise ValueError("source Notes mutation accepted")
+old=copy.deepcopy(capsule); old["schema"]=g["SCHEMA"]; red(c=old)
+bad=copy.deepcopy(model); bad["owner"]=uid(7); red(m=bad)
+bad=copy.deepcopy(model); bad["wrapperSlot"]+=1; red(m=bad)
+bad=copy.deepcopy(receipt); bad["owners"][0]["projectionSha256"]="0"*64; red(r=bad)
+for change in ("wrapper", "order", "locator", "omit"):
+    bad=copy.deepcopy(capsule); changed=bad["bodies"][route]["content"]
+    section=changed[2]["children"][0]
+    if change=="wrapper": section["attrs"]["id"]=uid(8)
+    if change=="order": section["children"].reverse()
+    if change=="locator": section["children"][1]["children"][1]["children"][1]["attrs"]["data-source-locator"]="/us/pl/120/2"
+    if change=="omit": changed.pop()
+    # Even with a coherent synthetic body pin, the independent Notes producer must win.
+    x=copy.deepcopy(context); x["owners"][0]["bodySha256"]=D(W(changed))
+    red(c=bad,x=x,why="full native source Notes lane differs")
+`;
+  const run = spawnSync('python3', ['-I', '-BO', '-c', fixture,
     fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url))],
   { encoding: 'utf8', timeout: 5000 });
   expect(run.error).toBeUndefined();
