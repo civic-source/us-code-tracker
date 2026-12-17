@@ -1,0 +1,14 @@
+---
+import PrivateOwnerLayout from '../../components/candidate/PrivateOwnerLayout.astro';
+import capsule from '../../inputs/capsule.json';
+
+export function getStaticPaths() {
+  return Object.entries(capsule.bodies).map(([route, input]) => ({
+    params: { slug: route.slice('statute/'.length, -1) },
+    props: { input },
+  }));
+}
+
+const { input } = Astro.props;
+---
+<PrivateOwnerLayout {...input} readerFrame="capsule-statute-v1" />

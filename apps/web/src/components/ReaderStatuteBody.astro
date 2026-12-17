@@ -1,0 +1,18 @@
+---
+interface Props {
+  base: string;
+  uscTitle: string;
+  chapter: string;
+  enabled?: boolean;
+}
+
+const { base, uscTitle, chapter, enabled = true } = Astro.props;
+---
+
+{enabled ? <div
+  id="current-statute-body"
+  data-base={base}
+  data-title={uscTitle}
+  data-chapter={chapter}
+  class="prose prose-gray min-w-0 font-serif dark:prose-invert [&>h1]:border-t-2 [&>h1]:border-[var(--civic-action)] [&>h1]:pt-4 max-w-none"
+>{' '}<slot />{' '}</div> : <slot />}
