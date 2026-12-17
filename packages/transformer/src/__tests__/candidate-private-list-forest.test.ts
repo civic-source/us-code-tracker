@@ -114,3 +114,48 @@ test('a coherent independently repinned body and envelope cannot add a nested su
   expect(() => forest.adaptIssuedSubchapterLegalForest(badBody, env, hash(env)))
     .toThrow('Independent exact route/ancestry mismatch');
 });
+
+test('chapter native legal-only adapter preserves source a/b text and reviewed bookmarks without paragraph substitution', () => {
+  // Exact retained source-derived dto and separate presentation scope. They are test expectations only.
+  const dtoRaw = Buffer.from("{\"profile\":\"private-composite-owner-v1\",\"owner\":\"id7ca5821c-76cd-11f0-b8ae-e369934592a4\",\"identifier\":\"/us/usc/t9/s303\",\"path\":\"statutes/title-9/chapter-3/section-303.md\",\"operative\":{\"profile\":\"ordered-two-subsections-v1\",\"roots\":[{\"attrs\":{\"class\":\"indent0\",\"id\":\"id7ca5821d-76cd-11f0-b8ae-e369934592a4\",\"identifier\":\"/us/usc/t9/s303/a\",\"style\":\"-uslm-lc:I11\"},\"children\":[{\"attrs\":{\"value\":\"a\"},\"children\":[],\"position\":[2,0],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}num\",\"tail\":null,\"text\":\"(a)\"},{\"attrs\":{},\"children\":[],\"position\":[2,1],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}content\",\"tail\":\"\\n\",\"text\":\" A court having jurisdiction under this chapter may direct that arbitration be held in accordance with the agreement at any place therein provided for, whether that place is within or without the United States. The court may also appoint arbitrators in accordance with the provisions of the agreement.\"}],\"position\":[2],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}subsection\",\"tail\":\"\\n\",\"text\":null},{\"attrs\":{\"class\":\"indent0\",\"id\":\"id7ca5821e-76cd-11f0-b8ae-e369934592a4\",\"identifier\":\"/us/usc/t9/s303/b\",\"style\":\"-uslm-lc:I11\"},\"children\":[{\"attrs\":{\"value\":\"b\"},\"children\":[],\"position\":[3,0],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}num\",\"tail\":null,\"text\":\"(b)\"},{\"attrs\":{},\"children\":[],\"position\":[3,1],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}content\",\"tail\":\"\\n\",\"text\":\" In the event the agreement does not make provision for the place of arbitration or the appointment of arbitrators, the court shall direct that the arbitration shall be held and the arbitrators be appointed in accordance with Article 3 of the Inter-American Convention.\"}],\"position\":[3],\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}subsection\",\"tail\":\"\\n\",\"text\":null}]},\"credit\":{\"id\":\"id7ca5821f-76cd-11f0-b8ae-e369934592a4\",\"atoms\":[{\"kind\":\"text\",\"text\":\"(Added \"},{\"kind\":\"inert-locator\",\"locator\":\"/us/pl/101/369/s1\",\"text\":\"Pub. L. 101–369, § 1\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"date\",\"date\":\"1990-08-15\",\"text\":\"Aug. 15, 1990\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"inert-locator\",\"locator\":\"/us/stat/104/448\",\"text\":\"104 Stat. 448\"},{\"kind\":\"text\",\"text\":\".)\"}]},\"notes\":{\"owner\":\"id7ca5821c-76cd-11f0-b8ae-e369934592a4\",\"identifier\":\"/us/usc/t9/s303\",\"edition\":\"PL 119-154\",\"memberSha256\":\"817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e\",\"chapterIdentifier\":\"/us/usc/t9/ch3\",\"chapterId\":\"id7ca5820d-76cd-11f0-b8ae-e369934592a4\",\"wrapper\":\"id7ca58220-76cd-11f0-b8ae-e369934592a4\",\"notes\":[{\"id\":\"id7ca58221-76cd-11f0-b8ae-e369934592a4\",\"topic\":\"statutoryNotes\",\"publisherRole\":\"crossHeading\",\"heading\":{\"level\":3,\"text\":\"Statutory Notes and Related Subsidiaries\",\"strong\":true},\"paragraph\":null},{\"id\":\"id7ca58222-76cd-11f0-b8ae-e369934592a4\",\"topic\":\"effectiveDate\",\"publisherRole\":null,\"heading\":{\"level\":4,\"text\":\"Effective Date\",\"strong\":false},\"paragraph\":[{\"kind\":\"text\",\"text\":\"Section effective upon the entry into force of the Inter-American Convention on International Commercial Arbitration of \"},{\"kind\":\"date\",\"iso\":\"1975-01-30\",\"text\":\"January 30, 1975\"},{\"kind\":\"text\",\"text\":\", with respect to the United States (\"},{\"kind\":\"date\",\"iso\":\"1990-10-27\",\"text\":\"Oct. 27, 1990\"},{\"kind\":\"text\",\"text\":\"), see \"},{\"kind\":\"locator\",\"locator\":\"/us/pl/101/369/s3\",\"text\":\"section 3 of Pub. L. 101–369\"},{\"kind\":\"text\",\"text\":\", set out as a note under \"},{\"kind\":\"locator\",\"locator\":\"/us/usc/t9/s301\",\"text\":\"section 301 of this title\"},{\"kind\":\"text\",\"text\":\".\"}]}],\"titleId\":\"id7c9e5670-76cd-11f0-b8ae-e369934592a4\",\"wrapperSlot\":5},\"candidateOnly\":true,\"releaseEligible\":false,\"stageEligible\":false}");
+  const scopeRaw = Buffer.from("{\"schema\":\"usct.private-chapter-native-legal-forest/v1\",\"edition\":\"PL 119-154\",\"memberSha256\":\"817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e\",\"inventorySha256\":\"890a3131a287aa24022e61a29a62b4bdb8cf9939478caf8d60940ccf959c69c3\",\"operativeSha256\":\"a2020a13d4c4240714ef75644e44e2831a0db2b47d08d5585cbf42bb6d543327\",\"dtoSha256\":\"e0bf0f06e69aab8a18e610589c885a0f73407d719e433fe81ae51bf1879aa467\",\"creditId\":\"id7ca5821f-76cd-11f0-b8ae-e369934592a4\",\"owner\":\"id7ca5821c-76cd-11f0-b8ae-e369934592a4\",\"identifier\":\"/us/usc/t9/s303\",\"route\":\"statute/title-9/chapter-3/section-303/\",\"ancestors\":[[\"title\",\"/us/usc/t9\",\"id7c9e5670-76cd-11f0-b8ae-e369934592a4\"],[\"chapter\",\"/us/usc/t9/ch3\",\"id7ca5820d-76cd-11f0-b8ae-e369934592a4\"]],\"sourceLabel\":{\"number\":\"§ 303.\",\"heading\":\" Order to compel arbitration; appointment of arbitrators; locale\"},\"heading\":{\"id\":\"-303-order-to-compel-arbitration-appointment-of-arbitrators-locale\",\"text\":\"§ 303. Order to compel arbitration; appointment of arbitrators; locale\"},\"bookmarks\":[{\"id\":\"subsec-a\",\"slot\":[2],\"owner\":\"id7ca5821d-76cd-11f0-b8ae-e369934592a4\"},{\"id\":\"subsec-b\",\"slot\":[3],\"owner\":\"id7ca5821e-76cd-11f0-b8ae-e369934592a4\"}],\"expectedExternalHrefs\":[],\"stageEligible\":false,\"releaseEligible\":false}");
+  const scopePin = 'a169a4b6c39966ee0fa9eec61f40213ebb9715e69d007d2b539795b8cc9307bf';
+  const hashBytes = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+  const wire = (v: unknown) => Buffer.from(JSON.stringify(v));
+  const accepted = forest.adaptIssuedChapterNativeLegalForest(dtoRaw, scopeRaw, scopePin);
+  expect(hashBytes(wire(accepted.payload.content))).toBe('b36f9841ffe3897b3a291d4d78f29103c0be50e8e6b751a64a6e9ab7ba91e8b0');
+  expect(accepted).toMatchObject({ candidateOnly: true, stageEligible: false, releaseEligible: false });
+  const read = <T,>(b: Buffer): T => JSON.parse(b.toString()) as T;
+  type NativeLeaf = { qname: string; tail: string | null; attrs: Record<string, string> };
+  type DraftDTO = { operative: { roots: (NativeLeaf & { children: NativeLeaf[] })[] } };
+  type Scope = { ancestors: string[][]; bookmarks: { id: string }[]; dtoSha256: string; operativeSha256: string; memberSha256: string;
+    heading: { id: string; text: string } };
+  const original = read<Scope>(scopeRaw);
+  const deny = (mutate: (scope: Scope, dto: DraftDTO) => void, error: string) => {
+    const scope = structuredClone(original);
+    const dto = read<DraftDTO>(dtoRaw);
+    mutate(scope, dto);
+    // Deliberately replay with coherent new synthetic outer hashes: role constraints still hold.
+    const raw = wire(dto);
+    scope.dtoSha256 = hashBytes(raw);
+    scope.operativeSha256 = hashBytes(wire(dto.operative.roots));
+    const newScope = wire(scope);
+    expect(() => forest.adaptIssuedChapterNativeLegalForest(raw, newScope, hashBytes(newScope))).toThrow(error);
+  };
+  deny(s => { s.ancestors[1]![1] = '/us/usc/t9/ch4'; }, 'Independent native route/ancestry mismatch');
+  deny(s => { s.memberSha256 = 'd'.repeat(64); }, 'Exact authenticated native legal DTO scope');
+  deny((_, d) => {
+    const [a, b] = d.operative.roots;
+    [a!.attrs.id, b!.attrs.id] = [b!.attrs.id!, a!.attrs.id!];
+  }, 'Exact native bookmark owner or subsection placement');
+  deny((s, d) => { d.operative.roots.reverse(); s.bookmarks.reverse(); }, 'Exact native source QName, position or role');
+  deny((_, d) => { d.operative.roots[0]!.children[1]!.tail = null; }, 'Exact native subsection label, content or retained tail');
+  deny((_, d) => { d.operative.roots[0]!.tail = null; }, 'Exact native subsection label, content or retained tail');
+  deny((_, d) => { d.operative.roots[1]!.children[1]!.qname = '{http://xml.house.gov/schemas/uslm/1.0}p'; },
+    'Exact native source QName, position or role');
+  deny(s => { s.heading.text = '§ 303. Invented'; }, 'Independent native heading presentation');
+  deny(s => { s.bookmarks[0]!.id = 'subsec-x'; }, 'Exact native bookmark owner or subsection placement');
+  deny((_, d) => { d.operative.roots[1]!.children[1]!.attrs.href = '/fake'; }, 'Exact native source QName, position or role');
+  const wrong = wire({ ...original, heading: { ...original.heading, id: '-303-unapproved' } });
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(dtoRaw, wrong, scopePin)).toThrow('Independent chapter native scope pin');
+});
