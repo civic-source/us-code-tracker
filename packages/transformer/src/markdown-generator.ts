@@ -183,7 +183,8 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
   walkListElements(sectionChildren, 0, lines, emittedTableFingerprints);
 
   // Any remaining tables not already emitted in-place (USCT-010)
-  const tables = extractStructuredTables(sectionChildren).filter(
+  const projectedLabelSpans = new Set<unknown>();
+  const tables = extractStructuredTables(sectionChildren, '/section', projectedLabelSpans).filter(
     (tbl) => !emittedTableFingerprints.has(JSON.stringify([tbl.caption, tbl.headers, tbl.rows]))
   );
   if (tables.length > 0) {
@@ -195,7 +196,7 @@ export function generateSectionBody(sectionChildren: unknown[]): string {
   }
 
   // Unsupported structure fallbacks so zero legal text is silently dropped (USCT-010)
-  const unsupported = detectUnsupportedStructures(sectionChildren);
+  const unsupported = detectUnsupportedStructures(sectionChildren, '/section', projectedLabelSpans);
   for (const u of unsupported) {
     if (u.fallbackText) {
       lines.push('');
