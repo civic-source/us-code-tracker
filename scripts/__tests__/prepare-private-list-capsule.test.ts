@@ -520,3 +520,14 @@ test('statutory Notes region requires the exact installed wrapper object', async
   await expect(validate({ props: { ...props, sourceNotesWrapper: { ...grant, wrapper: { ...wrapper } } } }))
     .rejects.toThrow('Unapproved source Notes wrapper placement');
 });
+
+test('versioned chapter requires exact staged declaration and mixed role grant', () => {
+  const run = spawnSync('python3', ['-I', '-S', '-BO',
+    fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url)),
+    fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url)),
+  ], { encoding: 'utf8', timeout: 5000 });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stderr).toBe('');
+  expect(run.stdout.trim()).toBe('synthetic paired chapter scope, legacy, original-pin and grant negatives; no stage');
+});
