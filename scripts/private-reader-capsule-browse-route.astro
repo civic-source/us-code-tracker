@@ -1,0 +1,12 @@
+---
+import PrivateBrowseLayout from '../../components/candidate/PrivateBrowseLayout.astro';
+import capsule from '../../inputs/capsule.json';
+
+export function getStaticPaths() {
+  const { browse } = capsule;
+  return [{ params: { slug: browse.route.slice('browse/'.length, -1) }, props: { browse } }];
+}
+
+const { browse } = Astro.props;
+---
+<PrivateBrowseLayout {...browse} />

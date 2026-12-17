@@ -7,6 +7,7 @@ Linux, installed Astro and a fresh private scratch directory are required.
 """
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ SHA256 = re.compile(r"[a-f0-9]{64}")
 ROUTE = re.compile(r"statute/title-[1-9][0-9]*/chapter-[1-9][0-9]*/section-[1-9][0-9]*/")
 BASE = "/us-code-tracker/"
 SCHEMA = "usct.private-reader-shard-capsule/v1"
+CHAPTER_SCHEMA = "usct.private-reader-chapter-capsule/v1"
 LETTERED_SCHEMA = "usct.private-reader-lettered-capsule/v1"
 LETTERED_ROUTE = re.compile(r"statute/title-27/chapter-[1-9][0-9]*/section-[1-9][0-9]*[a-z]/")
 COMPONENTS = (
@@ -54,13 +56,118 @@ def wire(value):
                       allow_nan=False).encode()
 
 
-def parse_capsule(raw, expected, context, *, lettered=False):
+def chapter_context(path, expected):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        need(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= 32 * 1024,
+             "chapter authority is not a bounded regular file")
+        raw = stream.read(32 * 1024 + 1)
+    need(len(raw) == before.st_size and SHA256.fullmatch(expected) and digest(raw) == expected,
+         "independently trusted chapter authority bytes differ")
+    model = json.loads(raw)
+    need(type(model) is dict and wire(model) == raw and model.keys() == {
+        "schema", "edition", "memberSha256", "titleId", "chapterId", "chapterIdentifier",
+        "heading", "chapterNotes", "owners"
+    } and model["schema"] in ("usct.private-reader-chapter-authority/v1",
+                              "usct.private-reader-chapter-authority/v2"),
+         "invalid private chapter authority")
+    return model
+
+
+def chapter_browse(capsule, source):
+    need(type(source) is dict and digest(wire(source)) == capsule["contextSha256"],
+         "chapter scope requires the separately pinned source authority")
+    browse = capsule["browse"]
+    need(type(browse) is dict and browse.keys() == {"base", "edition", "route", "approved", "content"},
+         "invalid private chapter browse input")
+    path = browse["route"]
+    match = re.fullmatch(r"browse/title-([1-9][0-9]*)/chapter-([1-9][0-9]*)/", path) if type(path) is str else None
+    need(match is not None and len(path) <= 120, "invalid private chapter path")
+    title, ch = match.groups()
+    need(source["chapterIdentifier"] == f"/us/usc/t{title}/ch{ch}"
+         and source["chapterNotes"] is None and browse["content"] is None,
+         "unproved publisher chapter parent or chapter Notes")
+    is_uuid = lambda v: type(v) is str and bool(re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", v))
+    sha = source["memberSha256"]
+    edition = source["edition"]
+    heading = source["heading"]
+    need(is_uuid(source["titleId"]) and is_uuid(source["chapterId"]) and source["titleId"] != source["chapterId"]
+         and type(sha) is str and SHA256.fullmatch(sha) and type(heading) is str
+         and 0 < len(heading.strip()) <= 240 and browse["base"] == BASE and browse["edition"] == edition,
+         "invalid source chapter identity or heading")
+    split_label = source["schema"] == "usct.private-reader-chapter-authority/v2"
+    owner_keys = {"route", "owner", "identifier", "label", "bodySha256", "hold", "sourceStatus", "disposition"}
+    if split_label:
+        owner_keys.add("browseLabel")
+    owners = source["owners"]
+    need(type(owners) is list and 1 <= len(owners) <= 64, "invalid independent chapter owner count")
+    bodies = capsule["bodies"]
+    ordered = []
+    identities = {source["chapterId"], source["titleId"]}
+    labels = {}
+    selected_rows = {}
+    for row in owners:
+        need(type(row) is dict and row.keys() == owner_keys,
+             "invalid independently qualified chapter owner row")
+        r = row["route"]
+        m = ROUTE.fullmatch(r) if type(r) is str else None
+        need(m is not None and r.startswith(f"statute/title-{title}/chapter-{ch}/") and r not in labels
+             and is_uuid(row["owner"]) and row["owner"] not in identities
+             and row["sourceStatus"] is None and row["disposition"] == "chapter"
+             and row["identifier"] == f"/us/usc/t{title}/s{r.split('/')[-2].removeprefix('section-')}"
+             and type(row["label"]) is str and 0 < len(row["label"].strip()) <= 240,
+             "duplicate or wrong original chapter owner coordinate")
+        need(row["hold"] is None and type(row["bodySha256"]) is str and SHA256.fullmatch(row["bodySha256"]),
+             f"chapter still has an unqualified owner: {r}")
+        ordered.append(r)
+        browse_label = row["browseLabel"] if split_label else row["label"]
+        number = r.split("/")[-2].removeprefix("section-")
+        need(type(browse_label) is str and 0 < len(browse_label.strip()) <= 240
+             and (not split_label or browse_label == f"§ {number}. {row['label'].strip()}"),
+             "wrong printed chapter link label")
+        labels[r] = browse_label
+        identities.add(row["owner"])
+        record = bodies.get(r)
+        selected = {key: row[key] for key in ("owner", "identifier", "label")}
+        selected.update(role="statute", memberSha256=sha)
+        need(type(record) is dict and record.keys() == {
+            "base", "edition", "route", "selected", "content", "approvedRoutes", "navigation"
+        } and record["edition"] == edition and record["selected"] == selected
+             and type(record["content"]) is list and digest(wire(record["content"])) == row["bodySha256"],
+             "chapter owner or independently pinned whole typed body differs")
+        selected_rows[r] = selected
+    need(set(bodies) == set(ordered), "incomplete or extra chapter owner pages")
+    nav = {"edition": edition, "memberSha256": sha, "titleLabel": f"Title {title}",
+           "chapterLabel": f"Chapter {ch}", "routes": {path: {"role": "browse-chapter", "links": ordered}}}
+    for record in bodies.values():
+        approval = record["approvedRoutes"]
+        need(record["navigation"] == nav and type(approval) is dict and approval.keys() == selected_rows.keys(),
+             "wrong or incomplete chapter-only reciprocal navigation")
+        for r, selected in selected_rows.items():
+            approved = approval[r]
+            need(type(approved) is dict and approved.keys() in (
+                selected.keys() | {"externalHrefs"}, selected.keys() | {"externalHrefs", "presentation"}
+            ) and {key: approved[key] for key in selected} == selected,
+                 "chapter owner registry does not match independent roster")
+    browse_rows = {r: {"role": "statute", "label": labels[r]} for r in ordered}
+    browse_rows[path] = {"role": "browse-chapter", "label": nav["chapterLabel"], "heading": heading,
+                         "links": ordered, "notes": "none", "notesId": None}
+    need(browse["approved"] == {"edition": edition, "memberSha256": sha, "routes": browse_rows},
+         "wrong ordered browse roster or publisher chapter role")
+    return ordered
+
+
+def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None):
     need(0 < len(raw) <= CAP and SHA256.fullmatch(expected) and digest(raw) == expected,
          "capsule byte envelope or independent pin mismatch")
     val = json.loads(raw)
-    need(type(val) is dict and val.keys() == {"schema", "contextSha256", "partition", "releaseEligible", "bodies"}
+    keys = {"schema", "contextSha256", "partition", "releaseEligible", "bodies"}
+    if source_chapter is not None:
+        keys.add("browse")
+    need(type(val) is dict and val.keys() == keys
          and wire(val) == raw, "noncanonical or unexpected capsule")
-    schema = LETTERED_SCHEMA if lettered else SCHEMA
+    schema = CHAPTER_SCHEMA if source_chapter is not None else LETTERED_SCHEMA if lettered else SCHEMA
     grammar = LETTERED_ROUTE if lettered else ROUTE
     need(val["schema"] == schema and SHA256.fullmatch(context) and val["contextSha256"] == context
          and val["releaseEligible"] is False and type(val["partition"]) is str
@@ -75,6 +182,8 @@ def parse_capsule(raw, expected, context, *, lettered=False):
              "unapproved capsule route or edition")
         editions.add(record["edition"])
     need(len(editions) == 1, "mixed capsule editions")
+    if source_chapter is not None:
+        chapter_browse(val, source_chapter)
     return val
 
 
@@ -85,7 +194,7 @@ def put(root, relative, raw):
         f.write(raw)
 
 
-def paths_for(root, raw):
+def paths_for(root, raw, *, chapter=False):
     put(root, "package.json", b'{"private":true,"type":"module"}')
     put(root, "astro.config.mjs", CONFIG.encode())
     put(root, "src/inputs/capsule.json", raw)
@@ -93,6 +202,11 @@ def paths_for(root, raw):
         put(root, relative, (REPO / "apps/web" / relative).read_bytes())
     put(root, "src/pages/statute/[...slug].astro",
         (REPO / "scripts/private-reader-capsule-route.astro").read_bytes())
+    if chapter:
+        relative = "src/components/candidate/PrivateBrowseLayout.astro"
+        put(root, relative, (REPO / "apps/web" / relative).read_bytes())
+        put(root, "src/pages/browse/[...slug].astro",
+            (REPO / "scripts/private-reader-capsule-browse-route.astro").read_bytes())
 
 
 def child_limits():
@@ -134,10 +248,143 @@ def build(root):
             raise Refused("private Astro wall limit") from exc
 
 
+class ChapterGraphPage(HTMLParser):
+    """Conservative readback of the existing generated private DOM, not a browser."""
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self, raw, *, plain_nav_labels=False):
+        super().__init__(convert_charrefs=True)
+        self.plain_nav_labels = plain_nav_labels
+        self.stack = []
+        self.nav = []
+        self.links = []
+        self.link_labels = []
+        self.ids = set()
+        self.owners = []
+        self.index = []
+        self.mains = 0
+        self.reader_bodies = []
+        self.edition_markers = []
+        self.robot_markers = []
+        self.h1_count = 0
+        self.h1 = []
+        need(raw.lower().startswith(b"<!doctype html>"), "chapter output lacks standards doctype")
+        self.feed(raw.decode('utf-8'))
+        self.close()
+        need(not self.stack and self.mains == self.h1_count == len(self.nav) == 1,
+             "unexpected chapter graph document structure")
+
+    def handle_startendtag(self, tag, attrs):
+        need(tag in self.VOID, "unexpected self-closing chapter output node")
+        self.handle_starttag(tag, attrs)
+
+    def handle_starttag(self, tag, pairs):
+        a = dict(pairs)
+        need(len(a) == len(pairs) and tag not in {"base", "script", "template", "noscript", "iframe",
+             "svg", "math", "object", "textarea", "select", "astro-island"}, "unexpected chapter output markup")
+        if tag == "meta":
+            need("http-equiv" not in a, "chapter output cannot redirect")
+            marker = (a.get("name") or "").lower()
+            if marker in {"candidate-edition", "robots"}:
+                need([t for t, _ in self.stack] == ["html", "head"] and a.get("name") == marker,
+                     "misplaced or alternate candidate edition or robots marker")
+                contents = self.edition_markers if marker == "candidate-edition" else self.robot_markers
+                contents.append(a.get("content"))
+        hidden = any("hidden" in f or "inert" in f or "popover" in f or f.get("aria-hidden") == "true"
+                     for _, f in [*self.stack, (tag, a)])
+        nodes = [t for t, _ in self.stack]
+        need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
+             "chapter browse navigation requires a direct text link label")
+        if tag == "main":
+            need(nodes == ["html", "body"] and not hidden, "chapter main is not a visible document child")
+            self.mains += 1
+        if tag == "h1":
+            need("main" in nodes and not hidden, "chapter heading is not in visible main")
+            self.h1_count += 1
+        if tag == "nav":
+            need(not hidden and nodes in (["html", "body", "header"], ["html", "body", "main"]),
+                 "chapter navigation is not in its visible lane")
+            self.nav.append((nodes[-1], a.get("aria-label")))
+        if "data-publisher-id" in a or "data-candidate-role" in a:
+            need(not hidden and tag == "article" and nodes == ["html", "body", "main"],
+                 "unexpected chapter source owner node")
+            self.owners.append(a)
+        if "data-pagefind-body" in a:
+            self.index.append((tag, tuple(nodes), a.get("id")))
+        if a.get("id") == "current-statute-body":
+            need(not hidden and tag == "div" and nodes == ["html", "body", "main", "article"],
+                 "chapter body moved outside its physical owner")
+            self.reader_bodies.append(a)
+        if "id" in a:
+            need(a["id"] and a["id"] not in self.ids, "duplicate chapter document id")
+            self.ids.add(a["id"])
+        if tag == "a":
+            href = a.get("href")
+            need(type(href) is str and not hidden and "ping" not in a, "unexpected chapter link markup")
+            need("a" not in nodes, "unexpected nested chapter links")
+            self.links.append(("nav" in nodes, href))
+            self.link_labels.append([])
+        if tag not in self.VOID:
+            self.stack.append((tag, a))
+
+    def handle_data(self, data):
+        if any(tag == "a" for tag, _ in self.stack):
+            self.link_labels[-1].append(data)
+        if any(tag == "h1" for tag, _ in self.stack):
+            self.h1.append(data)
+
+    def handle_endtag(self, tag):
+        need(tag not in self.VOID and self.stack and self.stack[-1][0] == tag, "unbalanced chapter output")
+        self.stack.pop()
+
+
+def check_chapter_output(raw, route, capsule):
+    browse = capsule["browse"]
+    path = browse["route"]
+    page = ChapterGraphPage(raw, plain_nav_labels=route == path)
+    need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
+    need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
+    if route == path:
+        roster = browse["approved"]["routes"][route]["links"]
+        need(page.nav == [("main", "Sections")] and not page.owners and not page.index and not page.reader_bodies
+             and " ".join("".join(page.h1).split()) == " ".join(browse["approved"]["routes"][route]["heading"].split())
+             and page.links == [(True, BASE + r) for r in roster]
+             and ["".join(parts) for parts in page.link_labels] ==
+                 [browse["approved"]["routes"][r]["label"] for r in roster],
+             "wrong chapter browse role, label or ordered graph")
+        return
+    row = capsule["bodies"][route]
+    source = row["selected"]
+    need(len(page.owners) == 1 and all(page.owners[0].get(attr) == value for attr, value in {
+        "data-publisher-id": source["owner"], "data-candidate-role": "statute",
+        "data-source-sha256": source["memberSha256"], "data-publisher-identifier": source["identifier"],
+        "data-served-path": BASE + route
+    }.items()), "wrong physical chapter owner")
+    _, title, chapter, _, _ = route.split("/")
+    need(len(page.reader_bodies) == 1 and all(page.reader_bodies[0].get(attr) == value for attr, value in {
+        "data-title": title.removeprefix("title-"), "data-chapter": chapter.removeprefix("chapter-"),
+        "data-base": BASE
+    }.items()), "wrong physical chapter owner body coordinates")
+    need(page.nav == [("header", "Source edition browse")]
+         and [href for in_nav, href in page.links if in_nav] == [BASE + path]
+         and ["".join(parts) for (in_nav, _), parts in zip(page.links, page.link_labels) if in_nav]
+             == [row["navigation"]["chapterLabel"]],
+         "wrong chapter-only backlink")
+    allowed = row["approvedRoutes"][route]["externalHrefs"]
+    for in_nav, href in page.links:
+        if not in_nav:
+            need(href in allowed or (href.startswith("#") and href[1:] in page.ids),
+                 "unclosed chapter content link")
+
+
 def read_dist(root, capsule):
     dist = root / "dist"
     need(dist.is_dir() and not dist.is_symlink(), "missing or redirected output root")
+    chapter = capsule.get("schema") == CHAPTER_SCHEMA
     expected = {p+"index.html" for p in capsule["bodies"]}
+    if chapter:
+        expected.add(capsule["browse"]["route"] + "index.html")
     files = {}
     total = 0
     for directory, dirs, names in os.walk(dist, followlinks=False):
@@ -151,10 +398,13 @@ def read_dist(root, capsule):
                  and 0 < st.st_size <= OUTPUT_MAX-total, "unapproved output path or byte cap")
             raw = p.read_bytes()
             need(len(raw) == st.st_size and b'name="robots" content="noindex,nofollow"' in raw
-                 and raw.count(b'id="current-statute-body"') == 1
+                 and raw.count(b'id="current-statute-body"') ==
+                 (0 if chapter and rel == capsule["browse"]["route"] + "index.html" else 1)
                  and b"<script" not in raw and b"<astro-island" not in raw
                  and b'name="accepted-release"' not in raw and b'rel="canonical"' not in raw,
                  "output exceeds private reader role")
+            if chapter:
+                check_chapter_output(raw, rel.removesuffix("index.html"), capsule)
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
@@ -166,18 +416,22 @@ def main():
     p.add_argument("--capsule-sha256", required=True)
     p.add_argument("--context-sha256", required=True)
     p.add_argument("--scratch-dir", type=Path, required=True)
-    p.add_argument("--lettered-title27", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--lettered-title27", action="store_true")
+    mode.add_argument("--chapter-context", type=Path)
     args = p.parse_args()
     stage = None
     success = False
     try:
         raw = sys.stdin.buffer.read(CAP+1)
-        capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256, lettered=args.lettered_title27)
+        source = chapter_context(args.chapter_context, args.context_sha256) if args.chapter_context else None
+        capsule = parse_capsule(raw, args.capsule_sha256, args.context_sha256,
+                                lettered=args.lettered_title27, source_chapter=source)
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
-        paths_for(stage, raw)
+        paths_for(stage, raw, chapter=source is not None)
         build(stage)
         output = read_dist(stage, capsule)
         print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,

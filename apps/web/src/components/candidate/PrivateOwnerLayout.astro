@@ -23,7 +23,7 @@ type Props = {
   route: string;
   peerRoute?: string;
   navigation?: Navigation;
-  readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1';
+  readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1';
   selected: Entry;
   content: Content[];
   /** A trusted caller must supply the independently admitted route/owner map. */
@@ -42,11 +42,12 @@ const normalKeys = navigation
 if (!safeKeys(props, hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys)) {
   throw new Error('Unexpected candidate layout props');
 }
+const chapterFrame = props.readerFrame === 'capsule-chapter-statute-v1';
 const letteredFrame = props.readerFrame === 'capsule-lettered-statute-v1';
 const frameRoute = !hasReaderFrame || typeof route !== 'string' ? null : letteredFrame
   ? /^statute\/title-(27)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*[a-z])\/$/.exec(route)
   : /^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(route);
-if (hasReaderFrame && ((!letteredFrame && props.readerFrame !== 'capsule-statute-v1') || !navigation
+if (hasReaderFrame && ((!letteredFrame && !chapterFrame && props.readerFrame !== 'capsule-statute-v1') || !navigation
     || selected?.role !== 'statute' || !frameRoute
     || (letteredFrame && (typeof edition !== 'string' || typeof selected.owner !== 'string'
       || typeof selected.memberSha256 !== 'string'))
@@ -196,13 +197,14 @@ if (chapterless) {
           && Object.hasOwn(approvedRoutes, key)
     ));
   };
-  if (!holds(titleRoute, 'browse-title', chapterRoute, 'chapter')
+  if ((chapterFrame ? !safeKeys(navigation.routes, chapterRoute)
+        : !holds(titleRoute, 'browse-title', chapterRoute, 'chapter'))
       || !holds(chapterRoute, 'browse-chapter', route, 'statute')
       || (navigation.titleLabel !== 'Title ' + relation[1]!.slice(6))
       || (navigation.chapterLabel !== 'Chapter ' + relation[2]!.slice(8))) {
     throw new Error('Missing authenticated reciprocal browse relation');
   }
-  titlePath = pathFor(titleRoute);
+  if (!chapterFrame) titlePath = pathFor(titleRoute);
   chapterPath = pathFor(chapterRoute);
 } else {
   if (typeof peerRoute !== 'string' || route === peerRoute || !Object.hasOwn(approvedRoutes, peerRoute)) {
@@ -378,7 +380,8 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
       {peer && <nav aria-label="Other verified sample"><a href={peerPath}>{peer.label}</a></nav>}
       {navigation && (chapterless
         ? <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a></nav>
-        : <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a> <a href={chapterPath}>{navigation.chapterLabel}</a></nav>)}
+        : <nav aria-label="Source edition browse">{chapterFrame
+          ? <span>{navigation.titleLabel}</span> : <a href={titlePath}>{navigation.titleLabel}</a>} <a href={chapterPath}>{navigation.chapterLabel}</a></nav>)}
     </header>
     <main>
       <article data-candidate-role={selected.role} data-publisher-id={selected.owner}
