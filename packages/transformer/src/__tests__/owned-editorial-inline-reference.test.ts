@@ -14,14 +14,14 @@ test('partial source Notes preserves multiple literal inert refs and tails; no b
   const scope = { owner: id(1), identifier: '/us/usc/t3/s2', chapter: '1' };
   const origin = '/us/pl/120/2/s1';
   const a = '/us/usc/t4/s10C', b = '/us/usc/t3/s8';
-  const make = (href = a, label = 'the first reference', block = false) => ({
+  const make = (href = a, label = 'the first reference', block = false, swapped = false, tail = ' before ') => ({
     attrs: { '@_id': scope.owner },
     children: [el('notes', [el('note', [
       el('heading', [text('Publisher heading')], {class:'centered smallCaps'}),
       el('p', [ref(origin, 'Pub. L.'), text(', '), el('date',[text('Jan. 1, 2026')], {date:'2026-01-01'}),
         text(', '), ref('/us/stat/140/2', '140 Stat. 2'), text(', provided that: '),
-        el('quotedContent', [text('“See '), ref(href, label), text(' before '),
-          ref(b,'the second reference'), text(' and '), ref(a, 'the first reference'), text('.”'),
+        el('quotedContent', [text('“See '), ref(swapped ? b : href, label), text(tail),
+          ref(swapped ? href : b,'the second reference'), text(' and '), ref(a, 'the first reference'), text('.”'),
           ...(block ? [el('paragraph',[text('extra block')])] : [])], {origin}), text('\n')]),
     ], {id:id(3), topic:'shortTitleOfAmendment', style:'-uslm-lc:I74'})], {id:id(2),type:'uscNote'})],
   });
@@ -45,5 +45,17 @@ test('partial source Notes preserves multiple literal inert refs and tails; no b
   expect(()=>verify(good)).not.toThrow();
   expect(()=>verify(project('/us/usc/t4/s10c'))).toThrow(/owner\/role mismatch/);
   expect(()=>verify(project(a,'false label'))).toThrow(/owner\/role mismatch/);
+  const mismatch = () => checkEditorialQuoteAuthority(receipt,'source','inventory','edition',[good]);
+  expect(mismatch).toThrow(/owner\/role mismatch/);
+  const legacyJson = JSON.stringify({schema:'usct.private-title-editorial-quotes/v1',
+    source:'source',inventory:'inventory',edition:'edition',owners:[]});
+  expect(() => checkEditorialQuoteAuthority({json:legacyJson,sha256:hash(legacyJson)},
+    'source','inventory','edition',[],true)).toThrow(/owner\/role mismatch/);
+  const swapped = projectEditorialQuoteOwner(make(a,undefined,false,true),scope,true);
+  expect(swapped.occurrences[0]?.role).toBe('inline-editorial-reference-quote');
+  expect(()=>verify(swapped)).toThrow(/owner\/role mismatch/);
+  const changedTail = projectEditorialQuoteOwner(make(a,undefined,false,false,' after '),scope,true);
+  expect(changedTail.occurrences[0]?.role).toBe('inline-editorial-reference-quote');
+  expect(()=>verify(changedTail)).toThrow(/owner\/role mismatch/);
   expect(project(a,undefined,true).occurrences[0]?.role).toBe('held');
 });
