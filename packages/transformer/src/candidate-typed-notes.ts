@@ -21,7 +21,7 @@ export type CandidateNoteRun = LiteralNoteRun
   | { kind: 'quote'; origin: string; children: LiteralNoteRun[] };
 export type CandidateNote = {
   id: string;
-  topic: 'derivation' | 'statutoryNotes' | 'effectiveDate';
+  topic: 'derivation' | 'editorialNotes' | 'amendments' | 'statutoryNotes' | 'effectiveDateOfAmendment' | 'effectiveDate';
   publisherRole: 'crossHeading' | null;
   heading: { level: 3 | 4; text: string; strong: boolean };
   paragraph: CandidateNoteRun[] | null;
@@ -174,10 +174,11 @@ function sourceDate(node: unknown): LiteralNoteRun & { kind: 'date' } {
   return { kind: 'date', iso, text: literal(leaf.children) };
 }
 
-function sourceLocator(node: unknown, family: 'pl' | 'stat' | 'usc'): LiteralNoteRun & { kind: 'locator' } {
+function sourceLocator(node: unknown, family: 'pl' | 'stat' | 'usc' | 'pl-law'): LiteralNoteRun & { kind: 'locator' } {
   const leaf = element(node, 'ref'), locator = leaf.attrs['@_href'] ?? '';
   attr(leaf, { '@_href': locator });
   const pattern = {
+    'pl-law': /^\/us\/pl\/\d+\/\d+$/,
     pl: /^\/us\/pl\/\d+\/\d+\/s\d+$/,
     stat: /^\/us\/stat\/\d+\/\d+$/,
     usc: /^\/us\/usc\/t\d+\/s\d+[a-z]?$/,
@@ -228,9 +229,33 @@ function inlineEditorialQuote(p: Element): CandidateNoteRun[] {
   return result;
 }
 
+function amendmentRuns(p: Element, mode: 'amendments' | 'effectiveDateOfAmendment'): LiteralNoteRun[] {
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  const expected: readonly ('pl-law' | 'pl' | 'usc' | 'date')[] =
+    mode === 'amendments' ? ['pl-law'] : ['pl-law', 'date', 'pl', 'usc'];
+  const runs: LiteralNoteRun[] = [];
+  let i = 0;
+  for (const raw of p.children) {
+    if (Object.hasOwn(obj(raw), '#text')) { runs.push({ kind: 'text', text: literal([raw]) }); continue; }
+    const role = expected[i++];
+    need(role, 'unexpected ordered amendment source atom');
+    if (role === 'date') runs.push(sourceDate(raw));
+    else {
+      const ref = sourceLocator(raw, role);
+      if (role === 'pl') {
+        const law = runs.find((run) => run.kind === 'locator');
+        need(law?.kind === 'locator' && ref.locator.startsWith(law.locator + '/s'), 'amendment section belongs to another source law');
+      }
+      runs.push(ref);
+    }
+  }
+  need(i === expected.length, 'missing ordered amendment source atom');
+  return runs;
+}
+
 function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: boolean): CandidateNote {
   const el = element(item, 'note'), noteId = id(el);
-  const cross = topic === 'statutoryNotes';
+  const cross = topic === 'statutoryNotes' || topic === 'editorialNotes';
   const nested = cross ? { '@_role': 'crossHeading' } : {};
   attr(el, { '@_id': noteId, '@_topic': topic, '@_style': '-uslm-lc:I74', ...nested });
   const parts = structural(el.children, onlyXmlWhitespace);
@@ -243,8 +268,10 @@ function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: b
   const quoted = p && onlyXmlWhitespace && topic === 'effectiveDate' && Object.keys(p.attrs).length === 0;
   return {
     id: noteId, topic, publisherRole: cross ? 'crossHeading' : null,
-    heading: { level: topic === 'effectiveDate' ? 4 : 3, text: literal(bold.children), strong: cross },
-    paragraph: p ? quoted ? inlineEditorialQuote(p) : inline(p, topic === 'derivation') : null,
+    heading: { level: cross || topic === 'derivation' ? 3 : 4, text: literal(bold.children), strong: cross },
+    paragraph: p ? quoted ? inlineEditorialQuote(p)
+      : topic === 'amendments' || topic === 'effectiveDateOfAmendment' ? amendmentRuns(p, topic)
+      : inline(p, topic === 'derivation') : null,
   };
 }
 
@@ -320,5 +347,24 @@ export function projectOrderedNotesChildren(nodes: unknown[], onlyXmlWhitespace 
   const notes = children.length === 1 ? [note(children[0], 'derivation', onlyXmlWhitespace)]
     : [note(children[0], 'statutoryNotes', onlyXmlWhitespace), note(children[1], 'effectiveDate', onlyXmlWhitespace)];
   need(new Set([wrapperId, ...notes.map((n) => n.id)]).size === notes.length + 1, 'duplicate publisher editorial ID');
+  return {wrapper:wrapperId,notes};
+}
+
+// Only the explicit composite source profile opts into this five-note family.
+export function projectMixedOrderedNotesChildren(nodes: unknown[]): Pick<CandidateNotes, 'wrapper' | 'notes'> {
+  need(!nodes.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
+    'foreign mixed Notes wrapper');
+  const wrapper = only(find(nodes, 'notes'), 'candidate mixed Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
+  const children = structural(wrapper.children, true);
+  const topics = ['editorialNotes', 'amendments', 'statutoryNotes', 'effectiveDateOfAmendment', 'effectiveDate'] as const;
+  need(children.length === topics.length, 'unsupported candidate mixed Notes wrapper count');
+  const notes = topics.map((topic, i) => note(children[i], topic, true));
+  const amend = notes[1]?.paragraph?.find((run) => run.kind === 'locator');
+  const effective = notes[3]?.paragraph?.find((run) => run.kind === 'locator');
+  need(amend?.kind === 'locator' && effective?.kind === 'locator' && amend.locator === effective.locator,
+    'Amendments and Effective Date of Amendment cite different source laws');
+  need(new Set([wrapperId, ...notes.map((part) => part.id)]).size === notes.length + 1, 'duplicate publisher mixed Notes ID');
   return {wrapper:wrapperId,notes};
 }

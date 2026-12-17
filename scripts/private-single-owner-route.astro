@@ -10,16 +10,23 @@ export function getStaticPaths() {
 const bad = () => { throw new Error('Unbound private single-owner route'); };
 const keys = (x: unknown, expected: string) => x !== null && typeof x === 'object'
   && !Array.isArray(x) && Object.keys(x).sort().join(',') === expected;
-if (!keys(policy,'contentSha256,edition,identifier,memberSha256,notesPosition,notesWrapper,owner,profile,route')
+const mixed = (policy.profile as string) === 'private-single-owner-mixed-notes-v1';
+const mixedPolicy = policy as typeof policy & {notesLaneSha256?: string};
+const mixedGrant = grant as typeof grant & {profile?: string; notesLaneSha256?: string};
+if (!keys(policy,mixed ? 'contentSha256,edition,identifier,memberSha256,notesLaneSha256,notesPosition,notesWrapper,owner,profile,route' : 'contentSha256,edition,identifier,memberSha256,notesPosition,notesWrapper,owner,profile,route')
     || !keys(input,'approvedRoutes,base,content,edition,route,selected') || !grant
-    || policy.profile !== 'private-single-owner-v1' || input.base !== '/us-code-tracker/'
+    || (!mixed && policy.profile !== 'private-single-owner-v1') || input.base !== '/us-code-tracker/'
     || !/^statute\/title-[1-9][0-9]*\/chapter-[1-9][0-9]*\/section-[1-9][0-9]*\/$/.test(policy.route)
     || input.route !== policy.route || Astro.url.pathname !== input.base + policy.route
     || input.edition !== policy.edition || !keys(input.approvedRoutes, policy.route)
     || input.selected.role !== 'statute' || input.selected.owner !== policy.owner
     || input.selected.identifier !== policy.identifier || input.selected.memberSha256 !== policy.memberSha256
     || !Number.isSafeInteger(policy.notesPosition) || policy.notesPosition < 0
-    || !keys(grant,'edition,identifier,memberSha256,owner,position,route,wrapper')
+    || !keys(grant,mixed ? 'edition,identifier,memberSha256,notesLaneSha256,owner,position,profile,route,wrapper'
+       : 'edition,identifier,memberSha256,owner,position,route,wrapper')
+    || mixed && (mixedGrant.profile !== 'private-single-owner-mixed-notes-v1'
+       || typeof mixedPolicy.notesLaneSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(mixedPolicy.notesLaneSha256)
+       || mixedGrant.notesLaneSha256 !== mixedPolicy.notesLaneSha256)
     || grant.route !== policy.route || grant.owner !== policy.owner || grant.identifier !== policy.identifier
     || grant.memberSha256 !== policy.memberSha256 || grant.edition !== policy.edition
     || grant.position !== policy.notesPosition || grant.wrapper !== policy.notesWrapper) bad();
@@ -29,10 +36,10 @@ const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 if (Array.from(digest, x => x.toString(16).padStart(2, '0')).join('') !== policy.contentSha256) bad();
 const position = policy.notesPosition;
 const lane = input.content[position];
-const wrapper = lane?.children?.[0];
+const wrapper = lane?.children?.[mixed ? 1 : 0];
 if (lane?.tag !== 'div' || lane.attrs?.['data-editorial-lane'] !== 'notes'
-    || lane.attrs?.['data-pagefind-ignore'] !== 'all' || lane.children?.length !== 1
+    || lane.attrs?.['data-pagefind-ignore'] !== 'all' || lane.children?.length !== (mixed ? 2 : 1)
     || wrapper?.attrs?.id !== policy.notesWrapper) bad();
-const sourceNotesWrapper = Object.freeze({token:Symbol.for('usct.private-reader-app-owned-source-notes/v1'),position,wrapper});
+const sourceNotesWrapper = Object.freeze({token:Symbol.for(mixed ? 'usct.private-reader-app-owned-mixed-source-notes/v1' : 'usct.private-reader-app-owned-source-notes/v1'),position,wrapper});
 ---
 <PrivateOwnerLayout {...input} readerFrame="capsule-single-private-owner-v1" {sourceNotesWrapper} />

@@ -1,8 +1,9 @@
+import { admitTwoPublicationCredit } from './candidate-two-publication-credit.js';
 import { createHash } from 'node:crypto';
 import { checkEditorialQuoteAuthority, projectEditorialQuoteOwner, type QuoteOwnerProjection, type QuoteTitleAuthority } from './owned-editorial-quotes.js';
 import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
-import { projectOrderedNotesChildren, type CandidateNotes } from './candidate-typed-notes.js';
+import { projectMixedOrderedNotesChildren, projectOrderedNotesChildren, type CandidateNotes } from './candidate-typed-notes.js';
 import { parseUslmXml } from './parser.js';
 import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
@@ -727,11 +728,13 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
 type CompositeExpected = {
   owner: string; identifier: string; ancestors: unknown[]; path: string;
   operativeSha256: string; creditSha256: string; notesSha256: string;
+  mixed?: { profile: 'two-publication-mixed-notes-v1'; creditArtifactSha256: string; expectedNotesLaneSha256: string };
 };
 type CompositeOwner = {
   profile: 'private-composite-owner-v1'; owner: string; identifier: string; path: string;
   operative: NoticeAtom[]; credit: { id: string; atoms: NoticeAtom[] }; notes: CompleteNotes;
   candidateOnly: true; releaseEligible: false; stageEligible: false;
+  mixed?: CompositeExpected['mixed'];
 };
 
 function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTitleOptions, inventory: string): CompositeExpected {
@@ -741,8 +744,19 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
   }
   const parsed: unknown = JSON.parse(pair.json);
   if (JSON.stringify(parsed) !== pair.json) throw new Error('Invalid canonical composite owner receipt');
+  const hasMixed = parsed !== null && typeof parsed === 'object' && Object.hasOwn(parsed, 'mixed');
   const r = exactObject(parsed, ['schema','edition','sourceSha256','inventorySha256','owner','identifier','ancestors','path',
-    'operativeSha256','creditSha256','notesSha256']);
+    'operativeSha256','creditSha256','notesSha256', ...(hasMixed ? ['mixed'] : [])]);
+  let mixed: CompositeExpected['mixed'];
+  if (hasMixed) {
+    const m = exactObject(r.mixed, ['profile','creditArtifactSha256','expectedNotesLaneSha256']);
+    if (m.profile !== 'two-publication-mixed-notes-v1'
+        || typeof m.creditArtifactSha256 !== 'string' || !SHA256.test(m.creditArtifactSha256)
+        || typeof m.expectedNotesLaneSha256 !== 'string' || !SHA256.test(m.expectedNotesLaneSha256)) {
+      throw new Error('Unsupported independent mixed source role pins');
+    }
+    mixed = {profile:m.profile, creditArtifactSha256:m.creditArtifactSha256, expectedNotesLaneSha256:m.expectedNotesLaneSha256};
+  }
   const { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256 } = r;
   if (r.schema !== 'usct.private-composite-owner-v1' || r.edition !== options.release
       || r.sourceSha256 !== options.sourceSha256 || r.inventorySha256 !== inventory
@@ -755,7 +769,7 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
       || typeof notesSha256 !== 'string' || !SHA256.test(notesSha256)) {
     throw new Error('Unsupported composite receipt scope');
   }
-  return { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256 };
+  return { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256, ...(mixed ? {mixed} : {}) };
 }
 
 function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: OwnedTitleOptions,
@@ -786,19 +800,30 @@ function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: 
   const inline = operative[1];
   const exactInline = operativeRoles === 'date' ? inline?.kind === 'date'
     : inline?.kind === 'inert-locator' && /^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(inline.locator);
-  const credit = { id, atoms: noticeAtoms(creditNode, ['ref','date','ref']) };
+  const credit = { id, atoms: noticeAtoms(creditNode, expected.mixed
+    ? ['ref','date','ref','ref','date','ref'] : ['ref','date','ref']) };
+  if (expected.mixed) {
+    const identity = {owner:owner.publisherId, identifier:owner.identifier, memberSha256:options.sourceSha256, creditId:id};
+    const runs = credit.atoms.map(atom => atom.kind === 'date'
+      ? {kind:'date', iso:atom.date, text:atom.text}
+      : atom.kind === 'inert-locator' ? {kind:'locator', locator:atom.locator, text:atom.text} : atom);
+    admitTwoPublicationCredit(Buffer.from(JSON.stringify({...identity,runs})), {
+      ...identity, atomArtifactSha256:expected.mixed.creditArtifactSha256,
+    });
+  }
   const exactOperative = operativeRoles === ''
     ? operative.length === 1 && operative[0]?.kind === 'text' && operative[0].text.trim().length > 0
     : operative.length === 3 && operative[0]?.kind === 'text' && exactInline && operative[2]?.kind === 'text';
   if (!exactOperative || operative.some(atom => Buffer.byteLength(atom.text) > 8192)
-      || credit.atoms.length !== 7 || credit.atoms.some(atom => Buffer.byteLength(atom.text) > 512)
+      || credit.atoms.length !== (expected.mixed ? 13 : 7) || credit.atoms.some(atom => Buffer.byteLength(atom.text) > 512)
       || orderedNotesDigest(JSON.stringify(operative)) !== expected.operativeSha256
       || orderedNotesDigest(JSON.stringify(credit)) !== expected.creditSha256) {
     throw new Error('Independent composite operative or Credit roles differ');
   }
-  const notes = qualifyOrderedNotes(entry, owner, options, expected.notesSha256);
+  const notes = qualifyOrderedNotes(entry, owner, options, expected.notesSha256, expected.mixed !== undefined);
   return { profile:'private-composite-owner-v1', owner: owner.publisherId, identifier: owner.identifier, path,
-    operative, credit, notes, candidateOnly: true, releaseEligible: false, stageEligible: false };
+    operative, credit, notes, ...(expected.mixed ? {mixed:expected.mixed} : {}),
+    candidateOnly: true, releaseEligible: false, stageEligible: false };
 }
 
 type CompleteNotes = CandidateNotes & {titleId: string; wrapperSlot: number};
@@ -831,7 +856,7 @@ function readOrderedNotesPins(receipt: { json: string; sha256: string },
 }
 
 function qualifyOrderedNotes(entry: SourceEntry, source: SourceOwner, options: OwnedTitleOptions,
-  expectedProjection: string): CompleteNotes {
+  expectedProjection: string, mixed = false): CompleteNotes {
   const [title, chapter, ...extra] = entry.ancestors ?? [];
   if (!title || !chapter || extra.length || title[0] !== 'title' || chapter[0] !== 'chapter'
       || !completeNoteId.test(title[2]) || !completeNoteId.test(chapter[2]) || chapter[1] !== source.chapterIdentifier) {
@@ -839,7 +864,7 @@ function qualifyOrderedNotes(entry: SourceEntry, source: SourceOwner, options: O
   }
   const nodes = entry.element.children;
   const wrapperSlot = nodes.filter((node) => Boolean(getElementName(node))).findIndex((node) => getElementName(node) === 'notes');
-  const { wrapper, notes } = projectOrderedNotesChildren(nodes);
+  const { wrapper, notes } = mixed ? projectMixedOrderedNotesChildren(nodes) : projectOrderedNotesChildren(nodes);
   const document = { owner: source.publisherId, identifier: source.identifier, edition: options.release,
     memberSha256: options.sourceSha256, chapterIdentifier: chapter[1], chapterId: chapter[2], wrapper, notes,
     titleId: title[2], wrapperSlot };

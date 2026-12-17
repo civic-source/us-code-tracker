@@ -253,13 +253,19 @@ const allowed: Readonly<Record<string, string[]>> = {"h1":["id"],"h2":["id"],"h3
 let publisherWrapper: unknown;
 if (sourceNotesRequested) {
   const grant = props.sourceNotesWrapper;
+  const mixed = singleFrame && grant?.token === Symbol.for('usct.private-reader-app-owned-mixed-source-notes/v1');
   const lane = grant && Number.isSafeInteger(grant.position) && grant.position >= 0 ? content?.[grant.position] : undefined;
   const wrapper = lane && 'tag' in lane && lane.tag === 'div' && lane.attrs['data-editorial-lane'] === 'notes'
-    && lane.attrs['data-pagefind-ignore'] === 'all' && lane.children.length === 1 ? lane.children[0] : undefined;
+    && lane.attrs['data-pagefind-ignore'] === 'all' && lane.children.length === (mixed ? 2 : 1) ? lane.children[mixed ? 1 : 0] : undefined;
+  const intro = mixed && lane && 'tag' in lane ? lane.children[0] : undefined;
   if ((!chapterFrame && !singleFrame) || !grant || !safeKeys(grant, 'position,token,wrapper')
-    || grant.token !== Symbol.for('usct.private-reader-app-owned-source-notes/v1')
-    || !wrapper || !('tag' in wrapper) || wrapper.tag !== 'section' || grant.wrapper !== wrapper
-    || !safeKeys(wrapper.attrs, 'aria-label,id') || typeof wrapper.attrs.id !== 'string'
+    || (!mixed && grant.token !== Symbol.for('usct.private-reader-app-owned-source-notes/v1'))
+    || !wrapper || !('tag' in wrapper) || wrapper.tag !== (mixed ? 'div' : 'section') || grant.wrapper !== wrapper
+    || !safeKeys(wrapper.attrs, mixed ? 'data-editorial-notes,data-pagefind-ignore,id' : 'aria-label,id')
+    || typeof wrapper.attrs.id !== 'string'
+    || mixed && (wrapper.attrs['data-editorial-notes'] !== '' || wrapper.attrs['data-pagefind-ignore'] !== ''
+      || !intro || !('tag' in intro) || intro.tag !== 'h2' || !safeKeys(intro.attrs, 'id') || intro.attrs.id !== 'notes'
+      || intro.children.length !== 1 || !('text' in intro.children[0]!) || intro.children[0]!.text !== 'Notes')
     || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(wrapper.attrs.id)) {
     throw new Error('Unapproved source Notes wrapper placement');
   }
