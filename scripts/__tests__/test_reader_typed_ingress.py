@@ -562,3 +562,107 @@ class IndependentSourcePlacement(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertIn("independent publisher chapter/section path does not own this route", result.stderr)
+
+
+class ScopedCatalogSourcePlacement(unittest.TestCase):
+    """Synthetic tiny transport, never original Title27 XML, HTML, owner, or chapter evidence."""
+
+    def execute(self, mutate=None, *, synthetic=True, opt_in=True, pin_ok=True):
+        path = "private-reader/pl-119-154/title27-dispositions/index.html"
+        # This tests the exact #478 cardinality, using fake publisher IDs and no invented chapter paths.
+        statuses = ["repealed"] * 15 + ["omitted"] * 7 + ["transferred"]
+        owners = [f"id{i:08x}-0000-0000-0000-000000000000" for i in range(1, 24)]
+        records = [{"publisherId": owner, "disposition": "range", "sourceStatus": status,
+                    "identifier": f"synthetic-only-{i}", "chapterIdentifier": None, "path": None}
+                   for i, (owner, status) in enumerate(zip(owners, statuses, strict=True))]
+        expected = [{"owner": r["publisherId"], "disposition": r["disposition"],
+                     "sourceStatus": r["sourceStatus"], "identifier": r["identifier"], "chapterIdentifier": None,
+                     "route": path, "fragment": r["publisherId"], "heldReason": None} for r in records]
+        inventory = json.dumps({"schema": "usct.publisher-owner-inventory/v1", "release": "PL 119-154",
+                                "title": "27", "sourceSha256": "b" * 64, "records": records}).encode()
+        body = seal({path: BODY})
+        bindings = [[owner, owner, status] for owner, status in zip(owners, statuses, strict=True)]
+        part = {"routes": {path: {"role": "title27-nonoperative-catalog", "bindings": bindings,
+                                  "file": {"sha256": digest(BODY), "bytes": len(BODY)}}},
+                "assets": {}}
+        plan = {**FIXED, "schema": "usct.reader-partitions-physical/v1", "archiveSha256": digest(body),
+                "cap": 100000, "partitions": {"catalog-fixture": part}}
+        member = {"memberSha256": "b" * 64, "inventorySha256": digest(inventory),
+                  "ownerCount": len(records), "rows": expected}
+        policy = {"schema": "usct.reader-independent-source-placement/v2", "edition": FIXED["edition"],
+                  "sourceRecipe": FIXED["recipe"], "assetPolicy": "private-preindex-html-only",
+                  "ownerlessPaths": [], "members": {"usc27.xml": member}}
+        if mutate:
+            mutate(plan, bindings, member)
+        plan_raw = json.dumps(plan).encode()
+        policy["physicalPlanSha256"] = digest(plan_raw)
+        policy_raw = json.dumps(policy).encode()
+        claims = json.dumps([{**FIXED, "id": "catalog-fixture", **part}]).encode()
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name, content in (("plan", plan_raw), ("claims", claims), ("archive", body),
+                                  ("source", policy_raw), ("title-27.json", inventory)):
+                (d / name).write_bytes(content)
+            args = [str(d / x) for x in ("plan", "claims", "archive")] + [
+                "--plan-sha256", digest(plan_raw), "--source-placement", str(d / "source"),
+                "--source-placement-sha256", digest(policy_raw) if pin_ok else "0" * 64,
+                "--source-inventory-directory", tmp,
+            ]
+            if opt_in:
+                args.append("--source-placement-v2")
+            if not synthetic:
+                # Prove the unchanged production trust refuses the fixture even with all caller pins recomputed.
+                return invoke_typed(*args, fresh=True)
+            # Change only the frozen witness for this in-process synthetic fixture, never the CLI or input pins.
+            entry = runpy.run_path(str(CLI))["typed_cli"]
+            fixture_pins = {"TITLE27_SOURCE_MEMBER": "b" * 64, "TITLE27_SOURCE_INVENTORY": digest(inventory)}
+            stdout, stderr, status = StringIO(), StringIO(), 0
+            with patch.dict(entry.__globals__, fixture_pins), patch.object(sys, "argv", [str(CLI), *args]), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                try:
+                    entry()
+                except SystemExit as exc:
+                    status = exc.code
+            return subprocess.CompletedProcess(args, status, stdout.getvalue(), stderr.getvalue())
+
+    def test_scoped_catalog_reads_cli_and_refuses_untrusted_production_witness(self):
+        genuine_entry = self.execute(synthetic=False)
+        self.assertEqual((genuine_entry.returncode, genuine_entry.stdout), (1, ""))
+        self.assertIn("wrong independently placed source member", genuine_entry.stderr)
+        fixture = self.execute()
+        self.assertEqual(fixture.returncode, 0, fixture.stderr)
+        row = json.loads(fixture.stdout)
+        self.assertEqual((row["fileCount"], row["archiveBytes"], row["sourceOwnersBound"]), (1, 10240, 23))
+        self.assertEqual((row["sourceOperativeOwnersBound"], row["sourceCatalogOwnersBound"], row["sourceOwnersHeld"]),
+                         (0, 23, 0))
+        self.assertEqual(row["sourceCatalogStatusCounts"], {"repealed": 15, "omitted": 7, "transferred": 1})
+        self.assertNotIn("indexedStatuteCount", row)
+        self.assertFalse(row["sourceIdentityChecked"])
+        self.assertFalse(row["releaseEligible"])
+
+    def test_pins_counts_fragments_ordinals_and_status_before_success_output(self):
+        def owner_swap(p, b, m):
+            b[0], b[1] = b[1], b[0]
+
+        def status_swap(p, b, m):
+            b[0][2], b[-1][2] = b[-1][2], b[0][2]
+
+        def fragment_swap(p, b, m):
+            b[0][1], b[1][1] = b[1][1], b[0][1]
+
+        for label, mutate, why in (
+            ("same-count owner order", owner_swap, "exact source/catalog owner order"),
+            ("same census transferred and repealed", status_swap, "wrong independently placed source member"),
+            ("same-count fragment", fragment_swap, "invalid Title 27 owner fragment"),
+            ("foreign inventory pin", lambda p, b, m: m.update(inventorySha256="1" * 64),
+             "wrong independently placed source member"),
+            ("physical archive cap", lambda p, b, m: p.update(cap=10239), "bounded USTAR projection exceeds"),
+        ):
+            with self.subTest(label=label):
+                out = self.execute(mutate)
+                self.assertEqual((out.returncode, out.stdout), (1, ""))
+                self.assertIn(why, out.stderr)
+        for opts, why in (({"opt_in": False}, "incompatible pinned"), ({"pin_ok": False}, "wrong independent plan digest")):
+            out = self.execute(**opts)
+            self.assertEqual((out.returncode, out.stdout), (1, ""))
+            self.assertIn(why, out.stderr)
