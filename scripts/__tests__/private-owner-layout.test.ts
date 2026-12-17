@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
 const frameSource = readFileSync(new URL('src/components/ReaderStatuteBody.astro', web), 'utf8');
+const slotSource = readFileSync(new URL('src/components/candidate/ContentNodes.astro', web), 'utf8');
 const worker = String.raw`
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,20 +21,34 @@ const { experimental_AstroContainer } = await import(from('astro/container'));
 const internalURL=from('astro/runtime/server/index.js').href;
 const asModule=code=>'data:text/javascript;base64,'+Buffer.from(code).toString('base64');
 const frame=await transform(a.frameSource,{filename:'ReaderStatuteBody.astro',internalURL});
+const slot=await transform(a.slotSource,{filename:'ContentNodes.astro',internalURL});
 const result=await transform(a.source,{filename:'PrivateOwnerLayout.astro',internalURL});
-if (result.diagnostics?.length || frame.diagnostics?.length) throw Error('Astro compile diagnostics');
+if (result.diagnostics?.length || frame.diagnostics?.length || slot.diagnostics?.length) throw Error('Astro compile diagnostics');
 const empty = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
-const entry = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\{\s*module: \$\$module1,\s*specifier: "\.\.\/ReaderStatuteBody\.astro",\s*assert: \{\}\s*\}\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+const entry = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\{\s*module: \$\$module1,\s*specifier: "\.\/ContentNodes\.astro",\s*assert: \{\}\s*\}, \{\s*module: \$\$module2,\s*specifier: "\.\.\/ReaderStatuteBody\.astro",\s*assert: \{\}\s*\}\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
 const strip=(code,pattern)=> code.replace(pattern,'').replace(/,\s*createMetadata as \$\$createMetadata/,'');
-if (!entry.test(result.code) || !empty.test(frame.code)) throw Error('Unexpected Astro component metadata');
-const frameImports = frame.code.match(/^import [^\n]+/gm) ?? [];
-if (frameImports.length !== 1) throw Error('Frame has unexpected imports');
-const frameUrl=asModule(strip(frame.code,empty));
-const childImport='from "../ReaderStatuteBody.astro";';
-if (result.code.split(childImport).length!==3 || (result.code.match(/^import [^\n]+/gm) ?? []).length!==3) {
- throw Error('Expected exactly one child Astro module');
+if (!entry.test(result.code) || !empty.test(frame.code) || !empty.test(slot.code)) {
+ throw Error('Unexpected Astro component metadata');
 }
-const code=strip(result.code,entry).replaceAll(childImport,'from "'+frameUrl+'";');
+for (const child of [frame,slot]) {
+ if ((child.code.match(/^import [^\n]+/gm) ?? []).length !== 1) throw Error('Child has unexpected imports');
+}
+const guardedSlot=/\(\) => \$\$render\x60\$\{\$\$renderComponent\(\$\$result, "ContentNodes", ContentNodes, \{ "content": content \}\)\}\x60 \}\)\}/;
+if (!guardedSlot.test(result.code)) throw Error('Native content slot gained whitespace or a wrapper');
+if ((slot.code.match(/\$\$renderComponent\(\$\$result, "Tag", Tag/g) ?? []).length!==10
+    || !/n9\.children\.map\(\(n\) => "text" in n \? n\.text : null\)/.test(slot.code)
+    || /set:html|current-statute-body|data-pagefind-body|data-publisher-id/.test(a.slotSource)) {
+ throw Error('Native content slot departed from the closed serializer boundary');
+}
+const frameUrl=asModule(strip(frame.code,empty));
+const slotUrl=asModule(strip(slot.code,empty));
+const frameImport='from "../ReaderStatuteBody.astro";';
+const slotImport='from "./ContentNodes.astro";';
+if (result.code.split(frameImport).length!==3 || result.code.split(slotImport).length!==3
+    || (result.code.match(/^import [^\n]+/gm) ?? []).length!==5) {
+ throw Error('Expected exactly two child Astro modules');
+}
+const code=strip(result.code,entry).replaceAll(frameImport,'from "'+frameUrl+'";').replaceAll(slotImport,'from "'+slotUrl+'";');
 const {default: Layout} = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const c=await experimental_AstroContainer.create();
 const out=[];
@@ -150,7 +165,7 @@ describe('private owner layout, real Astro compiler and container', () => {
       { ...regular, content: [...content, { tag: 'span', attrs: { role: 'alert' }, children: [{ text: 'forged role' }] }] },
     ];
     const p = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
-      input: JSON.stringify({ source, frameSource, cases, web: fileURLToPath(new URL('package.json', web)) }) });
+      input: JSON.stringify({ source, frameSource, slotSource, cases, web: fileURLToPath(new URL('package.json', web)) }) });
     expect(p.status, p.stderr).toBe(0);
     const out = JSON.parse(p.stdout) as Array<{html?: string; error?: string}>;
     const positive = out.slice(0, 2);
@@ -216,7 +231,7 @@ describe('private candidate official owner with reciprocal ownerless browse', ()
       {...good,peerRoute:appendix},
     ];
     const p = spawnSync(process.execPath,['--input-type=module','-e',worker],{encoding:'utf8',
-      input:JSON.stringify({source,frameSource,cases:[good,...negatives],web:fileURLToPath(new URL('package.json',web))})});
+      input:JSON.stringify({source, frameSource, slotSource, cases:[good,...negatives],web:fileURLToPath(new URL('package.json',web))})});
     expect(p.status,p.stderr).toBe(0);
     const [first,...bad] = JSON.parse(p.stdout);
     expect(first.html).toContain('<nav aria-label="Source edition browse"><a href="'+base+title+'">Title 9</a> <a href="'+base+chapter+'">Chapter 1</a></nav>');
@@ -263,7 +278,7 @@ describe('publisher rule-set context on an approved route', () => {
         children: [{ text: civilContext.heading }] }] }, 'Unsupported candidate content attribute'],
     ] as const;
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
-      input: JSON.stringify({ source, frameSource, cases: [rule, criminalRule, ...negatives.map(([negative]) => negative)],
+      input: JSON.stringify({ source, frameSource, slotSource, cases: [rule, criminalRule, ...negatives.map(([negative]) => negative)],
         web: fileURLToPath(new URL('package.json', web)) }) });
     expect(result.status, result.stderr).toBe(0);
     const [civil, crim, ...errors] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
@@ -307,7 +322,7 @@ describe('literal printed decimal appendix rules', () => {
       [{ ...good, edition: 'pl-119-142' }, 'Invalid candidate appendix route or edition'],
     ] as const;
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
-      input: JSON.stringify({ source, frameSource, cases: [good, other, ...negatives.map(([test]) => test)],
+      input: JSON.stringify({ source, frameSource, slotSource, cases: [good, other, ...negatives.map(([test]) => test)],
         web: fileURLToPath(new URL('package.json', web)) }) });
     expect(result.status, result.stderr).toBe(0);
     const [renderCivil, renderCrim, ...bad] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
@@ -345,7 +360,7 @@ it('only the admitted numeric capsule profile may select the shared reader frame
     approvedRoutes, content, readerFrame };
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
     encoding: 'utf8',
-    input: JSON.stringify({ source, frameSource, cases: [
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [
       good, { ...good, readerFrame }, mismatched, nonNumeric, appendixOnly, { ...good, readerFrame: true }, colliding,
     ], web: fileURLToPath(new URL('package.json', web)) }),
   });
@@ -411,7 +426,7 @@ it('accepts only separately approved title-only ownership without a chapter, Not
     { ...good, readerFrame: 'capsule-statute-v1' },
   ];
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
-    input: JSON.stringify({ source, frameSource, cases, web: fileURLToPath(new URL('package.json', web)) }) });
+    input: JSON.stringify({ source, frameSource, slotSource, cases, web: fileURLToPath(new URL('package.json', web)) }) });
   expect(result.status, result.stderr).toBe(0);
   const [rendered, ...bad] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
   expect(rendered?.html).toContain(`data-served-path="${base}${route}" data-source-subtitle="/us/usc/t26/stI"`);
@@ -468,7 +483,7 @@ it('keeps numeric and opted-in literal Title 27 lettered capsule modes disjoint'
   ];
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
     encoding: 'utf8',
-    input: JSON.stringify({ source, frameSource, cases: [lettered, regular, ...mutations],
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [lettered, regular, ...mutations],
       web: fileURLToPath(new URL('package.json', web)) }),
   });
   expect(result.status, result.stderr).toBe(0);

@@ -1,4 +1,5 @@
 ---
+import ContentNodes from './ContentNodes.astro';
 import ReaderStatuteBody from '../ReaderStatuteBody.astro';
 
 type Entry = {
@@ -387,9 +388,7 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
       <article data-candidate-role={selected.role} data-publisher-id={selected.owner}
         data-publisher-identifier={selected.identifier} data-source-sha256={selected.memberSha256}
         data-served-path={path} data-source-subtitle={chapterless?.subtitle}>
-        <ReaderStatuteBody base={base} uscTitle={frameRoute?.[1] ?? ''} chapter={frameRoute?.[2] ?? ''} enabled={hasReaderFrame}>
-        {content.map(n0 => { if ('text' in n0) return n0.text; const Tag = n0.tag; return <Tag {...n0.attrs}>{n0.children.map(n1 => { if ('text' in n1) return n1.text; const Tag = n1.tag; return <Tag {...n1.attrs}>{n1.children.map(n2 => { if ('text' in n2) return n2.text; const Tag = n2.tag; return <Tag {...n2.attrs}>{n2.children.map(n3 => { if ('text' in n3) return n3.text; const Tag = n3.tag; return <Tag {...n3.attrs}>{n3.children.map(n4 => { if ('text' in n4) return n4.text; const Tag = n4.tag; return <Tag {...n4.attrs}>{n4.children.map(n5 => { if ('text' in n5) return n5.text; const Tag = n5.tag; return <Tag {...n5.attrs}>{n5.children.map(n6 => { if ('text' in n6) return n6.text; const Tag = n6.tag; return <Tag {...n6.attrs}>{n6.children.map(n7 => { if ('text' in n7) return n7.text; const Tag = n7.tag; return <Tag {...n7.attrs}>{n7.children.map(n8 => { if ('text' in n8) return n8.text; const Tag = n8.tag; return <Tag {...n8.attrs}>{n8.children.map(n9 => { if ('text' in n9) return n9.text; const Tag = n9.tag; return <Tag {...n9.attrs}>{n9.children.map(n => 'text' in n ? n.text : null)}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}
-        </ReaderStatuteBody>
+        <ReaderStatuteBody base={base} uscTitle={frameRoute?.[1] ?? ''} chapter={frameRoute?.[2] ?? ''} enabled={hasReaderFrame}><ContentNodes content={content} /></ReaderStatuteBody>
       </article>{shellContext && <aside aria-label="Publisher rule-set context" data-pagefind-ignore="all"
         data-source-context-owner={shellContext.owner}><p>{shellContext.heading}</p></aside>}
     </main>
