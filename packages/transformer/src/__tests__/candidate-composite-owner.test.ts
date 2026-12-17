@@ -141,3 +141,85 @@ test('explicit composite candidate accepts only the pinned literal paragraph whe
   refused(read(xml.replace(dateElement,'<date date="'+iso+'">'+date+'</date>'+dateElement)),
     'Unsupported composite operative inline role');
 });
+
+// Synthetic is deliberately not publication authority. Expected roles are constructed apart from XML.
+test('composite mixed Notes and two dated Credit groups require all independent pins', () => {
+  const law = '/us/pl/117/90';
+  const nestedLaw = law + '/s2/b/1/B';
+  const lateDate = '2022-03-03';
+  const added = '(Added ';
+  const amended = '; amended ';
+  const secondText = 'Pub. L. 117–90, section 2(b)(1)(B)';
+  const twoCredit = `<sourceCredit id="${id(5)}">${added}<ref href="${creditRef}">Pub. L. 1–1</ref>, <date date="2000-01-01">Jan. 1, 2000</date>, <ref href="${statRef}">1 Stat. 1</ref>${amended}<ref href="${nestedLaw}">${secondText}</ref>, <date date="${lateDate}">Mar. 3, 2022</date>, <ref href="/us/stat/136/27">136 Stat. 27</ref>.)</sourceCredit>`;
+  const cross = (idNumber: number, topic: string, label: string) =>
+    `<note id="${id(idNumber)}" topic="${topic}" role="crossHeading" style="-uslm-lc:I74"><heading class="centered"><b>${label}</b></heading></note>`;
+  const child = (idNumber: number, topic: string, label: string, para: string) =>
+    `<note id="${id(idNumber)}" topic="${topic}" style="-uslm-lc:I74"><heading class="centered smallCaps">${label}</heading><p class="indent0" style="-uslm-lc:I21">${para}</p></note>`;
+  const editor = cross(11,'editorialNotes','Editorial Notes');
+  const statutory = cross(8,'statutoryNotes','Statutory Notes and Related Subsidiaries');
+  const amend = child(12,'amendments','Amendments',`2022—<ref href="${law}">Pub. L. 117–90</ref> amended the heading.`);
+  const effective = child(13,'effectiveDateOfAmendment','Effective Date of 2022 Amendment',
+    `Amendment by <ref href="${law}">Pub. L. 117–90</ref> effective <date date="${lateDate}">Mar. 3, 2022</date>, see <ref href="${law}/s3">section 3</ref> under <ref href="${first}">section 201</ref>.`);
+  const finalNote = notes.slice(notes.indexOf('<note id="'+id(9)+'"'),-'</notes>'.length);
+  const mixedNotes = `<notes type="uscNote" id="${id(7)}">${editor}${amend}${statutory}${effective}${finalNote}</notes>`;
+  const source = xml.replace(credit(5),twoCredit).replace(notes,mixedNotes);
+  const locator=(locator:string,text:string)=>({kind:'locator',locator,text});
+  const model = {...expectedNotes,memberSha256:sha(source),notes:[
+    {id:id(11),topic:'editorialNotes',publisherRole:'crossHeading',heading:{level:3,text:'Editorial Notes',strong:true},paragraph:null},
+    {id:id(12),topic:'amendments',publisherRole:null,heading:{level:4,text:'Amendments',strong:false},
+      paragraph:[t('2022—'),locator(law,'Pub. L. 117–90'),t(' amended the heading.')]},
+    expectedNotes.notes[0],
+    {id:id(13),topic:'effectiveDateOfAmendment',publisherRole:null,heading:{level:4,text:'Effective Date of 2022 Amendment',strong:false},
+      paragraph:[t('Amendment by '),locator(law,'Pub. L. 117–90'),t(' effective '),{kind:'date',iso:lateDate,text:'Mar. 3, 2022'},
+        t(', see '),locator(law+'/s3','section 3'),t(' under '),locator(first,'section 201'),t('.')]},
+    expectedNotes.notes[1],
+  ]};
+  const creditAtoms=[...expectedCredit.atoms.slice(0,-1),t(amended),ref(nestedLaw,secondText),t(', '),d(lateDate,'Mar. 3, 2022'),
+    t(', '),ref('/us/stat/136/27','136 Stat. 27'),t('.)')];
+  const creditModel = {id:id(5),atoms:creditAtoms};
+  const artifact = (sourceHash:string)=>({owner:id(3),identifier:first,memberSha256:sourceHash,creditId:id(5),
+    runs:[t(added),locator(creditRef,'Pub. L. 1–1'),t(', '),{kind:'date',iso:'2000-01-01',text:'Jan. 1, 2000'},
+      t(', '),locator(statRef,'1 Stat. 1'),t(amended),locator(nestedLaw,secondText),t(', '),{kind:'date',iso:lateDate,text:'Mar. 3, 2022'},
+      t(', '),locator('/us/stat/136/27','136 Stat. 27'),t('.)')]});
+  const readerLaneFixturePin = 'b'.repeat(64); // detached later renderer expectation; no fixture grant.
+  const readMixed = (raw:string, omitProfile=false, detachedArtifactPin?:string) => {
+    const sourceHash=sha(raw), sourceOptions={...options,sourceSha256:sourceHash};
+    const sourceManifest=JSON.stringify({...manifest,sourceSha256:sourceHash});
+    const inventoryPin=sha(sourceManifest);
+    const receipt={...expected,sourceSha256:sourceHash,inventorySha256:inventoryPin,creditSha256:hash(creditModel),
+      notesSha256:hash({...model,memberSha256:sourceHash}),
+      ...(omitProfile ? {} : {mixed:{profile:'two-publication-mixed-notes-v1',
+        creditArtifactSha256:detachedArtifactPin ?? hash(artifact(sourceHash)),expectedNotesLaneSha256:readerLaneFixturePin}})};
+    return traceOwnedTitleAdmission(raw,sourceOptions,sourceManifest,inventoryPin,undefined,undefined,fixtureProfile(receipt));
+  };
+  const result=readMixed(source);
+  if(!result.ok) throw result.error;
+  expect(result.value.compositeOwner?.credit).toEqual(creditModel);
+  expect(result.value.compositeOwner?.notes).toEqual(model);
+  expect(result.value.compositeOwner?.mixed?.expectedNotesLaneSha256).toBe(readerLaneFixturePin);
+  expect(result.value.compositeOwner?.stageEligible).toBe(false);
+  refused(readMixed(source,true), 'Unexpected notice inline role order');
+  refused(readMixed(source.replace(nestedLaw,nestedLaw.toLowerCase())), 'independent atom artifact pin');
+  const originalArtifact = artifact(sha(source));
+  const originalArtifactPin = hash(originalArtifact);
+  const wrongDate = source.replace('date="'+lateDate+'"', 'date="2022-03-04"');
+  expect(wrongDate).not.toBe(source);
+  refused(readMixed(wrongDate), 'independent atom artifact pin');
+
+  const firstGroupStart = twoCredit.indexOf('<ref ');
+  const separator = twoCredit.indexOf(amended);
+  const lastGroupEnd = twoCredit.indexOf('.)</sourceCredit>');
+  const swappedCredit = twoCredit.slice(0, firstGroupStart) +
+    twoCredit.slice(separator + amended.length, lastGroupEnd) + amended +
+    twoCredit.slice(firstGroupStart, separator) + twoCredit.slice(lastGroupEnd);
+  expect(swappedCredit).not.toBe(twoCredit);
+  refused(readMixed(source.replace(twoCredit, swappedCredit)), 'independent atom artifact pin');
+
+  // Text and all runs stay identical; the detached fixture belongs to a different provenance.
+  for (const foreign of [{owner:id(4)}, {memberSha256:'c'.repeat(64)}, {creditId:id(6)}]) {
+    const foreignPin = hash({...originalArtifact, ...foreign});
+    expect(foreignPin).not.toBe(originalArtifactPin);
+    refused(readMixed(source, false, foreignPin), 'independent atom artifact pin');
+  }
+  refused(readMixed(source.replace(editor+amend+statutory,statutory+amend+editor)), 'unsupported editorial attributes, role or provenance');
+});
