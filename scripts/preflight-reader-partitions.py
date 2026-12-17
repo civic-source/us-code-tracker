@@ -108,7 +108,11 @@ def preflight(plan, partitions):
 
 # Versioned opt-in physical ingress. The existing preflight() stays unchanged.
 TYPED_SCHEMA = "usct.reader-partitions-physical/v1"
+TITLE27_CATALOG_ROLE = "title27-nonoperative-catalog"
+TITLE27_STATUS_COUNTS = {"repealed": 15, "omitted": 7, "transferred": 1}
+PUBLISHER_UUID = re.compile(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 TYPED_PATH = {
+    TITLE27_CATALOG_ROLE: r"private-reader/{edition}/title27-dispositions/index\.html",
     "statute": r"(?:private-reader/{edition}/title9-proof/)?statute/title-[0-9]+/chapter-[a-z0-9-]+/section-[a-z0-9.-]+/index\.html",
     "browse": r"(?:private-reader/{edition}/title9-proof/)?browse/title-[0-9]+/(?:chapter-[a-z0-9-]+/)?index\.html",
     "appendix": r"appendix/{edition}/title-(?:5a|11a|18a|28a)/[a-z0-9_.\-/]+/index\.html",
@@ -126,11 +130,27 @@ def typed_member(path, row, edition):
     role, bindings = row["role"], row["bindings"]
     require(type(role) is str and role in TYPED_PATH
             and re.fullmatch(TYPED_PATH[role].format(edition=edition), path), "wrong literal destination role")
-    require(not path.startswith("private-reader/") or "/title-9/" in path,
+    require(not path.startswith("private-reader/") or "/title-9/" in path or role == TITLE27_CATALOG_ROLE,
             "wrong title in bounded private route")
     require(role != "appendix" or not path.endswith("/dispositions/index.html"), "wrong literal destination role")
     require(type(bindings) is list and len(bindings) <= 1024, "invalid owner bindings")
     check_entry(row["file"])
+    if role == TITLE27_CATALOG_ROLE:
+        # Frozen PL119-154 transport profile only. The independently pinned plan
+        # supplies exact ordered publisher IDs, fragments and nonoperative roles.
+        require(edition == "pl-119-154" and len(bindings) == 23, "wrong Title 27 catalog release or cardinality")
+        counts = dict.fromkeys(TITLE27_STATUS_COUNTS, 0)
+        ids = set()
+        for binding in bindings:
+            require(type(binding) is list and len(binding) == 3, "invalid Title 27 catalog binding")
+            owner, fragment, status = binding
+            require(type(owner) is str and PUBLISHER_UUID.fullmatch(owner)
+                    and fragment == owner and owner not in ids, "invalid Title 27 owner fragment")
+            require(type(status) is str and status in counts, "invalid Title 27 nonoperative status")
+            counts[status] += 1
+            ids.add(owner)
+        require(counts == TITLE27_STATUS_COUNTS, "wrong Title 27 catalog status census")
+        return role, tuple(tuple(binding) for binding in bindings), row["file"]
     if role in {"browse", "notice", "appendix-index"}:
         require(not bindings, "non-owner destination has owner bindings")
     elif role == "grouped":
@@ -194,7 +214,7 @@ def typed_plan(plan, claims):
             meta = typed_member(path, row, edition)
             want = typed_member(path, target["routes"][path], edition)
             require(meta == want, "typed role, owner, fragment or member mismatch")
-            ids = {owner for owner, _ in want[1]}
+            ids = {binding[0] for binding in want[1]}
             count += len(ids)
             require(count <= MAX_CLAIMS and not ids & owners, "owner count limit or repeated source owner")
             owners.update(ids)
