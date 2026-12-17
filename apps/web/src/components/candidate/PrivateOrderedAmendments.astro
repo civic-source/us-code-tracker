@@ -1,0 +1,9 @@
+---
+import type { OrderedAmendments } from '../../../../../packages/transformer/src/candidate-ordered-amendments.js';
+interface Props { note: OrderedAmendments }
+const { note } = Astro.props;
+---
+<section aria-labelledby={note.note} data-pagefind-ignore="all">
+  <h3 id={note.note}>{note.heading}</h3>
+  {note.paragraphs.map(p => <p>{p.map(run => run.kind === 'text' ? run.text : run.kind === 'em' ? <em>{run.text}</em> : run.kind === 'date' ? <time datetime={run.iso}>{run.text}</time> : <span data-source-locator={run.locator}>{run.text}</span>)}</p>)}
+</section>
