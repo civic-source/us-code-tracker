@@ -63,7 +63,27 @@ function hasPublisherShapedSection(nodes: unknown[]): boolean {
   return false;
 }
 
-function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>): void {
+function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0): void {
+  if (depth > 8) throw new Error('Typed notice namespace depth bound');
+  for (const node of nodes) {
+    const name = getElementName(node);
+    if (!name) continue;
+    const [prefix, local] = splitQName(name);
+    const element = findElements([node], name)[0];
+    if (!element) throw new Error('Unsupported typed notice tree token');
+    const scope = elementScope(parent, element.attrs);
+    if (scope.get(prefix) !== USLM || !new Set(['num', 'heading', 'notes', 'note', 'p', 'ref', 'date']).has(local)) {
+      throw new Error('Unsupported expanded name inside typed notice');
+    }
+    for (const key of Object.keys(element.attrs)) {
+      const [prefix] = splitQName(key.slice(2));
+      if (prefix && prefix !== 'xmlns') throw new Error('Qualified typed notice attribute');
+    }
+    validateTypedNoticeNamespace(element.children, scope, depth + 1);
+  }
+}
+
+function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, typedOwner?: string): void {
   for (const node of nodes) {
     const name = getElementName(node);
     if (!name) continue;
@@ -79,17 +99,20 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>): v
     const scope = elementScope(parent, element.attrs);
     if (scope.get(prefix) !== USLM) throw new Error(`Expected USLM namespace for ${local}`);
     checkAttributes(element.attrs);
+    if (local === 'section' && typedOwner && element.attrs['@_id'] === typedOwner) {
+      validateTypedNoticeNamespace(element.children, scope);
+    }
     const childRoles = expectedChildren(local);
-    if (childRoles) scan(element.children, scope, childRoles);
+    if (childRoles) scan(element.children, scope, childRoles, typedOwner);
   }
 }
 
 /** Check expanded names of the owner spine before using the legacy prefix-stripped body renderer. */
-export function assertOwnerNamespaces(xml: string): void {
+export function assertOwnerNamespaces(xml: string, typedOwner?: string): void {
   const validity = XMLValidator.validate(xml);
   if (validity !== true) throw new Error('Publisher XML is not well formed');
   const parser = new XMLParser({ preserveOrder: true, ignoreAttributes: false, removeNSPrefix: false, processEntities: false });
   const nodes: unknown = parser.parse(xml);
   if (!Array.isArray(nodes)) throw new Error('Expected publisher XML element sequence');
-  scan(nodes, new Map(), DOCUMENT);
+  scan(nodes, new Map(), DOCUMENT, typedOwner);
 }
