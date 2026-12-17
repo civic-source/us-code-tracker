@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import type { CandidateNoteRun } from './candidate-typed-notes.js';
 
-type Run = CandidateNoteRun | { kind: 'em'; text: string };
+// The ordered Amendments issuer never admits the complete-Notes quote atom.
+type Run = Extract<CandidateNoteRun, { kind: 'text' | 'date' | 'locator' }> | { kind: 'em'; text: string };
 type Identity = { edition: string; memberSha256: string; owner: string; identifier: string; wrapper: string; note: string };
 export type OrderedAmendments = Identity & {
   topic: 'amendments'; heading: string; paragraphs: Run[][];

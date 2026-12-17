@@ -93,7 +93,7 @@ class ChapterGate(unittest.TestCase):
         head = '<head>' + edition + robots + '</head>'
         template = ('<!DOCTYPE html><html>' + head
                     + '<body><main><h1>Scoped chapter</h1><nav aria-label="Sections">{}</nav></main></body></html>')
-        links = [f'<a href="{BASE}{r}">Same label</a>' for r in ROUTES]
+        links = [f'<a href="{BASE}{r}">{c["browse"]["approved"]["routes"][r]["label"]}</a>' for r in ROUTES]
         checker = F["check_chapter_output"]
         correct_browse = template.format(''.join(links))
         checker(correct_browse.encode(), START, c)
@@ -106,8 +106,9 @@ class ChapterGate(unittest.TestCase):
         with self.assertRaisesRegex(F["Refused"], "alternate candidate edition"):
             checker(correct_browse.replace(edition, edition + edition.replace(
                 'candidate-edition', 'CANDIDATE-EDITION')).encode(), START, c)
-        for markup in (links[::-1], [links[0], links[0]], [links[0]], [links[0], links[1].replace('chapter-4', 'chapter-3')]):
-            with self.assertRaisesRegex(F["Refused"], "ordered graph"):
+        mislabeled = [links[0].replace('§ 401.', '§ 402.'), links[1].replace('§ 402.', '§ 401.')]
+        for markup in (mislabeled, links[::-1], [links[0], links[0]], [links[0]], [links[0], links[1].replace('chapter-4', 'chapter-3')]):
+            with self.assertRaisesRegex(F["Refused"], "label or ordered graph"):
                 checker(template.format(''.join(markup)).encode(), START, c)
         r = ROUTES[0]
         s = c["bodies"][r]["selected"]
@@ -135,14 +136,58 @@ class ChapterGate(unittest.TestCase):
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(F["Refused"], reason):
                 checker(correct_leaf.replace(before, after).encode(), r, c)
-        for wrong in [f'<a href="{BASE}browse/title-9/">Title 9</a>' + link,
+        for wrong in [link.replace('>Chapter 4', '>Title 9'), f'<a href="{BASE}browse/title-9/">Title 9</a>' + link,
                       link.replace('chapter-4', 'chapter-3'), '', link + link]:
             with self.assertRaisesRegex(F["Refused"], "wrong chapter-only backlink"):
                 checker(template.format(wrong).encode(), r, c)
 
+    def test_v2_keeps_numbered_browse_distinct_from_article_title(self):
+        c, source = fixture()
+        source["schema"] = "usct.private-reader-chapter-authority/v2"
+        for n, row in enumerate(source["owners"], 401):
+            route = row["route"]
+            expected = f"§ {n}. Original heading"
+            old = " Original heading"
+            row["label"], row["browseLabel"] = old, expected
+            c["bodies"][route]["selected"]["label"] = old
+            c["bodies"][route]["approvedRoutes"][route]["label"] = old
+            c["browse"]["approved"]["routes"][route]["label"] = expected
+        c["contextSha256"] = sha(wire(source))
+        self.assertEqual(parse(c, source), c)
+        illegal = copy.deepcopy(c)
+        illegal["browse"]["approved"]["routes"][ROUTES[0]]["label"] = source["owners"][1]["browseLabel"]
+        illegal["browse"]["approved"]["routes"][ROUTES[1]]["label"] = source["owners"][0]["browseLabel"]
+        with self.assertRaisesRegex(F["Refused"], "ordered browse roster"):
+            parse(illegal, source)
+        wrong_source = copy.deepcopy(source)
+        wrong_source["owners"][0]["browseLabel"] = wrong_source["owners"][0]["label"]
+        illegal["contextSha256"] = sha(wire(wrong_source))
+        with self.assertRaisesRegex(F["Refused"], "printed chapter link"):
+            parse(illegal, wrong_source)
+
+    def test_chapter_browse_accepts_direct_text_but_not_nested_label(self):
+        c, _ = fixture()
+        rows = c["browse"]["approved"]["routes"]
+        links = [f'<a href="{BASE}{route}">{rows[route]["label"]}</a>' for route in ROUTES]
+        document = ('<!DOCTYPE html><html><head><meta name="candidate-edition" content="pl-119-154">'
+                    '<meta name="robots" content="noindex,nofollow"></head><body><main>'
+                    '<h1>Scoped chapter</h1><nav aria-label="Sections">{}</nav></main></body></html>')
+        checker = F["check_chapter_output"]
+        checker(document.format(''.join(links)).encode(), START, c)
+        label = rows[ROUTES[0]]["label"]
+        for start in ("<span hidden>", "<span aria-hidden='true'>", "<span>"):
+            nested = links[0].replace(label, start + label + "</span>")
+            with self.subTest(start=start), self.assertRaisesRegex(F["Refused"], "direct text link label"):
+                checker(document.format(nested + links[1]).encode(), START, c)
+        for selector in ('<nav ', '<a '):
+            for attr in ('hidden', 'aria-hidden="true"'):
+                raw = document.format(''.join(links)).replace(selector, selector + attr + ' ', 1).encode()
+                with self.subTest(selector=selector, attr=attr), self.assertRaises(F["Refused"]):
+                    checker(raw, START, c)
+
     def test_ownerless_browse_refuses_detached_operative_body(self):
         c, _ = fixture()
-        links = ''.join(f'<a href="{BASE}{r}">Same label</a>' for r in ROUTES)
+        links = ''.join(f'<a href="{BASE}{r}">{c["browse"]["approved"]["routes"][r]["label"]}</a>' for r in ROUTES)
         raw = ('<!DOCTYPE html><html><head><meta name="candidate-edition" content="pl-119-154">'
                '<meta name="robots" content="noindex,nofollow"></head><body><main>'
                '<h1>Scoped chapter</h1><nav aria-label="Sections">' + links + '</nav></main></body></html>')

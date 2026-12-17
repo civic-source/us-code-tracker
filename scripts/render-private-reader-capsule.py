@@ -69,7 +69,8 @@ def chapter_context(path, expected):
     need(type(model) is dict and wire(model) == raw and model.keys() == {
         "schema", "edition", "memberSha256", "titleId", "chapterId", "chapterIdentifier",
         "heading", "chapterNotes", "owners"
-    } and model["schema"] == "usct.private-reader-chapter-authority/v1",
+    } and model["schema"] in ("usct.private-reader-chapter-authority/v1",
+                              "usct.private-reader-chapter-authority/v2"),
          "invalid private chapter authority")
     return model
 
@@ -95,6 +96,10 @@ def chapter_browse(capsule, source):
          and type(sha) is str and SHA256.fullmatch(sha) and type(heading) is str
          and 0 < len(heading.strip()) <= 240 and browse["base"] == BASE and browse["edition"] == edition,
          "invalid source chapter identity or heading")
+    split_label = source["schema"] == "usct.private-reader-chapter-authority/v2"
+    owner_keys = {"route", "owner", "identifier", "label", "bodySha256", "hold", "sourceStatus", "disposition"}
+    if split_label:
+        owner_keys.add("browseLabel")
     owners = source["owners"]
     need(type(owners) is list and 1 <= len(owners) <= 64, "invalid independent chapter owner count")
     bodies = capsule["bodies"]
@@ -103,7 +108,7 @@ def chapter_browse(capsule, source):
     labels = {}
     selected_rows = {}
     for row in owners:
-        need(type(row) is dict and row.keys() == {"route", "owner", "identifier", "label", "bodySha256", "hold", "sourceStatus", "disposition"},
+        need(type(row) is dict and row.keys() == owner_keys,
              "invalid independently qualified chapter owner row")
         r = row["route"]
         m = ROUTE.fullmatch(r) if type(r) is str else None
@@ -116,7 +121,12 @@ def chapter_browse(capsule, source):
         need(row["hold"] is None and type(row["bodySha256"]) is str and SHA256.fullmatch(row["bodySha256"]),
              f"chapter still has an unqualified owner: {r}")
         ordered.append(r)
-        labels[r] = row["label"]
+        browse_label = row["browseLabel"] if split_label else row["label"]
+        number = r.split("/")[-2].removeprefix("section-")
+        need(type(browse_label) is str and 0 < len(browse_label.strip()) <= 240
+             and (not split_label or browse_label == f"§ {number}. {row['label'].strip()}"),
+             "wrong printed chapter link label")
+        labels[r] = browse_label
         identities.add(row["owner"])
         record = bodies.get(r)
         selected = {key: row[key] for key in ("owner", "identifier", "label")}
@@ -243,11 +253,13 @@ class ChapterGraphPage(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self, raw):
+    def __init__(self, raw, *, plain_nav_labels=False):
         super().__init__(convert_charrefs=True)
+        self.plain_nav_labels = plain_nav_labels
         self.stack = []
         self.nav = []
         self.links = []
+        self.link_labels = []
         self.ids = set()
         self.owners = []
         self.index = []
@@ -282,6 +294,8 @@ class ChapterGraphPage(HTMLParser):
         hidden = any("hidden" in f or "inert" in f or "popover" in f or f.get("aria-hidden") == "true"
                      for _, f in [*self.stack, (tag, a)])
         nodes = [t for t, _ in self.stack]
+        need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
+             "chapter browse navigation requires a direct text link label")
         if tag == "main":
             need(nodes == ["html", "body"] and not hidden, "chapter main is not a visible document child")
             self.mains += 1
@@ -308,11 +322,15 @@ class ChapterGraphPage(HTMLParser):
         if tag == "a":
             href = a.get("href")
             need(type(href) is str and not hidden and "ping" not in a, "unexpected chapter link markup")
+            need("a" not in nodes, "unexpected nested chapter links")
             self.links.append(("nav" in nodes, href))
+            self.link_labels.append([])
         if tag not in self.VOID:
             self.stack.append((tag, a))
 
     def handle_data(self, data):
+        if any(tag == "a" for tag, _ in self.stack):
+            self.link_labels[-1].append(data)
         if any(tag == "h1" for tag, _ in self.stack):
             self.h1.append(data)
 
@@ -322,16 +340,19 @@ class ChapterGraphPage(HTMLParser):
 
 
 def check_chapter_output(raw, route, capsule):
-    page = ChapterGraphPage(raw)
     browse = capsule["browse"]
     path = browse["route"]
+    page = ChapterGraphPage(raw, plain_nav_labels=route == path)
     need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
     need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
     if route == path:
         roster = browse["approved"]["routes"][route]["links"]
         need(page.nav == [("main", "Sections")] and not page.owners and not page.index and not page.reader_bodies
              and " ".join("".join(page.h1).split()) == " ".join(browse["approved"]["routes"][route]["heading"].split())
-             and page.links == [(True, BASE + r) for r in roster], "wrong chapter browse role or ordered graph")
+             and page.links == [(True, BASE + r) for r in roster]
+             and ["".join(parts) for parts in page.link_labels] ==
+                 [browse["approved"]["routes"][r]["label"] for r in roster],
+             "wrong chapter browse role, label or ordered graph")
         return
     row = capsule["bodies"][route]
     source = row["selected"]
@@ -346,7 +367,9 @@ def check_chapter_output(raw, route, capsule):
         "data-base": BASE
     }.items()), "wrong physical chapter owner body coordinates")
     need(page.nav == [("header", "Source edition browse")]
-         and [href for in_nav, href in page.links if in_nav] == [BASE + path],
+         and [href for in_nav, href in page.links if in_nav] == [BASE + path]
+         and ["".join(parts) for (in_nav, _), parts in zip(page.links, page.link_labels) if in_nav]
+             == [row["navigation"]["chapterLabel"]],
          "wrong chapter-only backlink")
     allowed = row["approvedRoutes"][route]["externalHrefs"]
     for in_nav, href in page.links:
