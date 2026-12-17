@@ -362,6 +362,8 @@ ins.diff-add {
 /* Print styles — page breaks, clean layout */
 @media print {
   aside, footer, nav, .not-prose { display: none !important; }
+  /* A withdrawal warning replaces the legal text and must remain in print. */
+  section[data-current-source-fallback].not-prose { display: block !important; }
   main { width: 100% !important; }
   .prose { max-width: none !important; font-size: 11pt !important; line-height: 1.6; }
   .prose h1, .prose h2, .prose h3 { break-after: avoid; }

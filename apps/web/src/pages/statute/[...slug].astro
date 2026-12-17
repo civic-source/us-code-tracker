@@ -12,7 +12,7 @@ import type { ImplementingRegulation, SourceRefreshMeta } from '@civic-source/ty
 import type { CaseAnnotation } from '../../lib/types';
 import '../../styles/global.css';
 import { getCurrentReleaseDisplay } from '../../lib/release-currency';
-import { requiresCurrentSourceFallback } from '../../lib/source-withdrawal';
+import { editionBoundSourceWithdrawal, requiresCurrentSourceFallback } from '../../lib/source-withdrawal';
 import { serializeStatuteStructuredData } from '../../lib/statute-structured-data';
 import publicationReceipt from '../../../public/publication-receipt.json';
 
@@ -129,8 +129,12 @@ if (!sourcePath.ok) throw sourcePath.error;
 
 const base = import.meta.env.BASE_URL;
 
-// OLRC static section URL
-const olrcUrl = buildOlrcSectionUrl(usc_title, usc_section);
+const sourceWithdrawal = editionBoundSourceWithdrawal({
+  dataCommit: publicationReceipt.acceptedDataCommitSha, acceptedTag: publicationReceipt.acceptedDataTag,
+  edition: current_through, sourcePath: sourcePath.value, title: String(usc_title),
+  section: String(usc_section), body: entry.body ?? '',
+});
+const olrcUrl = sourceWithdrawal?.officialUrl ?? buildOlrcSectionUrl(usc_title, usc_section);
 
 // Section status — use frontmatter field with title-based fallback for pre-status data
 const status = entry.data.status ?? 'active';
@@ -140,7 +144,7 @@ const isOmitted = status === 'omitted' || entry.data.title.includes('Omitted');
 const isTransferred = status === 'transferred' || (entry.data.title.includes('Transferred') && !entry.data.title.includes('Transferred or reemployed'));
 const isRenumbered = status === 'renumbered' || entry.data.title.includes('Renumbered');
 
-const currentSourceUnavailable = requiresCurrentSourceFallback({
+const currentSourceUnavailable = Boolean(sourceWithdrawal) || requiresCurrentSourceFallback({
   dataCommit: publicationReceipt.acceptedDataCommitSha, title: String(usc_title), section: String(usc_section), body: entry.body ?? '',
 });
 const inspectorAuthority = precedentCases.length || sectionRegulations.length || annotationRefreshStatus || regulationRefreshStatus
@@ -278,12 +282,16 @@ const releaseDisplay = getCurrentReleaseDisplay();
       >
         {currentSourceUnavailable ? (
           <section data-current-source-fallback data-pagefind-ignore class="not-prose rounded-lg border border-amber-600 p-4 font-sans text-sm">
+            {sourceWithdrawal?.bookmarks.map(bookmark => <span id={bookmark} aria-hidden="true"></span>)}
             <h2>Current text temporarily unavailable</h2>
             <p>This publication's rendering of {classification} is incomplete and has been withdrawn while it is regenerated from independently retained OLRC source.</p>
-            <p>{String(usc_section) === '19'
+            <p>{sourceWithdrawal?.reason ?? (String(usc_section) === '19'
               ? 'The affected rendering omitted the introductory prose and wrapped source notes and misrepresented list structure.'
-              : 'The affected rendering omitted operative text continuing after a nested subsection list.'}</p>
-            <a href={olrcUrl}>Read this section at the official OLRC source</a>
+              : 'The affected rendering omitted operative text continuing after a nested subsection list.')}</p>
+            {sourceWithdrawal && <p>Existing bookmarks land here until the local text is corrected.</p>}
+            <a href={olrcUrl}>{sourceWithdrawal
+              ? `Read the official OLRC text for ${current_through}`
+              : 'Read this section at the official OLRC source'}</a>
             {' · '}<a href={`${base}publication-history.json`}>Retained publication records</a>
           </section>
         ) : <Content />}
