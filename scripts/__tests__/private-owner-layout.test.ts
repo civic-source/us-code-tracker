@@ -375,3 +375,53 @@ it('the physical capsule CLI refuses a re-pinned publication claim before Astro'
   expect(result.stdout).toBe('');
   expect(result.stderr).toMatch(/not an admitted dry capsule/);
 });
+
+it('accepts only separately approved title-only ownership without a chapter, Notes, or index role', () => {
+  const title = 'browse/title-26/';
+  const route = 'statute/title-26/section-9500/';
+  const selected = { ...caseRows[statute], identifier: '/us/usc/t26/s9500' };
+  const locator = { tag: 'span', attrs: { 'data-source-locator': '/us/stat/95/1723' }, children: [{ text: 'Authority' }] };
+  const body = [heading, operative, { ...credit, children: [{ tag: 'p', attrs: {}, children: [locator] }] }];
+  const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const placement = { role: 'chapterless-active-v1', chapter: null, sourceStatus: null,
+    expectedRoute: route, subtitle: '/us/usc/t26/stI', contentSha256: sha(body) };
+  const trusted = { ...selected, externalHrefs: [], chapterlessPlacement: placement };
+  const approve = (value: unknown) => ({ [route]: value });
+  const routes = { [title]: { role: 'browse-title', outsideChapterLinks: [route] } };
+  const navigation = { edition, memberSha256: selected.memberSha256, titleLabel: 'Title 26', chapterLabel: null, routes };
+  const good = { base, edition, route, selected, approvedRoutes: approve(trusted), content: body, navigation };
+  const rebind = (v: unknown) => approve({ ...trusted, chapterlessPlacement: { ...placement, ...Object(v) } });
+  const wrongCredit = [...body.slice(0, -1), { ...credit, children: [{ tag: 'p', attrs: {}, children: [
+    { ...locator, attrs: { 'data-source-locator': '/us/stat/95/1724' } },
+  ] }] }];
+  const notesBody = [...body, notes];
+  const cases = [
+    good,
+    { ...good, approvedRoutes: rebind({ chapter: '1' }) },
+    { ...good, approvedRoutes: rebind({ subtitle: '/us/usc/t17/stI' }) },
+    { ...good, approvedRoutes: rebind({ subtitle: [placement.subtitle] }) },
+    { ...good, approvedRoutes: rebind({ contentSha256: [placement.contentSha256] }) },
+    { ...good, approvedRoutes: rebind({ sourceStatus: 'repealed' }) },
+    { ...good, approvedRoutes: rebind({ expectedRoute: 'statute/title-26/chapter-0/section-9500/' }) },
+    { ...good, navigation: { ...navigation, routes: { [title]: { role: 'browse-title', links: [route] } } } },
+    { ...good, navigation: { ...navigation, edition: 'pl-119-142' } },
+    { ...good, selected: { ...selected, owner: caseRows[appendix].owner } },
+    { ...good, content: wrongCredit },
+    { ...good, content: notesBody, approvedRoutes: rebind({ contentSha256: sha(notesBody) }) },
+    { ...good, readerFrame: 'capsule-statute-v1' },
+  ];
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], { encoding: 'utf8',
+    input: JSON.stringify({ source, frameSource, cases, web: fileURLToPath(new URL('package.json', web)) }) });
+  expect(result.status, result.stderr).toBe(0);
+  const [rendered, ...bad] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  expect(rendered?.html).toContain(`data-served-path="${base}${route}" data-source-subtitle="/us/usc/t26/stI"`);
+  expect(rendered?.html).toContain(`href="${base}${title}"`);
+  expect(rendered?.html).not.toMatch(/chapter-0|data-chapter|data-pagefind-body/);
+  expect(bad.map(row => row.error)).toEqual([
+    ...Array(8).fill('Unproved title-only owner, source ancestry or reciprocal browse placement'),
+    'Candidate route and source owner mismatch',
+    'Independent chapterless content digest mismatch',
+    'Unsupported chapterless link, Notes or search role',
+    'Reader frame requires an admitted numeric capsule statute',
+  ]);
+});

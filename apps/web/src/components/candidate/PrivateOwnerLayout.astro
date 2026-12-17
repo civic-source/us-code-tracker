@@ -11,9 +11,12 @@ type Entry = {
 type AppendixContext =
   | { kind: 'none'; family: 'criminal-procedure'; memberSha256: string }
   | { kind: 'required'; family: 'civil-rules'; memberSha256: string; owner: string; heading: string };
-type ApprovedEntry = Entry & { appendixContext?: AppendixContext; externalHrefs: readonly string[]; presentation?: 'publisher-inline-smallcaps' };
-type BrowseMap = Readonly<Record<string, { role: 'browse-title' | 'browse-chapter'; links: readonly string[] }>>;
-type Navigation = { edition: string; memberSha256: string; titleLabel: string; chapterLabel: string; routes: BrowseMap };
+type ChapterlessPlacement = { role: 'chapterless-active-v1'; chapter: null; sourceStatus: null;
+  subtitle: string; expectedRoute: string; contentSha256: string; };
+type ApprovedEntry = Entry & { chapterlessPlacement?: ChapterlessPlacement; appendixContext?: AppendixContext; externalHrefs: readonly string[]; presentation?: 'publisher-inline-smallcaps' };
+type BrowseMap = Readonly<Record<string, { role: 'browse-title' | 'browse-chapter'; links: readonly string[] }
+  | { role: 'browse-title'; outsideChapterLinks: readonly string[] }>>;
+type Navigation = { edition: string; memberSha256: string; titleLabel: string; chapterLabel: string | null; routes: BrowseMap };
 type Props = {
   base: string;
   edition: string;
@@ -71,9 +74,11 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
     ? '/us/usc/t28a/courtRules/Civil/rule' : '/us/usc/t18a/courtRules/Crim/rule') + decimal[3] : null;
   const keys = trustedRow ? 'externalHrefs,identifier,label,memberSha256,owner,role' : 'identifier,label,memberSha256,owner,role';
   const hasContext = trustedRow && !!entry && Object.hasOwn(entry, 'appendixContext');
+  const hasPlacement = trustedRow && !!entry && Object.hasOwn(entry, 'chapterlessPlacement');
   const hasPresentation = trustedRow && !!entry && Object.hasOwn(entry, 'presentation');
   const keyed = hasPresentation ? keys.replace(',role', ',presentation,role') : keys;
-  const expected = hasContext ? 'appendixContext,' + keyed : keyed;
+  const prefixed = hasPlacement ? 'chapterlessPlacement,' + keyed : keyed;
+  const expected = hasContext ? 'appendixContext,' + prefixed : prefixed;
   if (!safeKeys(entry, expected)
       || !/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.owner)
       || (decimal ? entry.role !== 'appendix-rule' || entry.identifier !== decimalIdentifier
@@ -83,11 +88,17 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
   switch (entry.role) {
     case 'statute':
       if (hasContext) throw new Error('Unexpected appendix context for statute');
+      if (hasPlacement) {
+        if (key !== route || !chapterless || hasPresentation) throw new Error('Unexpected chapterless scope');
+        break;
+      }
+      if (key === route && chapterless) break;
       if (!/^statute\/title-[a-z0-9]+\/chapter-[a-z0-9–-]+\/section-[a-z0-9–-]+\/$/.test(key)) {
         throw new Error('Invalid candidate statute route');
       }
       break;
     case 'appendix-rule':
+      if (hasPlacement) throw new Error('Unexpected chapterless authority for appendix');
       if (!key.startsWith('appendix/' + edition + '/')
           || (!/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key) && !decimal)) {
         throw new Error('Invalid candidate appendix route or edition');
@@ -123,6 +134,7 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
 const path = pathFor(route);
 if (!approvedRoutes || !Object.hasOwn(approvedRoutes, route)) throw new Error('Missing independently approved route');
 const trusted = approvedRoutes[route];
+const chapterless = trusted?.chapterlessPlacement;
 check(route, selected);
 check(route, trusted, true);
 const shellContext = trusted.appendixContext?.kind === 'required' ? trusted.appendixContext : null;
@@ -130,7 +142,33 @@ let peer: ApprovedEntry | undefined;
 let peerPath: string | undefined;
 let titlePath: string | undefined;
 let chapterPath: string | undefined;
-if (navigation) {
+if (chapterless) {
+  if (typeof route !== 'string' || typeof edition !== 'string') {
+    throw new Error('Unproved title-only owner, source ancestry or reciprocal browse placement');
+  }
+  const relation = /^statute\/title-([1-9][0-9]{0,2})\/section-([1-9][0-9]{0,6})\/$/.exec(route);
+  const titleRoute = relation ? 'browse/title-' + relation[1] + '/' : '';
+  const titleRow = navigation?.routes?.[titleRoute];
+  if (!safeKeys(chapterless, 'chapter,contentSha256,expectedRoute,role,sourceStatus,subtitle')
+      || chapterless.role !== 'chapterless-active-v1' || chapterless.chapter !== null
+      || chapterless.sourceStatus !== null || chapterless.expectedRoute !== route
+      || !relation || trusted.identifier !== `/us/usc/t${relation[1]}/s${relation[2]}`
+      || typeof chapterless.subtitle !== 'string'
+      || !new RegExp(`^/us/usc/t${relation[1]}/st[A-Z][A-Z0-9]*$`).test(chapterless.subtitle)
+      || typeof trusted.owner !== 'string' || typeof trusted.memberSha256 !== 'string'
+      || typeof chapterless.contentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(chapterless.contentSha256)
+      || !safeKeys(navigation, 'chapterLabel,edition,memberSha256,routes,titleLabel')
+      || navigation?.chapterLabel !== null || navigation.edition !== edition
+      || navigation.memberSha256 !== trusted.memberSha256 || navigation.titleLabel !== 'Title ' + relation[1]
+      || !safeKeys(navigation.routes, titleRoute) || !titleRow || !safeKeys(titleRow, 'outsideChapterLinks,role')
+      || titleRow.role !== 'browse-title' || !('outsideChapterLinks' in titleRow)
+      || !Array.isArray(titleRow.outsideChapterLinks) || titleRow.outsideChapterLinks.length !== 1
+      || titleRow.outsideChapterLinks[0] !== route || Object.keys(approvedRoutes).length !== 1
+      || !Array.isArray(trusted.externalHrefs) || trusted.externalHrefs.length !== 0) {
+    throw new Error('Unproved title-only owner, source ancestry or reciprocal browse placement');
+  }
+  titlePath = pathFor(titleRoute);
+} else if (navigation) {
   if (!safeKeys(navigation, 'chapterLabel,edition,memberSha256,routes,titleLabel')
       || selected.role !== 'statute' || navigation.edition !== edition
       || navigation.memberSha256 !== trusted.memberSha256 || !navigation.routes) {
@@ -143,7 +181,7 @@ if (navigation) {
                  kind: 'chapter' | 'statute') => {
     if (!Object.hasOwn(navigation.routes, ownerlessRoute)) return false;
     const row = navigation.routes[ownerlessRoute];
-    if (!safeKeys(row, 'links,role') || row.role !== role
+    if (!safeKeys(row, 'links,role') || !('links' in row) || row.role !== role
         || !Array.isArray(row.links) || row.links.length > 128 || !row.links.includes(target)
         || new Set(row.links).size !== row.links.length) return false;
     return row.links.every(key => typeof key === 'string' && key.length <= 120 && (
@@ -240,6 +278,11 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
       if (!expectedLabel || node.attrs['aria-label'] !== expectedLabel) throw new Error('Incompatible editorial section role');
     }
     if (editorial && Object.hasOwn(node.attrs, 'data-pagefind-body')) throw new Error('Editorial lane cannot own search body');
+    if (chapterless && (node.tag === 'a' || node.tag === 'aside'
+        || declaredLane === 'notes' || Object.hasOwn(node.attrs, 'data-editorial-notes')
+        || Object.hasOwn(node.attrs, 'data-pagefind-body'))) {
+      throw new Error('Unsupported chapterless link, Notes or search role');
+    }
     const cl = node.attrs.class;
     if (cl === 'publisher-editorial-quote' || cl === 'editorial-quote') {
       const grouped = cl === 'publisher-editorial-quote';
@@ -304,6 +347,12 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
   }
 }
 checkContent(content);
+if (chapterless) {
+  const expected = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(content))));
+  if (Array.from(expected, x => x.toString(16).padStart(2, '0')).join('') !== chapterless.contentSha256) {
+    throw new Error('Independent chapterless content digest mismatch');
+  }
+}
 if (hasReaderFrame && ids.has('current-statute-body')) throw new Error('Reader frame bookmark is reserved');
 if (fragments.some(id => !ids.has(id))) throw new Error('Missing candidate bookmark target');
 if (headingCount !== 1 || !headingWords) throw new Error('Expected one nonempty root-owned heading');
@@ -323,12 +372,14 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
     <header>
       <p>Private candidate. Not published or accepted.</p>
       {peer && <nav aria-label="Other verified sample"><a href={peerPath}>{peer.label}</a></nav>}
-      {navigation && <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a> <a href={chapterPath}>{navigation.chapterLabel}</a></nav>}
+      {navigation && (chapterless
+        ? <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a></nav>
+        : <nav aria-label="Source edition browse"><a href={titlePath}>{navigation.titleLabel}</a> <a href={chapterPath}>{navigation.chapterLabel}</a></nav>)}
     </header>
     <main>
       <article data-candidate-role={selected.role} data-publisher-id={selected.owner}
         data-publisher-identifier={selected.identifier} data-source-sha256={selected.memberSha256}
-        data-served-path={path}>
+        data-served-path={path} data-source-subtitle={chapterless?.subtitle}>
         <ReaderStatuteBody base={base} uscTitle={frameRoute?.[1] ?? ''} chapter={frameRoute?.[2] ?? ''} enabled={hasReaderFrame}>
         {content.map(n0 => { if ('text' in n0) return n0.text; const Tag = n0.tag; return <Tag {...n0.attrs}>{n0.children.map(n1 => { if ('text' in n1) return n1.text; const Tag = n1.tag; return <Tag {...n1.attrs}>{n1.children.map(n2 => { if ('text' in n2) return n2.text; const Tag = n2.tag; return <Tag {...n2.attrs}>{n2.children.map(n3 => { if ('text' in n3) return n3.text; const Tag = n3.tag; return <Tag {...n3.attrs}>{n3.children.map(n4 => { if ('text' in n4) return n4.text; const Tag = n4.tag; return <Tag {...n4.attrs}>{n4.children.map(n5 => { if ('text' in n5) return n5.text; const Tag = n5.tag; return <Tag {...n5.attrs}>{n5.children.map(n6 => { if ('text' in n6) return n6.text; const Tag = n6.tag; return <Tag {...n6.attrs}>{n6.children.map(n7 => { if ('text' in n7) return n7.text; const Tag = n7.tag; return <Tag {...n7.attrs}>{n7.children.map(n8 => { if ('text' in n8) return n8.text; const Tag = n8.tag; return <Tag {...n8.attrs}>{n8.children.map(n9 => { if ('text' in n9) return n9.text; const Tag = n9.tag; return <Tag {...n9.attrs}>{n9.children.map(n => 'text' in n ? n.text : null)}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}</Tag>; })}
         </ReaderStatuteBody>
