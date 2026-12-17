@@ -299,7 +299,10 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
       throw new Error('Editorial lane requires hard search exclusion');
     }
     if (node.tag === 'section' && node.attrs['aria-label'] !== undefined) {
-      const expectedLabel = lane.directLane === 'credit' ? 'Source Credit' : lane.directLane === 'notes' ? 'Editorial Notes' : undefined;
+      const statutoryNotes = lane.directLane === 'notes' && node === publisherWrapper
+        && node.attrs['aria-label'] === 'Statutory Notes and Related Subsidiaries';
+      const expectedLabel = lane.directLane === 'credit' ? 'Source Credit' : lane.directLane === 'notes'
+        ? statutoryNotes ? 'Statutory Notes and Related Subsidiaries' : 'Editorial Notes' : undefined;
       if (!expectedLabel || node.attrs['aria-label'] !== expectedLabel) throw new Error('Incompatible editorial section role');
     }
     if (editorial && Object.hasOwn(node.attrs, 'data-pagefind-body')) throw new Error('Editorial lane cannot own search body');
