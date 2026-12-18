@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
 import * as forest from '../candidate-private-list-forest.js';
+import nativeTitle9 from './fixtures/native-title9-305-306.json' with { type: 'json' };
 
 // These two small preflatten records are selected from the authenticated PL119-154
 // retained member. The digests, routes, three ancestor UUIDs and §201 bookmark
@@ -332,4 +333,60 @@ test('flat chapter scopes admit only one authored paragraph and no provision boo
   expect(()=>call(w(dto.operative,{bookmarks:[{id:'subsec-a',owner:id(6),slot:[2]}]}))).toThrow('Independent native bookmark count');
   expect(()=>call(w([...dto.operative,text('Extra')]))).toThrow('Exact authenticated flat legal DTO scope');
   expect(()=>call(w([text('Before '),{...day,href:'/us/usc/t9/s9'},text(', after.')]))).toThrow('Exact flat operative date role');
+});
+
+const nativePublicExpected = [
+  { section: 305, scope: 'ca08dd472c4e07f49397b8b39455d365696f46111383060ffebd94863ad8750d',
+    dto: '3e2b87b51d4484b89c7d9ebf078dc4f47819c34c28c2309d45c277eb3794b742',
+    law: '27647d78734a36e73e2eb53ac9a04036b90420977cde2bf1a406e0fef231de4a' },
+  { section: 306, scope: 'a80dc2a801ca7b2734d6ae0722123911ef528ef5e9b56b2af74593c3cc654216',
+    dto: 'c012665d31056031e63980eace9974553a0738154055cc8476ffa94f189d14b6',
+    law: '3e17381518b33331ce009b425d611172c741163cab31dda5f5738addca52b7e7' },
+];
+
+test.each(nativePublicExpected)('preserves public OLRC §$section native law and bookmarks', expected => {
+  const { provenance, cases } = nativeTitle9;
+  const row = cases.find(item => item.section === expected.section)!;
+  expect(provenance.memberSha256).toBe('817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e');
+  expect(row.scope.memberSha256).toBe(provenance.memberSha256);
+  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+  const raw = JSON.stringify(row.dto);
+  const scope = Buffer.from(JSON.stringify(row.scope));
+  expect(digest(raw)).toBe(expected.dto);
+  const result = forest.adaptIssuedChapterNativeLegalForest(Buffer.from(raw), scope, expected.scope);
+  const content = result.payload.content;
+  const lexical = JSON.stringify(content);
+  expect(digest(lexical)).toBe(expected.law);
+  expect(result.stageEligible).toBe(false);
+  expect(result.releaseEligible).toBe(false);
+  expect(lexical).not.toMatch(/"href"|data-editorial-lane|Effective Date|104 Stat/);
+
+  const heading = content[0];
+  if (expected.section === 305) {
+    expect(heading).toMatchObject({ tag: 'h1', attrs: {
+      id: '-305-relationship-between-the-inter-american-convention-and-the-convention-on-the-recognition-and-enforcement-of-foreign-arbitral-awards-of-june-10-1958',
+    }, children: [expect.anything(), {
+      tag: 'time', attrs: { datetime: '1958-06-10' }, children: [{ text: 'June 10, 1958' }],
+    }] });
+    expect(content[1]).toEqual({ text: '\n' });
+    expect(lexical).toContain('"id":"subsec-1"');
+    expect(lexical).toContain('"id":"subsec-2"');
+  } else {
+    expect(heading).toMatchObject({ tag: 'h1', attrs: {
+      id: '-306-applicable-rules-of-inter-american-commercial-arbitration-commission',
+    } });
+    expect(lexical).toContain('"datetime":"1988-07-01"},"children":[{"text":"July 1, 1988"}]},{"text":"."}');
+    expect(lexical).toContain('"data-source-locator":"/us/usc/t5/s553"},"children":[{"text":"section 553 of title 5"}]},{"text":", consistent with');
+    expect(lexical).toContain('"id":"subsec-a"');
+    expect(lexical).toContain('"id":"subsec-b"');
+  }
+
+  // Change one native role without changing what a reader sees. Expected pins stay fixed.
+  const [from, to] = expected.section === 305
+    ? ['"date":"1958-06-10"', '"date":"1958-06-11"']
+    : ['"href":"/us/usc/t5/s553"', '"href":"/us/usc/t5/s552"'];
+  const changed = raw.replace(from!, to!);
+  expect(changed).not.toBe(raw);
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(Buffer.from(changed), scope, expected.scope))
+    .toThrow('Independent native DTO pin');
 });
