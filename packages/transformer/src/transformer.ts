@@ -38,6 +38,20 @@ const CONTAINER_TAGS: ReadonlySet<string> = new Set([
   USLM_ELEMENTS.division,
 ]);
 
+/** What the legacy adapter actually attempted, not publisher identity authority. */
+export type LegacySectionObservation = {
+  publisherId: string | null;
+  identifier: string | null;
+  sourceStatus: string | null;
+} & ({ outcome: 'emitted'; path: string } | { outcome: 'held'; path: null });
+
+type SectionEntry = {
+  chapterNum: string;
+  sectionChildren: unknown[];
+  sectionNum: string;
+  attrs: Record<string, string>;
+};
+
 /**
  * Recursively walk the tree to find all <section> elements at any depth.
  * Tracks the nearest <chapter> ancestor to assign chapter context.
@@ -45,8 +59,8 @@ const CONTAINER_TAGS: ReadonlySet<string> = new Set([
 function findAllSections(
   nodes: unknown[],
   currentChapter: string
-): Array<{ chapterNum: string; sectionChildren: unknown[]; sectionNum: string }> {
-  const results: Array<{ chapterNum: string; sectionChildren: unknown[]; sectionNum: string }> = [];
+): SectionEntry[] {
+  const results: SectionEntry[] = [];
 
   for (const node of nodes) {
     if (node === null || typeof node !== 'object' || Array.isArray(node)) continue;
@@ -58,7 +72,7 @@ function findAllSections(
       const children = obj[tag] as unknown[];
       const attrs = getAttrsFromNode(obj);
       const sectionNum = extractNumFromId(children, attrs, '0');
-      results.push({ chapterNum: currentChapter, sectionChildren: children, sectionNum });
+      results.push({ chapterNum: currentChapter, sectionChildren: children, sectionNum, attrs });
     } else if (CONTAINER_TAGS.has(tag)) {
       const children = obj[tag] as unknown[];
       const attrs = getAttrsFromNode(obj);
@@ -89,7 +103,7 @@ function getAttrsFromNode(obj: Record<string, unknown>): Record<string, string> 
 /** Walk the parsed tree and collect chapter->section mappings */
 function walkTitle(
   titleChildren: unknown[]
-): Array<{ chapterNum: string; sectionChildren: unknown[]; sectionNum: string }> {
+): SectionEntry[] {
   return findAllSections(titleChildren, '0');
 }
 
@@ -112,6 +126,23 @@ export class XmlToMarkdownAdapter implements IXmlToMarkdownAdapter {
 
   /** Transform XML into individual MarkdownFile objects (one per section) */
   transformToFiles(xml: string): Result<MarkdownFile[]> {
+    return this.transformSections(xml);
+  }
+
+  /**
+   * Opt-in diagnostic only. Records entries this legacy traversal actually sees;
+   * cannot detect omitted source branches, establish namespace identity, or issue a release.
+   */
+  transformToFilesWithOwnerObservations(xml: string): Result<{
+    files: MarkdownFile[];
+    observations: LegacySectionObservation[];
+  }> {
+    const observations: LegacySectionObservation[] = [];
+    const result = this.transformSections(xml, observations);
+    return result.ok ? ok({ files: result.value, observations }) : result;
+  }
+
+  private transformSections(xml: string, observations?: LegacySectionObservation[]): Result<MarkdownFile[]> {
     const timer = log.startTimer('Full transformation');
 
     const parseResult = parseUslmXml(xml);
@@ -140,7 +171,7 @@ export class XmlToMarkdownAdapter implements IXmlToMarkdownAdapter {
     let processed = 0;
     let skipped = 0;
 
-    for (const { chapterNum, sectionChildren, sectionNum } of entries) {
+    for (const { chapterNum, sectionChildren, sectionNum, attrs } of entries) {
       try {
         const file = generateMarkdownForSection(
           sectionChildren,
@@ -151,8 +182,16 @@ export class XmlToMarkdownAdapter implements IXmlToMarkdownAdapter {
         );
         files.push(file);
         processed++;
+        observations?.push({
+          publisherId: attrs['@_id'] ?? null, identifier: attrs['@_identifier'] ?? null,
+          sourceStatus: attrs['@_status'] ?? null, outcome: 'emitted', path: file.path,
+        });
       } catch (error: unknown) {
         skipped++;
+        observations?.push({
+          publisherId: attrs['@_id'] ?? null, identifier: attrs['@_identifier'] ?? null,
+          sourceStatus: attrs['@_status'] ?? null, outcome: 'held', path: null,
+        });
         const message = error instanceof Error ? error.message : String(error);
         log.warn('Skipping malformed section', { sectionNum, chapterNum, error: message });
       }
