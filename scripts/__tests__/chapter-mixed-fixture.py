@@ -89,6 +89,40 @@ def refused(fn, phrase):
     try:fn()
     except ValueError as e:need(phrase in str(e),"wrong refusal: "+str(e))
     else:raise ValueError("synthetic mixed authority mutation admitted")
+# A pinned direct native H1/TIME may already carry its own prefix. Ordinary
+# headings even beginning with a section citation still follow the old rule.
+def framed_label(selected_label, browse_label, *, native=False, pin_body=True, tail="\n"):
+    framed = copy.deepcopy(new)
+    source = copy.deepcopy(authority)
+    route = routes[0]
+    source["owners"][0].update(label=selected_label, browseLabel=browse_label)
+    body = framed["bodies"][route]
+    body["selected"]["label"] = selected_label
+    for other in framed["bodies"].values():
+        other["approvedRoutes"][route]["label"] = selected_label
+    framed["browse"]["approved"]["routes"][route]["label"] = browse_label
+    if native:
+        lead = selected_label.removesuffix("June 10, 1958")
+        body["content"][:1] = [node("h1", {"id":"fixture"},
+            txt(lead), node("time", {"datetime":"1958-06-10"}, txt("June 10, 1958"))), txt(tail)]
+    else:
+        body["content"][0]["children"] = [txt(selected_label)]
+    if pin_body:
+        source["owners"][0]["bodySha256"] = H(W(body["content"]))
+    return parse(framed, source)
+
+chosen = "§ 1. Dated fixture of June 10, 1958"
+need(framed_label(chosen, chosen, native=True)["bodies"][routes[1]]["selected"]["label"] == "Fixture 2",
+     "ordinary bare selected label changed")
+for ordinary_label in ("§ 553 procedures", "§ 1. Fixture 1"):
+    framed_label(ordinary_label, "§ 1. " + ordinary_label)
+for bad in ("§ 2. Dated fixture of June 10, 1958", "§ 1. " + chosen,
+            "§ 1. <b>Dated fixture</b> of June 10, 1958"):
+    refused(lambda: framed_label(bad, bad, native=True), "wrong printed chapter link label")
+refused(lambda: framed_label(chosen, "§ 1. " + chosen, native=True), "wrong printed chapter link label")
+refused(lambda: framed_label(chosen, chosen, native=True, tail=" "), "wrong printed chapter link label")
+refused(lambda: framed_label(chosen, chosen, native=True, pin_body=False), "whole typed body differs")
+
 g["require_chapter_role_grant"](parse(capsule,context),None)
 refused(lambda:g["require_chapter_role_grant"](accepted,None),"requires its independent mixed Notes grant")
 grant={"profile":declaration["profile"],"route":r,"owner":declaration["owner"],"identifier":selectors[r]["identifier"],

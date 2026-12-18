@@ -141,14 +141,6 @@ def chapter_browse(capsule, source):
              "duplicate or wrong original chapter owner coordinate")
         need(row["hold"] is None and type(row["bodySha256"]) is str and SHA256.fullmatch(row["bodySha256"]),
              f"chapter still has an unqualified owner: {r}")
-        ordered.append(r)
-        browse_label = row["browseLabel"] if split_label else row["label"]
-        number = r.split("/")[-2].removeprefix("section-")
-        need(type(browse_label) is str and 0 < len(browse_label.strip()) <= 240
-             and (not split_label or browse_label == f"§ {number}. {row['label'].strip()}"),
-             "wrong printed chapter link label")
-        labels[r] = browse_label
-        identities.add(row["owner"])
         record = bodies.get(r)
         selected = {key: row[key] for key in ("owner", "identifier", "label")}
         selected.update(role="statute", memberSha256=sha)
@@ -157,6 +149,43 @@ def chapter_browse(capsule, source):
         } and record["edition"] == edition and record["selected"] == selected
              and type(record["content"]) is list and digest(wire(record["content"])) == row["bodySha256"],
              "chapter owner or independently pinned whole typed body differs")
+        ordered.append(r)
+        browse_label = row["browseLabel"] if split_label else row["label"]
+        number = r.split("/")[-2].removeprefix("section-")
+        prefix = f"§ {number}. "
+        printed_label = prefix + row["label"].strip()
+        # Only a pinned native dated H1 can own its printed citation already.
+        # This is label formatting, not the separately pinned dated-role grant.
+        body = record["content"]
+        head = body[0] if body and type(body[0]) is dict else {}
+        runs = head.get("children")
+        if (source["schema"] == MIXED_AUTHORITY and head.get("tag") == "h1"
+                and row["label"].startswith("§")
+                and type(runs) is list and any(type(x) is dict and x.get("tag") == "time" for x in runs)):
+            need(head.keys() == {"tag", "attrs", "children"} and type(head["attrs"]) is dict
+                 and head["attrs"].keys() == {"id"} and type(head["attrs"]["id"]) is str
+                 and re.fullmatch(r"[A-Za-z0-9_-]{1,192}", head["attrs"]["id"])
+                 and len(runs) == 2 and type(runs[0]) is dict and runs[0].keys() == {"text"}
+                 and type(runs[0]["text"]) is str and type(runs[1]) is dict
+                 and runs[1].keys() == {"tag", "attrs", "children"} and runs[1]["tag"] == "time"
+                 and type(runs[1]["attrs"]) is dict and runs[1]["attrs"].keys() == {"datetime"}
+                 and type(runs[1]["attrs"]["datetime"]) is str
+                 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", runs[1]["attrs"]["datetime"])
+                 and type(runs[1]["children"]) is list and len(runs[1]["children"]) == 1
+                 and type(runs[1]["children"][0]) is dict and runs[1]["children"][0].keys() == {"text"}
+                 and type(runs[1]["children"][0]["text"]) is str and runs[1]["children"][0]["text"].strip()
+                 and body[1:2] == [{"text": "\n"}], "wrong printed chapter link label")
+            label = runs[0]["text"] + runs[1]["children"][0]["text"]
+            suffix = label.removeprefix(prefix)
+            need(label == row["label"] and suffix != label and suffix == suffix.strip()
+                 and suffix and not suffix.startswith("§") and "<" not in suffix and ">" not in suffix,
+                 "wrong printed chapter link label")
+            printed_label = label
+        need(type(browse_label) is str and 0 < len(browse_label.strip()) <= 240
+             and (not split_label or browse_label == printed_label),
+             "wrong printed chapter link label")
+        labels[r] = browse_label
+        identities.add(row["owner"])
         selected_rows[r] = selected
     need(set(bodies) == set(ordered), "incomplete or extra chapter owner pages")
     nav = {"edition": edition, "memberSha256": sha, "titleLabel": f"Title {title}",
