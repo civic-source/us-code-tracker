@@ -6,6 +6,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { projectCourtRuleWithCandidateBookmarks } from '../../packages/transformer/src/candidate-court-rule-bookmarks.js';
+import { projectPinnedAppendixInertRefParagraphs } from '../../packages/transformer/src/candidate-appendix-inert-ref-paragraphs.js';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
@@ -947,6 +948,87 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+it('renders only the three detached inert-ref source paragraphs through ContentNodes', () => {
+  const fixtures = new URL('../../packages/transformer/src/__tests__/fixtures/', import.meta.url);
+  const native = readFileSync(new URL('crim-rule27-ref-native.json', fixtures));
+  const expectedPath = fileURLToPath(new URL('crim-rule27-ref-expected.json', fixtures));
+  const expectedRaw = readFileSync(expectedPath);
+  const sha = (raw: Uint8Array) => createHash('sha256').update(raw).digest('hex');
+  const nativePin = '6b42833f474d40a79b1fecad3a9ae06dc556ad3e432acebe534fa9eff1612943';
+  expect(native.length).toBe(3167);
+  expect(sha(native)).toBe(nativePin);
+  expect(expectedRaw.length).toBe(2333);
+  expect(sha(expectedRaw)).toBe('29bbcf5d2fadfc44a790f2bd78d75a59a01215d8dc34da7f9937333b88105403');
+  const expected = JSON.parse(expectedRaw.toString('utf8')) as { expected: {
+    paragraphSlot: [number, number, number]; atoms: ({kind:'text'}|{kind:'inert-locator';locator:string})[];
+  }[] };
+  // Verified expectation supplies only exact admitted coordinates here. Its AST
+  // is never staged; the actual candidate projector provides all render content.
+  const content = projectPinnedAppendixInertRefParagraphs(native, {
+    profile: 'detached-indent4-inert-usc-notes-v1', edition: 'Online@119-154', memberName: 'usc18a.xml',
+    memberSha256: 'fcc5809f248e3b1cea51546bf65c2d961b2c5bf4ca567a76012f64aa38e6eda1',
+    receiptSha256: nativePin, owner: 'id99ffe0bf-f24e-11f1-841c-9e54cabf3cf6', ordinal: [2,8,10,10],
+    parentId: 'id99fd6f50-f24e-11f1-841c-9e54cabf3cf6', parentIdentifier: '/us/usc/t18a/courtRules/Crim/tVI',
+    wrapperId: 'id99ffe0c1-f24e-11f1-841c-9e54cabf3cf6', wrapperSlot: 5,
+    nativeObservationSha256: '6f3350df66785db154dbc9cad279841a45b08101185dbfd454ae653519a5d8dd',
+    wholeLaneNativeWireSha256: 'bc223dcad902d5238a9ca6a3abdb36ffe2f296dc98a7f9f375a7b4e949286bde',
+    wholeLaneNativeWireBytes: 16503, noteId: 'id99ffe0c2-f24e-11f1-841c-9e54cabf3cf6', noteSlot: 1,
+    orderedParagraphs: expected.expected.map(p => ({
+      slot: p.paragraphSlot[2], locators: p.atoms.flatMap(a => a.kind === 'inert-locator' ? [a.locator] : []),
+    })),
+  });
+  expect(content).toHaveLength(3);
+  const route = 'fixture/appendix-ref-paragraphs/';
+  const auditPath = fileURLToPath(new URL('./appendix-ref-fragment-readback.py', import.meta.url));
+  withOnePrivateStaticRoute(route, (_root, put) => {
+    put('src/inputs/ref-fragment.json', JSON.stringify(content));
+    // Private scratch fixture only: no owner route or layout capability.
+    put('src/pages/' + route + 'index.astro', [
+      '---',
+      "import ContentNodes from '../../../components/candidate/ContentNodes.astro';",
+      "import content from '../../../inputs/ref-fragment.json';",
+      '---',
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"></head>',
+      '<body><main id="appendix-ref-fragment"><ContentNodes {content} /></main></body></html>',
+    ].join('\n'));
+  }, raw => {
+    const audit = (bytes: Buffer | string) => spawnSync('python3', ['-I', '-S', '-BO', auditPath, expectedPath], {
+      input: bytes, encoding: 'utf8', timeout: 1500, maxBuffer: 4096,
+    });
+    const checked = audit(raw);
+    if (checked.error) throw checked.error;
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stderr).toBe('');
+    expect(checked.stdout.trim()).toBe('three detached source paragraphs; five exact inert refs; no owner, search or release');
+    const html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    const spans = [...html.matchAll(/<span(?:\s[^<>]*)?>/g)];
+    expect(spans).toHaveLength(5);
+    const range = spans[1]!;
+    const start = range.index!;
+    const body = start + range[0].length;
+    const end = html.indexOf('</span>', body);
+    expect(end).toBeGreaterThan(body);
+    expect(html.slice(end, end + '</span>6; '.length)).toBe('</span>6; ');
+    const literal = html.slice(body, end);
+    const replaceRange = (left: string, inside: string, right: string, tailOffset = 0) =>
+      html.slice(0, start) + left + inside + right + html.slice(end + '</span>'.length + tailOffset);
+    const denied = [
+      [replaceRange('<a href="#candidate">', literal, '</a>'), 'unexpected active fragment surface'],
+      [replaceRange('<span data-source-locator="/us/usc/t18/s3491-349">', literal, '</span>'),
+        'decoded inert fragment sequence differs'],
+      [replaceRange(range[0], literal + '6', '</span>', 1), 'decoded inert fragment sequence differs'],
+      [replaceRange(range[0].slice(0,-1) + ' />', '', ''), 'unexpected self-closing fragment element'],
+    ] as const;
+    for (const [candidate, why] of denied) {
+      expect(candidate).not.toBe(html);
+      const result = audit(candidate);
+      if (result.error) throw result.error;
+      expect(result.status).toBe(1);
+      expect(result.stderr.trimEnd().split('\n').at(-1)).toBe('ValueError: ' + why);
+    }
+  });
+}, 28_000);
 
 it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
