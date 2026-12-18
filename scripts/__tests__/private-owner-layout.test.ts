@@ -622,6 +622,45 @@ it.each(title27CliCases)('keeps Title 27 CLI modes disjoint: %s', (_name, schema
   expect(run.stderr).toMatch(diagnostic);
 });
 
+it('renders only the exact independently supplied §305 native dated heading', () => {
+  // Only the exact authenticated heading is source data; the body is a layout-test sentinel.
+  const dated = {"tag":"h1","attrs":{"id":"-305-relationship-between-the-inter-american-convention-and-the-convention-on-the-recognition-and-enforcement-of-foreign-arbitral-awards-of-june-10-1958"},"children":[{"text":"§ 305. Relationship between the Inter-American Convention and the Convention on the Recognition and Enforcement of Foreign Arbitral Awards of "},{"tag":"time","attrs":{"datetime":"1958-06-10"},"children":[{"text":"June 10, 1958"}]}]};
+  const route = 'statute/title-9/chapter-3/section-305/';
+  const chapterRoute = 'browse/title-9/chapter-3/';
+  const printed = '§ 305. Relationship between the Inter-American Convention and the Convention on the Recognition and Enforcement of Foreign Arbitral Awards of June 10, 1958';
+  const selected = { role: 'statute', owner: 'id7ca58228-76cd-11f0-b8ae-e369934592a4',
+    identifier: '/us/usc/t9/s305', memberSha256: '817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e',
+    label: printed };
+  const layout = { base, edition, route, selected, readerFrame: 'capsule-chapter-statute-v1',
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+    navigation: { edition, memberSha256: selected.memberSha256, titleLabel: 'Title 9', chapterLabel: 'Chapter 3',
+      routes: { [chapterRoute]: { role: 'browse-chapter', links: [route] } } } };
+  const flat = { ...dated, children: [{ text: selected.label }] };
+  const sourceDatedHeading = { edition, route, owner: selected.owner, identifier: selected.identifier,
+    memberSha256: selected.memberSha256, bookmark: dated.attrs.id,
+    lead: '§ 305. Relationship between the Inter-American Convention and the Convention on the Recognition and Enforcement of Foreign Arbitral Awards of ',
+    iso: '1958-06-10', literal: 'June 10, 1958', followingTail: '\n' };
+  const accepted = { ...layout, sourceDatedHeading, content: [dated, { text: '\n' }, operative] };
+  const wrongDate = JSON.parse(JSON.stringify(accepted)) as typeof accepted;
+  const wrongDateNode = wrongDate.content[0] as typeof dated;
+  wrongDateNode.children[1] = { tag: 'time', attrs: { datetime: '1958-06-11' }, children: [{ text: 'June 10, 1958' }] };
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource,
+      cases: [{ ...layout, content: [flat, operative] }, { ...layout, content: [dated, operative] }, accepted,
+        wrongDate, { ...accepted, sourceDatedHeading: { ...sourceDatedHeading, owner: caseRows[statute].owner } },
+        { ...accepted, content: [dated, { text: ' ' }, operative] }],
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const [control, held, green, ...reds] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  expect(control?.html).toContain(`<h1 id="${dated.attrs.id}">${selected.label}</h1>`);
+  expect(held).toEqual({ error: 'Unsupported candidate heading structure' });
+  expect(green?.html).toContain(`<h1 id="${dated.attrs.id}">${sourceDatedHeading.lead}<time datetime="1958-06-10">June 10, 1958</time></h1>`);
+  expect(reds.map(x => x.error)).toEqual(Array(3).fill('Unproved candidate native dated heading'));
+});
+
 it('renders the exact staged paired Notes route through the Astro container', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
