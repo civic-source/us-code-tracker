@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -733,3 +735,74 @@ it('renders the installed v2 dated owner with the exact direct TIME and followin
   expect(missing?.error).toBe('Unsupported candidate heading structure');
   expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
+
+it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const prep = spawnSync('python3', ['-I', '-S', '-BO', fixture, collector, '--container-dated-inputs'], {
+    encoding: 'utf8', timeout: 4500,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const data = JSON.parse(prep.stdout.trimEnd().split('\n').at(-1)!) as {
+    datedRoute: string; capsule: { bodies: Record<string, unknown> };
+    envelope: { grants: Record<string, { position: number }>; datedHeadings: Record<string, unknown> };
+  };
+  const route = data.datedRoute;
+  const grant = data.envelope.grants[route]!;
+  expect(grant.position).toBe(3);
+  const astro = realpathSync(new URL('node_modules/astro/', web));
+  const root = mkdtempSync(join(tmpdir(), 'astro-dated-owner-static-'));
+  try {
+    const put = (path: string, bytes: string) => {
+      const dest = join(root, path);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, bytes, { flag: 'wx' });
+    };
+    put('package.json', '{"private":true,"type":"module"}');
+    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
+    put('src/components/candidate/PrivateOwnerLayout.astro', source);
+    put('src/components/ReaderStatuteBody.astro', frameSource);
+    put('src/components/candidate/ContentNodes.astro', slotSource);
+    put('src/inputs/fixture.json', JSON.stringify({
+      input: data.capsule.bodies[route], heading: data.envelope.datedHeadings[route], position: grant.position,
+    }));
+    // One-page physical serializer check. The staged dynamic route is covered separately:
+    // its complete-roster contract intentionally cannot be trimmed to this one page.
+    put(`src/pages/${route}index.astro`, [
+      '---',
+      "import Layout from " + JSON.stringify(relative(join(root, 'src/pages', route), join(root, 'src/components/candidate/PrivateOwnerLayout.astro'))),
+      "import fixture from " + JSON.stringify(relative(join(root, 'src/pages', route), join(root, 'src/inputs/fixture.json'))),
+      'const { input, heading, position } = fixture;',
+      "const sourceNotesWrapper = Object.freeze({ token: Symbol.for('usct.private-reader-app-owned-source-notes/v1'), position, wrapper: input.content[position].children[0] });",
+      '---',
+      '<Layout {...input} readerFrame="capsule-chapter-statute-v1" sourceDatedHeading={heading} sourceNotesWrapper={sourceNotesWrapper} />',
+    ].join('\n'));
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
+    const run = spawnSync(process.execPath, [join(astro, 'bin/astro.mjs'), 'build', '--root', root], {
+      cwd: root, encoding: 'utf8', timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024,
+      env: { PATH: process.env.PATH, HOME: root, XDG_CACHE_HOME: join(root, '.cache'), TMPDIR: root,
+        CI: 'true', ASTRO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', NPM_CONFIG_OFFLINE: 'true' },
+    });
+    if (run.error) throw run.error;
+    expect(run.status, run.stderr.slice(-1500)).toBe(0);
+    const dist = join(root, 'dist');
+    const output = readdirSync(dist, { withFileTypes: true, recursive: true });
+    expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
+    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name)))).toEqual([`${route}index.html`]);
+    const raw = readFileSync(join(dist, route, 'index.html'), 'utf8');
+    const exact = (html: string) => (html.match(/<h1(?:\s|>)/g) ?? []).length === 1 &&
+      html.includes('<h1 id="fixture-date">Fixture <time datetime="2026-03-05">1</time></h1>\n<p>');
+    expect(exact(raw)).toBe(true);
+    for (const [from, to] of [
+      ['<time datetime="2026-03-05">1</time>', '1'], ['datetime="2026-03-05"', 'datetime="2026-03-06"'],
+      ['id="fixture-date"', 'id="other"'], ['</h1>\n<p>', '</h1> <p>'],
+    ] as const) {
+      expect(raw).toContain(from);
+      expect(exact(raw.replace(from, to))).toBe(false);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
