@@ -1,7 +1,33 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+
+async function withPrivateNativeDirectory(run: (dir: string) => Promise<string>): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'usct-native-search-'));
+  let failure: unknown;
+  let failed = false;
+  try {
+    return await run(dir);
+  } catch (error) {
+    failure = error;
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      try { unlinkSync(join(dir, 'pagefind_extended')); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      rmdirSync(dir);
+    } catch (error) {
+      if (failed) throw new AggregateError([failure, error], 'Native test and private directory cleanup failed');
+      throw error;
+    }
+  }
+}
 
 // Native runs only as an ordinary frozen-lockfile Linux/x64 GitHub CI test.
 // Local controlled execution has a separate reviewed launcher and is not this test.
@@ -14,10 +40,10 @@ it.skipIf(process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' 
     const web = fileURLToPath(new URL('../../apps/web/package.json', import.meta.url));
     const input = JSON.stringify({ manifest, seed, web });
     expect(Buffer.byteLength(input)).toBeLessThan(128 * 1024);
-    const result = await new Promise<string>((resolveResult, rejectResult) => {
+    const result = await withPrivateNativeDirectory(dir => new Promise<string>((resolveResult, rejectResult) => {
       // One bounded worker group; never inherit Node preload or binary overrides.
       const child = spawn(process.execPath,
-        ['--max-old-space-size=128', fileURLToPath(new URL('./ch3-50a-native-worker.mjs', import.meta.url))],
+        ['--max-old-space-size=128', fileURLToPath(new URL('./ch3-50a-native-worker.mjs', import.meta.url)), dir],
         { detached:true, stdio:['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });
       const stdout: Buffer[] = [], stderr: Buffer[] = [];
       let outBytes=0, errBytes=0, settled=false, fault: Error | undefined;
@@ -92,7 +118,7 @@ it.skipIf(process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' 
       });
       try { child.stdin.end(input); }
       catch (e) { stop(asError(e)); }
-    });
+    }));
     const observed = JSON.parse(result) as {evidenceScope:string; version:string; nativeUrls:string[]; releaseEligible:boolean; queries: Record<string,string[]>};
     const expected = JSON.parse(manifest) as {expectedResultUrls:string[]};
     expect(observed.evidenceScope).toBe('private-frozen-native-snapshot-only');

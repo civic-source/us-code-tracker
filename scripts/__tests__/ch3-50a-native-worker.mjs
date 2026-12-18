@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync,
+  readSync, realpathSync, writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
@@ -72,12 +75,38 @@ assert.equal(H(nativeMetaBytes), 'b31a680b61cf819253f1e3cdbedd4f2da47e31c26e88ef
 const nativeMeta = JSON.parse(nativeMetaBytes.toString('utf8'));
 assert.equal(nativeMeta.name, '@pagefind/linux-x64');
 assert.equal(nativeMeta.version, '1.5.2');
-const bin = join(nativeDir, 'bin', 'pagefind_extended');
-const st = statSync(bin);
-assert(st.isFile());
-assert.equal(st.size, 58802000);
-assert.equal(H(readFileSync(bin)), '70cb6d23d6508bb18e77fd5403e99d7ede0ae9d2eef1ab9f049411e0c12ec380');
-// Pin the npm-local binary selection; no downloads or search via PATH.
+// Inspect and read one open descriptor; never launch the original path.
+const size = 58_802_000;
+const verified = Buffer.alloc(size);
+const source = openSync(join(nativeDir, 'bin', 'pagefind_extended'),
+  constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+try {
+  const st = fstatSync(source);
+  assert(st.isFile(), 'installed native binary must be a regular file');
+  assert.equal(st.size, size);
+  let offset = 0;
+  while (offset < size) {
+    const count = readSync(source, verified, offset, size - offset, offset);
+    assert(count > 0, 'installed native binary ended early');
+    offset += count;
+  }
+  assert.equal(readSync(source, Buffer.alloc(1), 0, 1, size), 0, 'installed native binary has trailing bytes');
+  assert.equal(H(verified), '70cb6d23d6508bb18e77fd5403e99d7ede0ae9d2eef1ab9f049411e0c12ec380');
+} finally {
+  closeSync(source);
+}
+// The parent owns this fresh private directory and cleans it after the run.
+assert.equal(process.argv.length, 3, 'expected a parent-owned native directory');
+const bin = join(process.argv[2], 'pagefind_extended');
+const output = openSync(bin,
+  constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+try {
+  writeFileSync(output, verified);
+  fchmodSync(output, 0o500);
+} finally {
+  closeSync(output);
+}
+// Only the verified private copy may run; no downloads or search via PATH.
 process.env.PAGEFIND_EXTENDED_BINARY_PATH = bin;
 globalThis.fetch = () => { throw Error('Network is not part of this test'); };
 const pf = await import(pathToFileURL(path));
