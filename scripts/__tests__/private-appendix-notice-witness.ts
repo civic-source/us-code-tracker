@@ -19,6 +19,13 @@ doc.finish()
 s = p['expected']['notice']
 if ''.join(doc.notice_h1) != s['displayLabel'] + ' ' + s['heading'] or [''.join(x) for x in doc.notice_paragraphs] != s['paragraphs']:
     raise ValueError('literal decoded notice differs')
+if sys.argv[1:] == ['--fresh-static-verified']:
+    import hashlib
+    original = p['html'].encode()
+    print(json.dumps({p['path']: {'bytes': len(original), 'sha256': hashlib.sha256(original).hexdigest()}},
+                     sort_keys=True, separators=(',', ':')))
+elif sys.argv[1:]:
+    raise ValueError('unexpected notice checker mode')
 `;
 export const expected = { number: 'Title 50—APPENDIX',
         heading: 'WAR AND NATIONAL DEFENSE [ELIMINATED] Current\u2000through\u2000114–86u1',

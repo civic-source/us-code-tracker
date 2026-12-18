@@ -24,13 +24,30 @@ assert.deepEqual(ordered(Object.keys(r)), ['manifest','seed','web']);
 assert.equal(typeof r.manifest, 'string');
 assert.equal(typeof r.seed, 'string');
 assert.equal(Buffer.byteLength(r.manifest), 3573);
-assert.equal(Buffer.byteLength(r.seed), 28513);
 assert.equal(H(r.manifest), 'c6e2ee4c38765182e8871415f83e36807c68fe2edc509ca5de1d069fa5e27f3e');
-assert.equal(H(r.seed), '5ed9bfd8b95a3393cd509b9bc159fbfd5f6ea8ee2d864f02332ec254febb25cd');
+const fresh = process.argv[3] === '--fresh-static-verified';
+assert.equal(process.argv.length, fresh ? 4 : 3, 'expected a parent-owned native directory and closed fixture mode');
+if (!fresh) {
+  assert.equal(Buffer.byteLength(r.seed), 28513);
+  assert.equal(H(r.seed), '5ed9bfd8b95a3393cd509b9bc159fbfd5f6ea8ee2d864f02332ec254febb25cd');
+}
 const m = JSON.parse(r.manifest);
 const packet = JSON.parse(r.seed);
-assert.deepEqual(ordered(Object.keys(packet)), ['pages','profile']);
-assert.equal(packet.profile, m.profile);
+if (fresh) {
+  assert.deepEqual(ordered(Object.keys(packet)), ['checkedReadback','pages','profile','sourceWitness']);
+  assert.equal(packet.profile, 'private-nine-page-ch3-50a-fresh-static-fixture/v1');
+  assert.deepEqual(ordered(Object.keys(packet.sourceWitness)), ['capsule','envelope','noticeMemberSha256']);
+  const canonical = value => JSON.stringify(value, (_, node) =>
+    node && typeof node === 'object' && !Array.isArray(node)
+      ? Object.fromEntries(Object.entries(node).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))
+      : node);
+  assert.equal(H(canonical(packet.sourceWitness.capsule)), 'eb9df94df7da8e25bc1894b1e204ea5207fb6e915b73c66953f9bdc917560ee8');
+  assert.equal(H(canonical(packet.sourceWitness.envelope)), '99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806');
+  assert.equal(packet.sourceWitness.noticeMemberSha256, 'bd9b68af0fcc8d90752ab1c7a7792fdccb3fddaec4e89f3e9672e36c5624c62b');
+} else {
+  assert.deepEqual(ordered(Object.keys(packet)), ['pages','profile']);
+  assert.equal(packet.profile, m.profile);
+}
 const seed = packet.pages;
 assert.equal(m.base, base);
 assert.equal(m.assetBase, origin);
@@ -42,9 +59,13 @@ assert.deepEqual(ordered(Object.keys(m.queries)), ['exclude','require']);
 assert.deepEqual(ordered(Object.keys(m.queries.require)), ['citizens','june']);
 assert.deepEqual(ordered(Object.keys(m.queries.exclude)), ['notice','october']);
 assert.equal(m.rows.length, 9);
-assert.deepEqual(ordered(Object.keys(seed)), ordered(m.rows.map(row => row.path)));
+const paths = ordered(m.rows.map(row => row.path));
+assert.deepEqual(ordered(Object.keys(seed)), paths);
+if (fresh) assert.deepEqual(ordered(Object.keys(packet.checkedReadback)), paths, 'fresh checker receipt roster');
 const seen = new Set();
 const registered = [];
+const freshPageBytes = {};
+let freshTotal = 0;
 for (const row of m.rows) {
   const role = /^statute\/title-9\/chapter-3\/section-30[1-7]\/index\.html$/.test(row.path) ? 'statute'
     : row.path === 'browse/title-9/chapter-3/index.html' ? 'browse'
@@ -55,8 +76,18 @@ for (const row of m.rows) {
   assert(!seen.has(href), 'duplicate canonical URL');
   seen.add(href);
   assert.equal(typeof seed[row.path], 'string');
-  assert.equal(Buffer.byteLength(seed[row.path]), row.bytes);
-  assert.equal(H(seed[row.path]), row.sha256);
+  if (fresh) {
+    // The manifest fixes source scope, roles and oracle, not the new byte hashes.
+    // The caller already ran the physical source/graph witnesses on these pages.
+    const bytes = Buffer.byteLength(seed[row.path]);
+    assert(bytes > 0 && bytes <= 16 * 1024 && (freshTotal += bytes) <= 96 * 1024, 'fresh member budget');
+    const physical = { bytes, sha256:H(seed[row.path]) };
+    assert.deepEqual(packet.checkedReadback[row.path], physical, 'fresh checker receipt differs from raw input: '+row.path);
+    freshPageBytes[row.path] = physical;
+  } else {
+    assert.equal(Buffer.byteLength(seed[row.path]), row.bytes);
+    assert.equal(H(seed[row.path]), row.sha256);
+  }
   if (role === 'statute') registered.push(href);
 }
 assert.deepEqual(ordered(registered), ordered(m.expectedResultUrls));
@@ -96,7 +127,6 @@ try {
   closeSync(source);
 }
 // The parent owns this fresh private directory and cleans it after the run.
-assert.equal(process.argv.length, 3, 'expected a parent-owned native directory');
 const bin = join(process.argv[2], 'pagefind_extended');
 const output = openSync(bin,
   constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -203,4 +233,8 @@ try {
 } finally { await q.destroy(); }
 assert(requests > 0 && loaded.has('pagefind-entry.json'));
 const assetManifest = Object.fromEntries(ordered(assets.keys()).map(k => [k, { bytes:assets.get(k).length, sha256:H(assets.get(k)) }]));
-console.log(JSON.stringify({evidenceScope:'private-frozen-native-snapshot-only',version:entry.version,nativeUrls:ordered(nativeUrls),queries,assetManifest,loaded:ordered(loaded),requests,releaseEligible:false}));
+console.log(JSON.stringify({
+  evidenceScope:fresh?'private-fresh-static-native-fixture-only':'private-frozen-native-snapshot-only',
+  version:entry.version,nativeUrls:ordered(nativeUrls),queries,assetManifest,loaded:ordered(loaded),requests,
+  ...(fresh ? { freshPageBytes } : {}),releaseEligible:false
+}));

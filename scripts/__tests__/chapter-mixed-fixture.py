@@ -40,10 +40,76 @@ def assert_search_root(g, raw, expect_owner):
             or attrs != page.owners[0] or ignored or attrs["data-pagefind-body"] not in ("", None)):
         raise ValueError("search marker outside exact visible owner article")
 
+def assert_fresh_operative(g, raw, body):
+    """Compare fresh renderer DOM to the pre-pinned source body, not itself."""
+    import re
+
+    class OperativePage(g["ChapterGraphPage"]):
+        def __init__(self, value):
+            self.body_depth = self.editorial_depth = None
+            self.operative = []
+            super().__init__(value)
+
+        def handle_starttag(self, tag, pairs):
+            depth = len(self.stack)
+            attrs = dict(pairs)
+            if attrs.get("id") == "current-statute-body":
+                self.body_depth = depth + 1
+            elif self.body_depth is not None and self.editorial_depth is None:
+                if depth == self.body_depth and attrs.get("data-editorial-lane") in ("credit", "notes"):
+                    self.editorial_depth = depth + 1
+                else:
+                    self.operative.append(("start", tag, attrs))
+            super().handle_starttag(tag, pairs)
+
+        def handle_endtag(self, tag):
+            depth = len(self.stack)
+            if self.editorial_depth is not None:
+                if depth == self.editorial_depth:
+                    self.editorial_depth = None
+            elif self.body_depth is not None:
+                if depth == self.body_depth:
+                    self.body_depth = None
+                else:
+                    self.operative.append(("end", tag))
+            super().handle_endtag(tag)
+
+        def handle_data(self, value):
+            if self.body_depth is not None and self.editorial_depth is None:
+                self.operative.append(("text", value))
+            super().handle_data(value)
+
+    def comparing(events):
+        # Only HTML ASCII whitespace is collapsible. Allow indentation beside
+        # a block edge, but retain inline word separators and all Unicode space.
+        # The original raw HTML and the independently checked §305 post-heading
+        # line break are untouched.
+        blocks = {"h1", "p", "ul", "ol", "li", "div"}
+        tape = g["credit_events"](events)
+        for i, item in enumerate(tape):
+            if item[0] != "text":
+                yield item
+                continue
+            value = re.sub(r"[ \t\r\n\f]+", " ", item[1])
+            if i == 0 or (tape[i - 1][0] != "text" and tape[i - 1][1] in blocks):
+                value = value.lstrip(" ")
+            if i == len(tape) - 1 or (tape[i + 1][0] != "text" and tape[i + 1][1] in blocks):
+                value = value.rstrip(" ")
+            if value:
+                yield ("text", value)
+
+    want = [event for node in body
+            if node.get("attrs", {}).get("data-editorial-lane") not in ("credit", "notes")
+            for event in g["typed_dom_events"](node)]
+    if list(comparing(OperativePage(raw).operative)) != list(comparing(want)):
+        raise ValueError("fresh static operative DOM differs from pinned source body")
+
+
 # This mode is intentionally test-only; all wire strings are independently fixed
 # public OLRC expectations, not an operational receipt or a grant file.
 if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--public-ch3-container-readback",
-                                    "--public-ch3-container-search-readback"):
+                                    "--public-ch3-container-search-readback",
+                                    "--public-ch3-fresh-static-search-readback"):
     import json
     from pathlib import Path
 
@@ -82,16 +148,33 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
     if (H(W(envelope)) != "99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806"
             or list(pages) != [*caps["bodies"], browse_route]):
         raise ValueError("public Chapter 3 eight-route output roster differs")
-    positive_search = sys.argv[2] == "--public-ch3-container-search-readback"
+    fresh_static = sys.argv[2] == "--public-ch3-fresh-static-search-readback"
+    positive_search = fresh_static or sys.argv[2] == "--public-ch3-container-search-readback"
+    raw_pages = {route: html.encode() for route, html in pages.items()}
     observed_owner_edges = []
     for position, route in enumerate(caps["bodies"]):
-        html = pages[route].encode()
+        html = raw_pages[route]
         options = dict(check_credit=True, require_no_search_body=not positive_search,
                        paired_grant=envelope["grants"][route],
                        dated_heading=envelope["datedHeadings"].get(route))
         g["check_chapter_output"](html, route, caps, **options)
         if positive_search:
             assert_search_root(g, html, True)
+        if fresh_static:
+            body = caps["bodies"][route]["content"]
+            assert_fresh_operative(g, html, body)
+            if position == 0:
+                old = b"shall be enforced in United States courts in accordance with this chapter."
+                if html.count(old) != 1:
+                    raise ValueError("expected exactly one independently authored operative mutation anchor")
+                changed = html.replace(old, b"shall be enforced in United States courts in accordance with this section.", 1)
+                try:
+                    assert_fresh_operative(g, changed, body)
+                except ValueError as error:
+                    if str(error) != "fresh static operative DOM differs from pinned source body":
+                        raise
+                else:
+                    raise ValueError("fresh static source witness accepted changed operative text")
         if position == 0 and not positive_search:
             if html.count(b"<article ") != 1:
                 raise ValueError("expected one real owner article for the search-marker negative")
@@ -108,7 +191,7 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
             raise ValueError("unexpected public Chapter 3 owner link")
         observed_owner_edges.extend((route, href) for _, href in page.links)
 
-    browse_bytes = pages[browse_route].encode()
+    browse_bytes = raw_pages[browse_route]
     g["check_chapter_output"](browse_bytes, browse_route, caps)
     if positive_search:
         assert_search_root(g, browse_bytes, False)
@@ -121,6 +204,10 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
         raise ValueError("public Chapter 3 physical reciprocal edge graph differs")
     result_label = "exact seven owned search roots" if positive_search else "unapproved search marker rejected"
     print(f"eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; {result_label}; no release")
+    if fresh_static:
+        # A checker result about the exact raw bytes it read, not a permit.
+        print(json.dumps({route + "index.html": {"bytes": len(raw), "sha256": H(raw)}
+                          for route, raw in raw_pages.items()}, sort_keys=True, separators=(",", ":")))
     raise SystemExit(0)
 
 BASE="/us-code-tracker/"
