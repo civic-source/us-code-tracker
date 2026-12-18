@@ -101,4 +101,3 @@ it.skipIf(process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux' 
     expect(observed.releaseEligible).toBe(false);
     expect(Object.keys(observed.queries).sort()).toEqual(['citizens','june','notice','october']);
   }, 16000);
-);
