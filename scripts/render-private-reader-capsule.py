@@ -1003,7 +1003,7 @@ class ChapterGraphPage(HTMLParser):
             "link", "meta", "param", "source", "track", "wbr"}
 
     def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None, mixed_note_lane=False,
-                 title_boundary=False, nav_count=1, dated_heading=None, dated_next_tag=None):
+                 title_boundary=False, nav_count=1, dated_heading=None, dated_next_tag=None, check_credit=False):
         super().__init__(convert_charrefs=True)
         self.plain_nav_labels = plain_nav_labels
         self.chapter_note_id = chapter_note_id
@@ -1011,6 +1011,11 @@ class ChapterGraphPage(HTMLParser):
         self.title_boundary = title_boundary
         self.note_events = []
         self.note_depth = None
+        self.check_credit = check_credit
+        self.credit_depth = None
+        self.credit_events = []
+        self.credit_lane_order = []
+        self.direct_owner_elements = 0
         self.stack = []
         self.nav = []
         self.links = []
@@ -1084,6 +1089,24 @@ class ChapterGraphPage(HTMLParser):
             self.heading_lf = True
         need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
              "chapter browse navigation requires a direct text link label")
+        lane = a.get("data-editorial-lane")
+        if self.check_credit:
+            direct = (nodes == ["html", "body", "main", "article", "div"] and len(self.reader_bodies) == 1
+                      and self.stack[-1][1] is self.reader_bodies[0])
+            if lane in ("credit", "notes"):
+                need(direct and not hidden and tag == "div", "wrong physical source Credit or Notes lane or owner")
+                self.credit_lane_order.append((self.direct_owner_elements, lane))
+            if direct:
+                self.direct_owner_elements += 1
+        if self.check_credit and lane == "credit":
+            need(self.credit_depth is None and not self.credit_events, "wrong physical source Credit lane or owner")
+            self.credit_depth = len(self.stack)
+        if self.check_credit and self.credit_depth is None:
+            need(a.get("aria-label") != "Source Credit" and "source-credit" not in (a.get("class") or "").split(),
+                 "source Credit marker outside exact owner lane")
+        if self.credit_depth is not None:
+            need(not hidden and tag not in self.VOID, "hidden or non-content markup in source Credit")
+            self.credit_events.append(("start", tag, a))
         if self.mixed_note_lane and a.get("data-editorial-lane") == "notes":
             need(self.note_depth is None and not self.note_events and tag == "div"
                  and nodes == ["html","body","main","article","div"], "wrong mixed Notes document parent")
@@ -1150,6 +1173,7 @@ class ChapterGraphPage(HTMLParser):
             self.stack.append((tag, a))
 
     def _reject_dated_non_element(self):
+        need(self.credit_depth is None, "unexpected markup in source Credit")
         need(self.heading_next_offset is None
              and (self.dated_heading is None or not any(tag == "h1" for tag, _ in self.stack)),
              "unexpected markup in or immediately after native dated heading")
@@ -1167,6 +1191,8 @@ class ChapterGraphPage(HTMLParser):
         self._reject_dated_non_element()
 
     def handle_data(self, data):
+        if self.credit_depth is not None:
+            self.credit_events.append(("text", data))
         if self.note_depth is not None:
             self.note_events.append(("text", data))
         if any(tag == "a" for tag, _ in self.stack):
@@ -1187,6 +1213,10 @@ class ChapterGraphPage(HTMLParser):
                      "physical native dated heading or following LF differs")
                 self.heading_next_offset = end + len("</h1>\n")
         self.stack.pop()
+        if self.credit_depth is not None:
+            self.credit_events.append(("end", tag))
+            if len(self.stack) == self.credit_depth:
+                self.credit_depth = None
         if self.note_depth is not None:
             self.note_events.append(("end", tag))
             if len(self.stack) == self.note_depth:
@@ -1263,7 +1293,7 @@ def chapter_note_events(content):
     return note_events(out)
 
 
-def mixed_note_dom_events(tree):
+def typed_dom_events(tree):
     out = []
     def visit(n):
         if "text" in n:
@@ -1274,10 +1304,26 @@ def mixed_note_dom_events(tree):
                 visit(child)
             out.append(("end",n["tag"]))
     visit(tree)
-    return note_events(out)
+    return out
 
 
-def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None, dated_heading=None):
+def mixed_note_dom_events(tree):
+    return note_events(typed_dom_events(tree))
+
+
+def credit_events(events):
+    """Join adjacent parser text callbacks without altering any decoded literal."""
+    out = []
+    for event in events:
+        if event[0] == "text" and out and out[-1][0] == "text":
+            out[-1] = ("text", out[-1][1] + event[1])
+        else:
+            out.append(event)
+    return out
+
+
+def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None,
+                         dated_heading=None, check_credit=False):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
@@ -1292,7 +1338,17 @@ def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_gr
     page = ChapterGraphPage(raw, plain_nav_labels=route == path,
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
                             mixed_note_lane=mixed_scope or paired_grant is not None, title_boundary=title_boundary,
-                            dated_heading=dated_heading, dated_next_tag=next_tag)
+                            dated_heading=dated_heading, dated_next_tag=next_tag, check_credit=check_credit)
+    if check_credit:
+        elements = [n for n in capsule["bodies"][route]["content"] if type(n) is dict and "tag" in n]
+        lanes = [(position, node) for position, node in enumerate(elements)
+                 if type(node.get("attrs")) is dict and node["attrs"].get("data-editorial-lane") in ("credit", "notes")]
+        sources = [node for _, node in lanes if node["attrs"]["data-editorial-lane"] == "credit"]
+        need(len(sources) <= 1, "ambiguous independently pinned source Credit lane")
+        wanted = typed_dom_events(sources[0]) if sources else []
+        need(credit_events(page.credit_events) == credit_events(wanted), "physical source Credit tree differs")
+        need(page.credit_lane_order == [(position, node["attrs"]["data-editorial-lane"]) for position, node in lanes],
+             "physical paired Credit and Notes lane order or direct position differs")
     if dated_heading is not None:
         need(page.heading_lf and page.heading_events == [
             ("start", "h1", {"id": dated_heading["bookmark"]}), ("text", dated_heading["lead"]),
@@ -1419,10 +1475,12 @@ def check_title_graph_files(files, prepared):
 def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
     chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
     headings = {}
+    paired_v2 = False
     if paired_installation is not None:
         need(paired_grants is None and type(paired_installation) is dict, "ambiguous paired Notes installation")
         version = paired_installation.get("schema")
-        if version == "usct.private-chapter-paired-notes-grants/v2":
+        paired_v2 = version == "usct.private-chapter-paired-notes-grants/v2"
+        if paired_v2:
             need(paired_installation.keys() == {"schema", "grants", "datedHeadings"},
                  "missing exact installed dated heading evidence")
             headings = paired_installation["datedHeadings"]
@@ -1471,7 +1529,8 @@ def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
                 check_chapter_output(raw, route, capsule,
                                      paired_grant=(None if paired_grants is None or route == capsule["browse"]["route"]
                                                    else paired_grants[route]),
-                                     dated_heading=headings.get(route))
+                                     dated_heading=headings.get(route),
+                                     check_credit=paired_v2 and route in capsule["bodies"])
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")

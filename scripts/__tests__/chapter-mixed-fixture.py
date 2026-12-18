@@ -411,6 +411,80 @@ wrong["datedHeadings"]={date_route:{**dated_scope,"iso":"2026-03-06"}}
 refused(lambda:g["read_dist"](object(),dated_capsule,paired_installation=wrong),"exact native dated heading")
 refused(lambda:g["read_dist"](object(),dated_capsule,paired_installation=v1),"missing physical dated heading")
 
+
+# Public-source §307 Credit subtree as expected input in a synthetic physical owner.
+# Independently observed two groups, t9/s307 Credit slot 3 / owner id7ca58237…;
+# verified separately from this synthetic HTML serializer and not a stage grant.
+credit_307=g["json"].loads("{\"tag\":\"div\",\"attrs\":{\"data-editorial-lane\":\"credit\",\"data-pagefind-ignore\":\"all\"},\"children\":[{\"tag\":\"section\",\"attrs\":{\"aria-label\":\"Source Credit\"},\"children\":[{\"tag\":\"p\",\"attrs\":{\"class\":\"source-credit\"},\"children\":[{\"text\":\"(Added \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/pl/101/369/s1\"},\"children\":[{\"text\":\"Pub. L. 101–369, § 1\"}]},{\"text\":\", \"},{\"tag\":\"time\",\"attrs\":{\"datetime\":\"1990-08-15\"},\"children\":[{\"text\":\"Aug. 15, 1990\"}]},{\"text\":\", \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/stat/104/449\"},\"children\":[{\"text\":\"104 Stat. 449\"}]},{\"text\":\"; amended \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/pl/117/90/s2/b/1/C\"},\"children\":[{\"text\":\"Pub. L. 117–90, § 2(b)(1)(C)\"}]},{\"text\":\", \"},{\"tag\":\"time\",\"attrs\":{\"datetime\":\"2022-03-03\"},\"children\":[{\"text\":\"Mar. 3, 2022\"}]},{\"text\":\", \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/stat/136/27\"},\"children\":[{\"text\":\"136 Stat. 27\"}]},{\"text\":\".)\"}]}]}]}")
+need(H(W(credit_307))=="1ce3b3160cda2bd9be9748c40c9125878d2ca6f3457bac429a8fbb5f27e7c9a7",
+     "independent §307 Credit body witness")
+credit_capsule=copy.deepcopy(dated_capsule)
+credit_content=credit_capsule["bodies"][date_route]["content"]
+credit_content.insert(3,credit_307)
+with_credit=dated_prefix+''.join(map(markup,credit_content))+suffix
+credit_html=markup(credit_307)
+role_args={"paired_grant":dated_installation["grants"][date_route],
+           "dated_heading":dated_installation["datedHeadings"][date_route],"check_credit":True}
+def check_credit(page, expected=credit_capsule):
+    args={**role_args,"paired_grant":{**role_args["paired_grant"],
+          "position":4 if expected is not dated_capsule else 3}}
+    g["check_chapter_output"](page.encode("utf-8"),date_route,expected,**args)
+
+check_credit(with_credit)
+check_credit(dated_page,dated_capsule)
+# Same parent and intact lane identities remain unchanged, but Credit cannot move ahead of law.
+undated=copy.deepcopy(pc)
+undated_body=undated["bodies"][date_route]["content"]
+undated_body.insert(2,credit_307)
+undated_grant={**admit(ordinary,op),"position":3}
+undated_html=dated_prefix+''.join(map(markup,undated_body))+suffix
+undated_law=markup(undated_body[1])
+def check_undated_credit(html):
+    g["check_chapter_output"](html.encode("utf-8"),date_route,undated,paired_grant=undated_grant,
+                              check_credit=True)
+check_undated_credit(undated_html)
+need(undated_html.count(undated_law+credit_html)==1,"wrong undated intact legal/Credit order fixture")
+refused(lambda:check_undated_credit(undated_html.replace(undated_law+credit_html,credit_html+undated_law,1)),
+        "physical paired Credit and Notes lane order or direct position differs")
+notes_html=markup(credit_content[4])
+need(with_credit.count(credit_html+notes_html)==1,"wrong intact lane order fixture")
+refused(lambda:check_credit(with_credit.replace(credit_html+notes_html,notes_html+credit_html,1)),
+        "physical paired Credit and Notes lane order or direct position differs")
+refused(lambda:check_credit(with_credit,dated_capsule),"physical source Credit tree differs")
+refused(lambda:check_credit(with_credit.replace(credit_html,"")),"physical source Credit tree differs")
+for before,after in (('datetime="1990-08-15"','datetime="1990-08-16"'),
+                     ('data-source-locator="/us/pl/117/90/s2/b/1/C"','data-source-locator="/us/pl/117/90/s2/b/1/c"'),
+                     ('; amended ',''),
+                     ('<time datetime="2022-03-03">Mar. 3, 2022</time>','Mar. 3, 2022'),
+                     ('<span data-source-locator="/us/stat/136/27">136 Stat. 27</span>',
+                      '<a href="https://example.invalid/credit">136 Stat. 27</a>')):
+    need(before in credit_html,"wrong raw Credit mutation fixture")
+    refused(lambda:check_credit(with_credit.replace(credit_html,credit_html.replace(before,after,1))),
+            "physical source Credit tree differs")
+swapped=copy.deepcopy(credit_307)
+atoms=swapped["children"][0]["children"][0]["children"]
+atoms[1],atoms[7]=atoms[7],atoms[1]
+refused(lambda:check_credit(with_credit.replace(credit_html,markup(swapped))),"physical source Credit tree differs")
+refused(lambda:check_credit(with_credit.replace(credit_html,'<div>'+credit_html+'</div>')),
+        "wrong physical source Credit or Notes lane or owner")
+refused(lambda:check_credit(with_credit.replace(credit_html,credit_html+credit_html)),
+        "wrong physical source Credit lane or owner")
+for bad_owner in ("",uid(99)):
+    refused(lambda:check_credit(with_credit.replace(selectors[date_route]["owner"],bad_owner)),
+            "wrong physical chapter owner")
+
+# Exact approved active links are neither globally allowed nor banned by Credit readback.
+approved_credit=copy.deepcopy(credit_307)
+approved_credit["children"][0]["children"][0]["children"][11]=node("a",{"href":"https://www.govinfo.gov/app/details/STATUTE-136/STATUTE-136-Pg27"},txt("136 Stat. 27"))
+approved_capsule=copy.deepcopy(credit_capsule)
+approved_row=approved_capsule["bodies"][date_route]
+approved_row["content"][3]=approved_credit
+approved_row["approvedRoutes"][date_route]["externalHrefs"]=["https://www.govinfo.gov/app/details/STATUTE-136/STATUTE-136-Pg27"]
+approved_html=with_credit.replace(credit_html,markup(approved_credit))
+check_credit(approved_html,approved_capsule)
+approved_row["approvedRoutes"][date_route]["externalHrefs"]=[]
+refused(lambda:check_credit(approved_html,approved_capsule),"unclosed chapter content link")
+
 # Test-only in-memory transport for the exact route Astro container.
 if sys.argv[2:] == ["--container-inputs"]:
     print(W({"capsule":pc,"grants":admit_set(entries)}).decode("utf-8"))
