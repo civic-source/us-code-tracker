@@ -1133,6 +1133,17 @@ it('checks the same private static Chapter 3 and Title 50A generation', async ()
           expect(row.sha256).toMatch(/^[0-9a-f]{64}$/);
           return [path, Object.freeze(row)] as const;
         })));
+      const physical = spawnSync('python3', ['-I', '-B',
+        fileURLToPath(new URL('./ch3-50a-fresh-static-archive.py', import.meta.url)), root], {
+        cwd: sourceRoot, encoding: 'utf8', timeout: 3000, maxBuffer: 16 * 1024,
+        input: JSON.stringify({ checkedReadback, pages: freshPages }),
+      });
+      if (physical.error) throw physical.error;
+      expect(physical.status, physical.stderr).toBe(0);
+      expect(JSON.parse(physical.stdout)).toMatchObject({
+        scope: 'usct.reader-partitions-physical/v1', fileCount: 9, ownerCount: 7,
+        fileBytesVerified: true, sourceIdentityChecked: false, htmlFidelityChecked: false, releaseEligible: false,
+      });
       const seed = JSON.stringify({
         profile: 'private-nine-page-ch3-50a-fresh-static-fixture/v1',
         sourceWitness: { capsule: data.capsule, envelope: data.envelope, noticeMemberSha256: noticePin.memberSha256 },
