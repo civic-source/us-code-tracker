@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 type Atom = {kind:'text'|'smallcaps';text:string}|{kind:'locator';locator:string;text:string}|{kind:'date';iso:string;text:string};
 type Block = {kind:'paragraph'|'chapeau'|'continuation';runs:Atom[]}
-  | {kind:'native-content';text:string;tail:string|null}
+  | {kind:'native-content';text:string;tail:string|null;inline?:{atom:Atom;tail:string}}
   | {kind:'provision';id:string;identifier:string;anchor:string;marker:string;heading:Atom[]|null;children:Block[];nativeTail?:string|null};
 type Owner = {owner:string;identifier:string;ancestors:[string,string,string][];number:string;heading:string;creditId:string;credit:Atom[];blocks:Block[]};
 type Node = {text:string}|{tag:string;attrs:Record<string,string>;children:Node[]};
@@ -42,6 +42,7 @@ function renderForestNodes(blocks: Block[], root: string, ids: Set<string>, book
       } else if (nativeChapter && b?.kind === 'native-content') {
         flush();
         result.push(t(b.text));
+        if (b.inline) result.push(...atoms([b.inline.atom],'operative'),t(b.inline.tail));
         if (b.tail !== null) result.push(t(b.tail));
       } else {
         need(keys(b,'kind,runs')&&(b.kind==='paragraph'||b.kind==='chapeau'||b.kind==='continuation'),'Unadmitted typed source block');
@@ -160,7 +161,13 @@ export function adaptIssuedSubchapterLegalForest(
 }
 
 type ChapterNativeScope = {
-  schema:'usct.private-chapter-native-legal-forest/v1'; edition:string;
+  schema:'usct.private-chapter-native-legal-forest/v1'|'usct.private-chapter-native-legal-forest-inline/v1'
+    |'usct.private-chapter-native-legal-forest-dated-numbered/v1'
+    |'usct.private-chapter-flat-legal-plain/v1'|'usct.private-chapter-flat-legal-date/v1'
+    |'usct.private-chapter-flat-legal-plain-mixed/v1'; edition:string;
+  mixedRolePins?:{creditArtifactSha256:string;expectedNotesLaneSha256:string};
+  inlineRoles?:['date','ref'];
+  sourceHeadingSha256?:string;
   memberSha256:string; inventorySha256:string; operativeSha256:string; dtoSha256:string; creditId:string;
   owner:string; identifier:string; route:string; ancestors:[string,string,string][];
   sourceLabel:{number:string;heading:string}; heading:{id:string;text:string};
@@ -181,13 +188,27 @@ export function adaptIssuedChapterNativeLegalForest(
     &&hash(scopeRaw)===expectedScopeSha256,'Independent chapter native scope pin');
   const wire=decode(scopeRaw);
   const a=JSON.parse(wire) as ChapterNativeScope;
-  need(keys(a,'ancestors,bookmarks,creditId,dtoSha256,edition,expectedExternalHrefs,heading,identifier,inventorySha256,memberSha256,operativeSha256,owner,releaseEligible,route,schema,sourceLabel,stageEligible')
-    &&JSON.stringify(a)===wire&&a.schema==='usct.private-chapter-native-legal-forest/v1'
+  const inline=a?.schema==='usct.private-chapter-native-legal-forest-inline/v1';
+  const dated=a?.schema==='usct.private-chapter-native-legal-forest-dated-numbered/v1';
+  const flatDate=a?.schema==='usct.private-chapter-flat-legal-date/v1';
+  const flatMixed=a?.schema==='usct.private-chapter-flat-legal-plain-mixed/v1';
+  const flat=flatDate||flatMixed||a?.schema==='usct.private-chapter-flat-legal-plain/v1';
+  const scopeKeys='ancestors,bookmarks,creditId,dtoSha256,edition,expectedExternalHrefs,heading,identifier,inventorySha256,memberSha256,operativeSha256,owner,releaseEligible,route,schema,sourceLabel,stageEligible';
+  need(keys(a,inline?scopeKeys.replace(',inventorySha256',',inlineRoles,inventorySha256')
+    :dated?scopeKeys.replace(',sourceLabel',',sourceHeadingSha256,sourceLabel')
+    :flatMixed?scopeKeys.replace(',memberSha256',',memberSha256,mixedRolePins'):scopeKeys)
+    &&JSON.stringify(a)===wire&&(inline||dated||flat||a.schema==='usct.private-chapter-native-legal-forest/v1')
     &&token(a.edition,/^PL [1-9][0-9]*-[1-9][0-9]*$/,24)
     &&[a.dtoSha256,a.inventorySha256,a.memberSha256,a.operativeSha256].every(x=>token(x,validPin,64))
+    &&(!flatMixed||(keys(a.mixedRolePins,'creditArtifactSha256,expectedNotesLaneSha256')
+      &&token(a.mixedRolePins?.creditArtifactSha256,validPin,64)&&token(a.mixedRolePins?.expectedNotesLaneSha256,validPin,64)))
+    &&(!dated||token(a.sourceHeadingSha256,validPin,64))
     &&a.stageEligible===false&&a.releaseEligible===false
     &&Array.isArray(a.expectedExternalHrefs)&&a.expectedExternalHrefs.length===0
     &&token(a.owner,uuid)&&token(a.creditId,uuid),'Exact candidate chapter native scope');
+  const roles=inline?a.inlineRoles:undefined;
+  need(!inline||(Array.isArray(roles)&&roles.length===2&&roles[0]==='date'&&roles[1]==='ref'),
+    'Exact independently pinned native inline roles');
   const m=typeof a.route==='string'?/^statute\/title-([1-9][0-9]*)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*)\/$/.exec(a.route):null;
   const ids=new Set<string>([a.owner,a.creditId]);
   need(m&&a.identifier==='/us/usc/t'+m[1]+'/s'+m[3]&&Array.isArray(a.ancestors)&&a.ancestors.length===2
@@ -197,55 +218,142 @@ export function adaptIssuedChapterNativeLegalForest(
     &&new Set([...ids,...a.ancestors.map(row=>row[2])]).size===4,'Independent native route/ancestry mismatch');
   a.ancestors.forEach(row=>ids.add(row[2]));
   need(keys(a.sourceLabel,'heading,number')&&keys(a.heading,'id,text')&&text(a.sourceLabel.heading,512)
-    &&a.sourceLabel.number==='§\u202f'+m[3]+'.'&&token(a.heading.id,/^-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*$/,128)
+    &&a.sourceLabel.number==='§\u202f'+m[3]+'.'&&token(a.heading.id,/^-[1-9][0-9]*-[a-z0-9]+(?:-[a-z0-9]+)*$/,dated?192:128)
     &&a.heading.id.startsWith('-'+m[3]+'-')&&text(a.heading.text,240)
     &&a.heading.text===a.sourceLabel.number.replace('\u202f',' ')+a.sourceLabel.heading,'Independent native heading presentation');
-  need(Array.isArray(a.bookmarks)&&a.bookmarks.length===2,'Independent native bookmark count');
+  need(Array.isArray(a.bookmarks)&&a.bookmarks.length===(flat?0:2),'Independent native bookmark count');
 
   need(raw.length>0&&raw.length<=24*1024&&hash(raw)===a.dtoSha256,'Independent native DTO pin');
   const literal=decode(raw);
   const dto=JSON.parse(literal) as {profile:string;owner:string;identifier:string;path:string;
-    operative:{profile:string;roots:NativeNode[]};credit:{id:string};
+    operative:unknown;credit:{id:string};
+    mixed?:{profile:string;creditArtifactSha256:string;expectedNotesLaneSha256:string};
     notes:{owner:string;identifier:string;edition:string;memberSha256:string;titleId:string;chapterId:string;chapterIdentifier:string};
     candidateOnly:boolean;releaseEligible:boolean;stageEligible:boolean};
-  need(keys(dto,'candidateOnly,credit,identifier,notes,operative,owner,path,profile,releaseEligible,stageEligible')
+  const dtoKeys='candidateOnly,credit,identifier,notes,operative,owner,path,profile,releaseEligible,stageEligible';
+  need(keys(dto,flatMixed?dtoKeys.replace(',notes',',mixed,notes'):dtoKeys)
+    &&(!flatMixed||(keys(dto.mixed,'creditArtifactSha256,expectedNotesLaneSha256,profile')
+      &&dto.mixed?.profile==='two-publication-mixed-notes-v1'
+      &&dto.mixed.creditArtifactSha256===a.mixedRolePins?.creditArtifactSha256
+      &&dto.mixed.expectedNotesLaneSha256===a.mixedRolePins?.expectedNotesLaneSha256))
     &&JSON.stringify(dto)===literal&&dto.profile==='private-composite-owner-v1'&&dto.owner===a.owner
     &&dto.identifier===a.identifier&&dto.path==='statutes/'+a.route.slice('statute/'.length,-1)+'.md'
     &&dto.candidateOnly===true&&dto.releaseEligible===false&&dto.stageEligible===false
     &&dto.credit?.id===a.creditId
     &&dto.notes?.owner===a.owner&&dto.notes.identifier===a.identifier&&dto.notes.edition===a.edition
     &&dto.notes.memberSha256===a.memberSha256&&dto.notes.titleId===a.ancestors[0][2]
-    &&dto.notes.chapterId===a.ancestors[1][2]&&dto.notes.chapterIdentifier===a.ancestors[1][1]
-    &&keys(dto.operative,'profile,roots')&&dto.operative.profile==='ordered-two-subsections-v1'
-    &&Array.isArray(dto.operative.roots)&&dto.operative.roots.length===2
-    &&hash(new TextEncoder().encode(JSON.stringify(dto.operative.roots)))===a.operativeSha256,'Exact authenticated native legal DTO scope');
+    &&dto.notes.chapterId===a.ancestors[1][2]&&dto.notes.chapterIdentifier===a.ancestors[1][1],
+    'Exact authenticated native legal DTO scope');
+  const selected={role:'statute',owner:a.owner,identifier:a.identifier,memberSha256:a.memberSha256,label:a.heading.text};
+  const fixedIds=new Set([a.owner,a.creditId,...a.ancestors.map(row=>row[2])]);
+  const bookmarks=new Set([a.heading.id,'current-statute-body']);
+  if (flat) {
+    const source=dto.operative;
+    need(Array.isArray(source)&&source.length===(flatDate?3:1)
+      &&hash(new TextEncoder().encode(JSON.stringify(source)))===a.operativeSha256,'Exact authenticated flat legal DTO scope');
+    const runs:Atom[]=source.map((atom,i)=>{
+      if (flatDate&&i===1) {
+        need(keys(atom,'date,kind,text')&&atom.kind==='date'&&text(atom.text,8192)&&atom.text.trim()
+          &&token(atom.date,/^\d{4}-\d{2}-\d{2}$/,10)&&Number.isFinite(Date.parse(atom.date))
+          &&new Date(atom.date).toISOString().slice(0,10)===atom.date,'Exact flat operative date role');
+        return {kind:'date',iso:atom.date,text:atom.text};
+      }
+      need(keys(atom,'kind,text')&&atom.kind==='text'&&text(atom.text,8192)&&atom.text.trim(),'Exact flat operative literal role');
+      return {kind:'text',text:atom.text};
+    });
+    const content=[e('h1',{id:a.heading.id},[t(a.heading.text)]),
+      ...renderForestNodes([{kind:'paragraph',runs}],a.identifier,fixedIds,bookmarks,atoms=>atoms.map(atom=>{
+        if (atom.kind==='text') return t(atom.text);
+        need(atom.kind==='date','Exact flat operative renderer role');
+        return e('time',{datetime:atom.iso},[t(atom.text)]);
+      }))];
+    return {edition:a.edition,payload:{route:a.route,selected,content},creditId:a.creditId,
+      candidateOnly:true,stageEligible:false,releaseEligible:false};
+  }
+  const operative=dto.operative as {profile:string;roots:NativeNode[]};
+  need(keys(operative,'profile,roots')
+    &&operative.profile===(dated?'dated-heading-chapeau-numbered-v1':inline?'ordered-two-subsections-inline-v1':'ordered-two-subsections-v1')
+    &&Array.isArray(operative.roots)&&operative.roots.length===(dated?4:2)
+    &&hash(new TextEncoder().encode(JSON.stringify(operative.roots)))===a.operativeSha256,'Exact authenticated native legal DTO scope');
 
-  function sourceNode(n:NativeNode|undefined, q:string, pos:number[], attrs:string): asserts n is NativeNode {
+  function sourceNode(n:NativeNode|undefined, q:string, pos:number[], attrs:string, leaf=false): asserts n is NativeNode {
     need(keys(n,'attrs,children,position,qname,tail,text')&&n&&n.qname==='{http://xml.house.gov/schemas/uslm/1.0}'+q
       &&JSON.stringify(n.position)===JSON.stringify(pos)&&keys(n.attrs,attrs)
-      &&Array.isArray(n.children)&&nativeTail(n.tail),'Exact native source QName, position or role');
+      &&Array.isArray(n.children)&&(leaf?text(n.tail,8192):nativeTail(n.tail)),'Exact native source QName, position or role');
   }
-  const blocks:Block[]=(['a','b'] as const).map((label,i)=>{
-    const slot=2+i, parent=dto.operative.roots[i], bookmark=a.bookmarks[i];
-    sourceNode(parent,'subsection',[slot],'class,id,identifier,style');
+  let headingChildren=[t(a.heading.text)];
+  const chapeauBlocks:Block[]=[];
+  function authoredDate(n:NativeNode|undefined,pos:number[],withTail:boolean): Extract<Atom,{kind:'date'}> {
+    sourceNode(n,'date',pos,'date',withTail);
+    need(n.children.length===0&&text(n.text,8192)&&n.text.trim()
+      &&(withTail?text(n.tail,8192):n.tail===null),'Exact dated native source text and tail');
+    const iso=n.attrs.date;
+    need(token(iso,/^\d{4}-\d{2}-\d{2}$/,10)&&Number.isFinite(Date.parse(iso))
+      &&new Date(iso).toISOString().slice(0,10)===iso,'Exact dated native calendar');
+    return {kind:'date',iso,text:n.text};
+  }
+  if (dated) {
+    const [head,chapeau]=operative.roots;
+    sourceNode(head,'heading',[1],'');sourceNode(chapeau,'chapeau',[2],'class,style');
+    need(hash(new TextEncoder().encode(JSON.stringify(head)))===a.sourceHeadingSha256
+      &&head.children.length===1&&text(head.text,512)&&head.tail==='\n','Exact independent dated source heading');
+    const headDate=authoredDate(head.children[0],[1,0],false);
+    need(head.text+headDate.text===a.sourceLabel.heading,'Exact dated source heading literal');
+    headingChildren=[t(a.sourceLabel.number.replace('\u202f',' ')+head.text),
+      e('time',{datetime:headDate.iso},[t(headDate.text)])];
+    need(chapeau.children.length===1&&text(chapeau.text,8192)&&chapeau.tail===null
+      &&chapeau.attrs.class==='indent0'&&chapeau.attrs.style==='-uslm-lc:I11','Exact dated native chapeau');
+    const leadDate=authoredDate(chapeau.children[0],[2,0],true);
+    chapeauBlocks.push({kind:'chapeau',runs:[{kind:'text',text:chapeau.text},leadDate,
+      {kind:'text',text:chapeau.children[0]!.tail!}]});
+  }
+  const blocks:Block[]=[...chapeauBlocks,...(dated?['1','2']:['a','b']).map<Block>((label,i)=>{
+    const slot=(dated?3:2)+i, parent=operative.roots[dated?i+2:i], bookmark=a.bookmarks[i];
+    sourceNode(parent,dated?'paragraph':'subsection',[slot],'class,id,identifier,style');
     need(keys(bookmark,'id,owner,slot')&&bookmark&&bookmark.id==='subsec-'+label
       &&JSON.stringify(bookmark.slot)===JSON.stringify([slot])&&bookmark.owner===parent.attrs.id
       &&token(bookmark.owner,uuid)&&!ids.has(bookmark.owner)&&parent.attrs.identifier===a.identifier+'/'+label
-      &&parent.attrs.class==='indent0'&&parent.attrs.style==='-uslm-lc:I11'
+      &&parent.attrs.class===(dated?'indent1':'indent0')&&parent.attrs.style===(dated?'-uslm-lc:I12':'-uslm-lc:I11')
       &&parent.text===null&&parent.children.length===2,'Exact native bookmark owner or subsection placement');
     ids.add(bookmark.owner);
     const num=parent.children[0], body=parent.children[1];
     sourceNode(num,'num',[slot,0],'value');sourceNode(body,'content',[slot,1],'');
-    need(num.children.length===0&&body.children.length===0&&num.attrs.value===label&&num.text==='('+label+')'
+    need(num.children.length===0&&body.children.length===((inline||(dated&&i===1))?1:0)&&num.attrs.value===label&&num.text==='('+label+')'
       &&num.tail===null&&text(body.text,8192)&&body.text.trim()
       &&typeof parent.tail==='string'&&parent.tail.includes('\n')&&typeof body.tail==='string'&&body.tail.includes('\n'),
       'Exact native subsection label, content or retained tail');
+    const content: Extract<Block,{kind:'native-content'}>={kind:'native-content',text:body.text,tail:body.tail};
+    if (inline) {
+      const role=roles?.[i], leaf=body.children[0];
+      need(role==='date'||role==='ref','Exact independently pinned native inline roles');
+      sourceNode(leaf,role,[slot,1,0],role==='date'?'date':'href',true);
+      need(leaf.children.length===0&&text(leaf.text,8192)&&leaf.text.trim()&&text(leaf.tail,8192),'Exact native inline text and tail');
+      const atom:Atom=role==='date'
+        ? {kind:'date',iso:leaf.attrs.date??'',text:leaf.text}
+        : {kind:'locator',locator:leaf.attrs.href??'',text:leaf.text};
+      content.inline={atom,tail:leaf.tail};
+    } else if (dated&&i===1) {
+      const leaf=body.children[0];
+      content.inline={atom:authoredDate(leaf,[slot,1,0],true),tail:leaf!.tail!};
+    }
     return {kind:'provision',id:bookmark.owner,identifier:a.identifier+'/'+label,anchor:bookmark.id,
-      marker:num.text,heading:null,children:[{kind:'native-content',text:body.text,tail:body.tail}],nativeTail:parent.tail};
-  });
-  const selected={role:'statute',owner:a.owner,identifier:a.identifier,memberSha256:a.memberSha256,label:a.heading.text};
-  const fixedIds=new Set([a.owner,a.creditId,...a.ancestors.map(row=>row[2])]);
-  const content=[e('h1',{id:a.heading.id},[t(a.heading.text)]),...renderForestNodes(blocks,a.identifier,
-    fixedIds,new Set([a.heading.id,'current-statute-body']),()=>{throw Error('Unadmitted chapter native inline role');},true)];
+      marker:num.text,heading:null,children:[content],nativeTail:parent.tail};
+  })];
+  const content=[e('h1',{id:a.heading.id},headingChildren),...(dated?[t('\n')]:[]),...renderForestNodes(blocks,a.identifier,
+    fixedIds,bookmarks,(runs,lane)=>{
+      const atom=runs[0];
+      if (dated&&lane==='operative'&&runs.length===3&&runs[0]?.kind==='text'&&runs[1]?.kind==='date'&&runs[2]?.kind==='text') {
+        return [t(runs[0].text),e('time',{datetime:runs[1].iso},[t(runs[1].text)]),t(runs[2].text)];
+      }
+      need((inline||dated)&&lane==='operative'&&runs.length===1&&atom,'Unadmitted chapter native inline role');
+      if (atom.kind==='date'&&token(atom.iso,/^\d{4}-\d{2}-\d{2}$/,10)
+        &&Number.isFinite(Date.parse(atom.iso))&&new Date(atom.iso).toISOString().slice(0,10)===atom.iso) {
+        return [e('time',{datetime:atom.iso},[t(atom.text)])];
+      }
+      if (inline&&atom.kind==='locator'&&token(atom.locator,/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/)) {
+        return [e('span',{'data-source-locator':atom.locator},[t(atom.text)])];
+      }
+      throw Error('Unadmitted chapter native inline role');
+    },true)];
   return {edition:a.edition,payload:{route:a.route,selected,content},creditId:a.creditId,candidateOnly:true,stageEligible:false,releaseEligible:false};
 }
