@@ -1,16 +1,20 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
+import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
+import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
 const frameSource = readFileSync(new URL('src/components/ReaderStatuteBody.astro', web), 'utf8');
 const slotSource = readFileSync(new URL('src/components/candidate/ContentNodes.astro', web), 'utf8');
-const worker = "import { createHash } from 'node:crypto';\n// Inside the existing private-owner-layout.test.ts worker only. Run only after the\n// unchanged genuine public witness prep (not an ordinary-route or caller-data option).\nconst markPreparedChapter = (source, capsule, envelope) => {\n  const canonical = value => JSON.stringify(value, (_, node) =>\n    node && typeof node === 'object' && !Array.isArray(node)\n      ? Object.fromEntries(Object.entries(node).sort(([x],[y]) => x < y ? -1 : x > y ? 1 : 0))\n      : node);\n  const sha = value => createHash('sha256').update(canonical(value)).digest('hex');\n  if (sha(capsule) !== 'eb9df94df7da8e25bc1894b1e204ea5207fb6e915b73c66953f9bdc917560ee8'\n      || sha(envelope) !== '99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806'\n      || Object.keys(capsule.bodies).length !== 7) throw Error('Wrong test-only Chapter 3 installation');\n  const boundary = '\\n---\\n{sourceDatedHeading && sourceNotesWrapper';\n  if (source.split(boundary).length !== 2) throw Error('Protected route boundary drift');\n  const arm = `\nif (frame !== 'capsule-chapter-statute-v1' || !paired || !sourceNotesWrapper\n    || !grant || grant.owner !== input.selected.owner || grant.identifier !== input.selected.identifier\n    || grant.edition !== input.edition || grant.memberSha256 !== input.selected.memberSha256\n    || Astro.url.pathname !== input.base + input.route) {\n  throw new Error('Wrong test-only installed statute identity');\n}\nconst sourceChapterSearchProof = Object.freeze({token: Symbol.for('usct.test-only-installed-chapter-search/v1'),\n  selected: input.selected, content: input.content, route: input.route, edition: input.edition});\n`;\n  const scoped = source.replace(boundary, '\\n' + arm + boundary);\n  const props = '<PrivateOwnerLayout {...input} readerFrame={frame}';\n  if (scoped.split(props).length !== 4) throw Error('Protected layout invocation drift');\n  return scoped.split(props).join(props + ' sourceChapterSearchProof={sourceChapterSearchProof}');\n};\n// Worker needs candidate-only builtin import: import { createHash } from 'node:crypto';\n// Transform only this separately returned source for the new positive test, linking\n// exactly the same unchanged capsule/grant pure modules and actual revised owner layout.\n// Preserve the existing getStaticPaths and full-partial:false render; do not index here.\n" + String.raw`
+const chapterSearchInstaller = "import { createHash } from 'node:crypto';\n// Inside the existing private-owner-layout.test.ts worker only. Run only after the\n// unchanged genuine public witness prep (not an ordinary-route or caller-data option).\nconst markPreparedChapter = (source, capsule, envelope) => {\n  const canonical = value => JSON.stringify(value, (_, node) =>\n    node && typeof node === 'object' && !Array.isArray(node)\n      ? Object.fromEntries(Object.entries(node).sort(([x],[y]) => x < y ? -1 : x > y ? 1 : 0))\n      : node);\n  const sha = value => createHash('sha256').update(canonical(value)).digest('hex');\n  if (sha(capsule) !== 'eb9df94df7da8e25bc1894b1e204ea5207fb6e915b73c66953f9bdc917560ee8'\n      || sha(envelope) !== '99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806'\n      || Object.keys(capsule.bodies).length !== 7) throw Error('Wrong test-only Chapter 3 installation');\n  const boundary = '\\n---\\n{sourceDatedHeading && sourceNotesWrapper';\n  if (source.split(boundary).length !== 2) throw Error('Protected route boundary drift');\n  const arm = `\nif (frame !== 'capsule-chapter-statute-v1' || !paired || !sourceNotesWrapper\n    || !grant || grant.owner !== input.selected.owner || grant.identifier !== input.selected.identifier\n    || grant.edition !== input.edition || grant.memberSha256 !== input.selected.memberSha256\n    || Astro.url.pathname !== input.base + input.route) {\n  throw new Error('Wrong test-only installed statute identity');\n}\nconst sourceChapterSearchProof = Object.freeze({token: Symbol.for('usct.test-only-installed-chapter-search/v1'),\n  selected: input.selected, content: input.content, route: input.route, edition: input.edition});\n`;\n  const scoped = source.replace(boundary, '\\n' + arm + boundary);\n  const props = '<PrivateOwnerLayout {...input} readerFrame={frame}';\n  if (scoped.split(props).length !== 4) throw Error('Protected layout invocation drift');\n  return scoped.split(props).join(props + ' sourceChapterSearchProof={sourceChapterSearchProof}');\n};\n// Worker needs candidate-only builtin import: import { createHash } from 'node:crypto';\n// Transform only this separately returned source for the new positive test, linking\n// exactly the same unchanged capsule/grant pure modules and actual revised owner layout.\n// Preserve the existing getStaticPaths and full-partial:false render; do not index here.\n";
+const worker = chapterSearchInstaller + String.raw`
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -954,3 +958,157 @@ it('preserves the dated owner TIME and literal LF in one final compressed Astro 
     rmSync(root, { recursive: true, force: true });
   }
 }, 20_000);
+
+it('checks the same private static Chapter 3 and Title 50A generation', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-paired-public-test-only.json', import.meta.url));
+  const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const bridge = ['-I', '-S', '-B', fixture, collector];
+  const prep = spawnSync('python3', [...bridge, '--public-ch3-container-inputs', witness], {
+    cwd: sourceRoot, encoding: 'utf8', timeout: 4500, maxBuffer: 128 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const data = JSON.parse(prep.stdout) as {
+    capsule: { bodies: Record<string, unknown>; browse: { route: string } };
+    envelope: unknown;
+  };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const routes = Array.from({ length: 7 }, (_, i) => 'statute/title-9/chapter-3/section-' + (301 + i) + '/');
+  const browse = 'browse/title-9/chapter-3/';
+  expect(Object.keys(data.capsule.bodies)).toEqual(routes);
+  expect(data.capsule.browse.route).toBe(browse);
+
+  // Exactly the same test-only installer as the positive Container test. It
+  // checks both independent input pins and original route boundaries before
+  // returning source for this isolated build, not for a real staged route.
+  const install = spawnSync(process.execPath, ['--input-type=module', '-e',
+    chapterSearchInstaller +
+    "\nimport {readFileSync} from 'node:fs';\n" +
+    "const i=JSON.parse(readFileSync(0,'utf8')); process.stdout.write(markPreparedChapter(i.source,i.capsule,i.envelope));",
+  ], {
+    input: JSON.stringify({ source: routeSource, capsule: data.capsule, envelope: data.envelope }),
+    encoding: 'utf8', timeout: 2500, maxBuffer: 16 * 1024,
+  });
+  if (install.error) throw install.error;
+  expect(install.status, install.stderr).toBe(0);
+  expect(install.stdout.length).toBeGreaterThan(routeSource.length);
+
+  const notice = projectOwnedAppendixNotice(noticeXml, noticePin);
+  const noticeSource = readFileSync(new URL('src/components/candidate/PrivateAppendixNotice.astro', web), 'utf8');
+  const noticeEntry = [
+    '---',
+    "import Notice from '../../../../components/candidate/PrivateAppendixNotice.astro';",
+    "import candidate from '../../../../inputs/notice.json';",
+    '---',
+    '<Notice path=' + JSON.stringify(noticePath) + ' candidate={candidate} />',
+  ].join('\n');
+  const astro = realpathSync(new URL('node_modules/astro/', web));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'astro-ch3-50a-static-'));
+  try {
+    const put = (rel: string, bytes: string) => {
+      const dest = join(root, rel);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, bytes, { flag: 'wx' });
+    };
+    put('package.json', '{"private":true,"type":"module"}');
+    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
+    put('src/components/candidate/ContentNodes.astro', slotSource);
+    put('src/components/ReaderStatuteBody.astro', frameSource);
+    put('src/components/candidate/PrivateOwnerLayout.astro', source);
+    put('src/components/candidate/PrivateBrowseLayout.astro', readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8'));
+    put('src/components/candidate/PrivateAppendixNotice.astro', noticeSource);
+    put('src/inputs/capsule.json', JSON.stringify(data.capsule));
+    put('src/inputs/source-notes-grant.json', JSON.stringify(data.envelope));
+    put('src/inputs/notice.json', JSON.stringify(notice));
+    put('src/pages/statute/[...slug].astro', install.stdout);
+    put('src/pages/browse/[...slug].astro', browseSource);
+    put('src/pages/' + noticePath.replace(/\.html$/, '.astro'), noticeEntry);
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
+    const run = spawnSync(process.execPath, [join(astro, 'bin/astro.mjs'), 'build', '--root', root], {
+      cwd: root, encoding: 'utf8', timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024,
+      env: { PATH: process.env.PATH, HOME: root, XDG_CACHE_HOME: join(root, '.cache'), TMPDIR: root,
+        CI: 'true', ASTRO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', NPM_CONFIG_OFFLINE: 'true' },
+    });
+    if (run.error) throw run.error;
+    expect(run.status, run.stderr.slice(-1500)).toBe(0);
+    const dist = join(root, 'dist');
+    expect(lstatSync(dist).isDirectory()).toBe(true);
+    const chapter = [...routes, browse];
+    const expected = [...chapter.map(r => r + 'index.html'), noticePath];
+    const directories = new Set<string>();
+    for (const path of expected) {
+      for (let parent = dirname(path); parent !== '.'; parent = dirname(parent)) directories.add(parent);
+    }
+    const seen = new Set<string>();
+    const files = new Set(expected);
+    const walk = (parent: string) => {
+      const dir = opendirSync(join(dist, parent));
+      try {
+        for (let e = dir.readSync(); e !== null; e = dir.readSync()) {
+          const path = parent ? parent + '/' + e.name : e.name;
+          if (seen.has(path) || seen.size >= files.size + directories.size ||
+              !(e.isDirectory() ? directories.has(path) :
+                e.isFile() && files.has(path))) throw new Error('Unexpected static fixture output: ' + path);
+          seen.add(path);
+          if (e.isDirectory()) walk(path);
+        }
+      } finally {
+        dir.closeSync();
+      }
+    };
+    walk('');
+    expect(seen.size).toBe(files.size + directories.size);
+
+    let total = 0;
+    const readHtml = (rel: string) => {
+      const fd = openSync(join(dist, rel), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const before = fstatSync(fd);
+        if (!before.isFile() || before.nlink !== 1 || before.size <= 0 || before.size > 16 * 1024 ||
+            (total += before.size) > 96 * 1024) throw new Error('Invalid static public fixture output envelope');
+        const buffer = Buffer.alloc(before.size + 1);
+        let size = 0;
+        for (let n = 0; size < buffer.length; size += n) {
+          n = readSync(fd, buffer, size, buffer.length - size, null);
+          if (n === 0) break;
+        }
+        const value = buffer.subarray(0, size);
+        const after = fstatSync(fd);
+        expect([after.dev, after.ino, after.size, after.mtimeMs, after.ctimeMs]).toEqual(
+          [before.dev, before.ino, before.size, before.mtimeMs, before.ctimeMs]);
+        expect(value.length).toBe(before.size);
+        const html = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value);
+        expect(html).toMatch(/^<!doctype html>/i);
+        expect(html.match(/<!doctype html>/gi)).toHaveLength(1);
+        return html;
+      } finally {
+        closeSync(fd);
+      }
+    };
+    const pages = Object.fromEntries(chapter.map(r => [r, readHtml(r + 'index.html')]));
+    const noticeHtml = readHtml(noticePath);
+    const checked = spawnSync('python3', [...bridge, '--public-ch3-container-search-readback', witness], {
+      cwd: sourceRoot, encoding: 'utf8', timeout: 3000, maxBuffer: 128 * 1024,
+      input: JSON.stringify({ envelope: data.envelope, pages }),
+    });
+    if (checked.error) throw checked.error;
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; exact seven owned search roots; no release');
+
+    const ownerless = spawnSync('python3', ['-I', '-B', '-c', checkNotice], {
+      cwd: sourceRoot, encoding: 'utf8', timeout: 3000, maxBuffer: 128 * 1024,
+      input: JSON.stringify({ path: noticePath, html: noticeHtml, expected: {
+        memberSha256: noticePin.memberSha256,
+        notice: { displayLabel: expectedNotice.number, heading: expectedNotice.heading, paragraphs: expectedNotice.paragraphs },
+      } }),
+    });
+    if (ownerless.error) throw ownerless.error;
+    expect(ownerless.status, ownerless.stderr).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
