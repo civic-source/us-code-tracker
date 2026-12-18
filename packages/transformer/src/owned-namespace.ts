@@ -64,6 +64,10 @@ function hasPublisherShapedSection(nodes: unknown[]): boolean {
 }
 
 const OPERATIVE_TYPED = new Set(['num', 'heading', 'content', 'p', 'sourceCredit', 'ref', 'date']);
+const COMPOSITE_FOREST_TYPED = new Set([...OPERATIVE_TYPED, 'subsection']);
+const COMPOSITE_NUMBERED_TYPED = new Set([...OPERATIVE_TYPED, 'chapeau', 'paragraph']);
+const NUMBERED_SMALLCAPS_TYPED = new Set([...COMPOSITE_NUMBERED_TYPED, 'inline']);
+const LETTERED_SMALLCAPS_TYPED = new Set([...COMPOSITE_FOREST_TYPED, 'inline']);
 const NOTICE_TYPED = new Set(['num', 'heading', 'notes', 'note', 'p', 'ref', 'date']);
 
 function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0, profile = NOTICE_TYPED): void {
@@ -89,9 +93,21 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 
 const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date', 'quotedContent']);
 export type TypedOwnerNamespaceScope =
-  | { profile: 'notice' | 'private-composite-owner-v1'; owner: string }
+  | { profile: 'notice'; owner: string }
+  | { profile: 'private-composite-owner-v1'; owner: string; nativeForest?: 'ordered-two-subsections-v1' | 'ordered-two-subsections-inline-v1' | 'dated-heading-chapeau-numbered-v1' | 'smallcaps-numbered-chapeau-v1' | 'smallcaps-lettered-subsections-v1' }
   | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }
   | { profile: 'partial-editorial-quotes' };
+export function compositeOwnerDirectRoles(profile: Extract<TypedOwnerNamespaceScope, {profile:'private-composite-owner-v1'}>['nativeForest']): string {
+  switch (profile) {
+    case 'dated-heading-chapeau-numbered-v1':
+      return 'num,heading,chapeau,paragraph,paragraph,sourceCredit,notes';
+    case 'smallcaps-numbered-chapeau-v1':
+      return 'num,heading,chapeau,paragraph,paragraph,paragraph,paragraph,sourceCredit,notes';
+    default:
+      return profile ? 'num,heading,subsection,subsection,sourceCredit,notes' : 'num,heading,content,sourceCredit,notes';
+  }
+}
+
 const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
 
 function editorialQuoteNamespaces(section: Element, parent: Scope): void {
@@ -154,12 +170,19 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
         case 'private-composite-owner-v1':
           if (owner === typed.owner) {
             const direct = element.children.filter((child) => getElementName(child));
-            if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',')
-                !== 'num,heading,content,sourceCredit,notes') {
+            const forest = typed.nativeForest !== undefined;
+            const numbered = typed.nativeForest === 'dated-heading-chapeau-numbered-v1';
+            const capsNumbered = typed.nativeForest === 'smallcaps-numbered-chapeau-v1';
+            const capsLettered = typed.nativeForest === 'smallcaps-lettered-subsections-v1';
+            const order = compositeOwnerDirectRoles(typed.nativeForest);
+            if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',') !== order) {
               throw new Error('Unexpected direct composite owner roles');
             }
-            validateTypedNoticeNamespace(direct.slice(0, 4), scope, 0, OPERATIVE_TYPED);
-            validateTypedNoticeNamespace(direct.slice(4), scope, 0, ORDERED_NOTES_TYPED);
+            const notesSlot = direct.length - 1;
+            const roles = capsNumbered ? NUMBERED_SMALLCAPS_TYPED : capsLettered ? LETTERED_SMALLCAPS_TYPED
+              : numbered ? COMPOSITE_NUMBERED_TYPED : forest ? COMPOSITE_FOREST_TYPED : OPERATIVE_TYPED;
+            validateTypedNoticeNamespace(direct.slice(0, notesSlot), scope, 0, roles);
+            validateTypedNoticeNamespace(direct.slice(notesSlot), scope, 0, ORDERED_NOTES_TYPED);
           }
           break;
         case 'partial-editorial-quotes':

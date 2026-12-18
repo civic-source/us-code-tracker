@@ -195,3 +195,47 @@ refused(lambda:project(statutory_model(wrong_family)),"invalid Effective Date lo
 wrong_role=statutory_model(two_dates)
 wrong_role["notes"][0]["publisherRole"]=None
 refused(lambda:project(wrong_role),"unsupported statutory Effective Date headings")
+
+# Quoted effective dates keep source reference type, inner punctuation/date,
+# and the exact outside tail. These are synthetic facts, not publisher evidence.
+quote_origin="/us/pl/120/2/s3"
+quote_core=[
+    {"kind":"locator","locator":quote_origin,"text":"Synthetic Act"},
+    {"kind":"text","text":", dated "},
+    {"kind":"date","iso":"2026-03-05","text":"March 5"},
+    {"kind":"text","text":", "},
+    {"kind":"locator","locator":"/us/stat/140/22","text":"140 Stat. 22"},
+    {"kind":"text","text":", provides: "},
+]
+quote_start=[
+    node("span",{"data-source-locator":quote_origin},txt("Synthetic Act")),txt(", dated "),
+    node("time",{"datetime":"2026-03-05"},txt("March 5")),txt(", "),
+    node("span",{"data-source-locator":"/us/stat/140/22"},txt("140 Stat. 22")),txt(", provides: "),
+]
+inner_ref={"kind":"locator","locator":"/us/usc/t3/s8","text":"section 8"}
+inner_date={"kind":"date","iso":"2026-04-07","text":"April 7"}
+inside_five=[{"kind":"text","text":"‘See "},inner_ref,{"kind":"text","text":" on "},inner_date,{"kind":"text","text":".’"}]
+inside_three=[{"kind":"text","text":"‘On "},inner_date,{"kind":"text","text":".’"}]
+def quote(atoms):
+    return {"kind":"quote","origin":quote_origin,"children":atoms}
+def expected_quote(*children):
+    return node("span",{"class":"editorial-quote","data-source-quote-origin":quote_origin},*children)
+eight=[*quote_core,quote(inside_five),{"kind":"text","text":"\n"}]
+five=expected_quote(txt("‘See "),node("span",{"data-source-locator":"/us/usc/t3/s8"},txt("section 8")),
+                    txt(" on "),node("time",{"datetime":"2026-04-07"},txt("April 7")),txt(".’"))
+need(project(statutory_model(eight))==expected_statutory_lane([*quote_start,five,txt("\n")]),
+     "quoted eight-run date or reference changed")
+tail=[{"kind":"text","text":" Effective from "},{"kind":"date","iso":"2026-05-09","text":"May 9"},
+      {"kind":"text","text":"."}]
+ten=[*quote_core,quote(inside_three),*tail]
+three=expected_quote(txt("‘On "),node("time",{"datetime":"2026-04-07"},txt("April 7")),txt(".’"))
+time_tail=[txt(" Effective from "),node("time",{"datetime":"2026-05-09"},txt("May 9")),txt(".")]
+need(project(statutory_model(ten))==expected_statutory_lane([*quote_start,three,*time_tail]),
+     "quoted ten-run inner and outside dates changed")
+for bad_quote, reason in (
+    ([*eight[:-1],{"kind":"text","text":" "}],"outside newline"),
+    ([*eight[:6],{**eight[6],"origin":"/us/pl/120/2/s4"},eight[-1]],"invalid Effective Date quote"),
+    ([*quote_core, quote(inside_three),eight[-1]],"invalid Effective Date quote"),
+    ([*quote_core, quote(inside_five),*tail],"invalid Effective Date quote"),
+):
+    refused(lambda:project(statutory_model(bad_quote)),reason)

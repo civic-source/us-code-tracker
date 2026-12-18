@@ -86,9 +86,10 @@ def mixed_notes_lane(model):
             attrs["data-note-role"]="crossHeading"
             heading=node("b",{},heading)
         else:
-            need(type(paragraph) is list and len(paragraph)==len(runs[i])
+            patterns = (runs[i], ("text","date",*runs[i])) if i == 4 else (runs[i],)
+            need(type(paragraph) is list and len(paragraph) in tuple(map(len, patterns))
                  and all(type(a) is dict for a in paragraph)
-                 and tuple(a.get("kind") for a in paragraph)==runs[i],"invalid mixed Notes atom sequence")
+                 and tuple(a.get("kind") for a in paragraph) in patterns,"invalid mixed Notes atom sequence")
             families=iter(locator_kinds[i])
             for a in paragraph:
                 leaf=text(a.get("text"))

@@ -382,3 +382,146 @@ except ValueError as exc:
 else:
     raise AssertionError("accepted caller-supplied grant object")
 print("refused externally encoded grant; legacy standalone and mixed title remain parse-only",flush=True)
+
+# Nine runs on the final Effective Date role; existing seven-run composition
+# above is the independent old control. Keep added date and original date distinct.
+native_nine = copy.deepcopy(model_notes)
+native_nine["notes"][-1]["paragraph"][:0] = [t("Published "),d("May 1, 2026","2026-05-01")]
+nine_ctx,nine_cap=copy.deepcopy((ctx,cap))
+nine_content=nine_cap["bodies"][leaf_routes[1]]["content"]
+nine_lane=nine_content[2]
+nine_lane["children"][1]["children"][-1]["children"][1]["children"][:0] = [
+    text("Published "),n("time",{"datetime":"2026-05-01"},text("May 1, 2026"))]
+nine_ctx["owners"][0]["bodySha256"]=digest(wire(nine_content))
+nine_rr,nine_mm=evidence(native_nine)
+for obj in (nine_cap,nine_ctx):
+    obj["mixedOwnedNotes"]["expectedNotesLaneSha256"]=digest(wire(nine_lane))
+    obj["mixedOwnedNotes"]["sourceNotesModelSha256"]=digest(nine_mm)
+nine_ctx["mixedOwnedNotes"]["sourceNotesReceiptSha256"]=digest(nine_rr)
+nine_cap["contextSha256"]=digest(wire(nine_ctx))
+need(apply_case(mixed_title(nine_ctx,nine_cap,nine_rr,nine_mm))==
+     {"roles":roles,"orderedEdges":mixed_edges,"searchEligible":False,"releaseEligible":False},
+     "nine-run mixed title graph differs or becomes eligible")
+# Coherently pin a same-visible mutation: change only the new date's ISO in
+# the capsule markup; original source evidence remains independently intact.
+fake_ctx,fake_cap=copy.deepcopy((nine_ctx,nine_cap))
+fake_content=fake_cap["bodies"][leaf_routes[1]]["content"]
+fake_lane=fake_content[2]
+fake_lane["children"][1]["children"][-1]["children"][1]["children"][1]["attrs"]["datetime"]="2026-05-02"
+fake_ctx["owners"][0]["bodySha256"]=digest(wire(fake_content))
+for obj in (fake_ctx,fake_cap):
+    obj["mixedOwnedNotes"]["expectedNotesLaneSha256"]=digest(wire(fake_lane))
+fake_cap["contextSha256"]=digest(wire(fake_ctx))
+try:
+    apply_case(mixed_title(fake_ctx,fake_cap,nine_rr,nine_mm))
+except ValueError as exc:
+    need("full native source Notes lane differs"==str(exc),str(exc))
+else:
+    raise AssertionError("accepted same-visible repinned mixed date identity")
+
+# Append after the existing mixed-title fixture. Reuses its exact pre-validated
+# synthetic mixed+legacy title and expected graph. Never writes a stage.
+nine_params = mixed_title(nine_ctx,nine_cap,nine_rr,nine_mm)
+candidate, title_authority_pin, title_authority_raw, title_children = nine_params
+nine_grant = g["admitted_source_notes"](nine_cap,nine_ctx,nine_rr,digest(nine_rr),nine_mm)
+need(apply_case(nine_params)=={"roles":roles,"orderedEdges":mixed_edges,"searchEligible":False,"releaseEligible":False},
+     "exact title parse no longer precedes prepare")
+# Separate independently authored full-root specimen. The compact parsed root
+# is only an identity/pin witness, not enough content to present.
+def rt(v):
+    return {"kind":"text","text":v}
+def ref(href,v):
+    return {"kind":"ref","href":href,"text":v}
+structured_root={"route":title_route,"owner":None,"heading":"SYNTHETIC TITLE",
+    "source":{k:authority[k] for k in ("edition","memberSha256","titleId","titleIdentifier")},
+    "directNotes":[
+        {"id":ident(100),"topic":"enacting","sourceSlot":2,"paragraph":[rt("Enacted by "),ref("/us/act/2025-01-02/ch1/s1","Synthetic Act"),
+                                                       rt(", "),ref("/us/stat/139/1","139 Stat. 1")]},
+        {"id":ident(101),"topic":"miscellaneous","sourceSlot":3,"paragraph":[rt("Current through\u2000synthetic edition")]},
+    ],
+    "content":{"id":ident(102),"notes":[
+        {"id":ident(103),"topic":"editorialNotes","role":"crossHeading","heading":"Editorial Notes"},
+        {"id":ident(104),"topic":"amendments","role":None,"heading":"Amendments","paragraphs":[[rt("Synthetic amendment.")]]},
+        {"id":ident(105),"topic":"miscellaneous","role":None,"heading":"Crosswalk","paragraphs":[[rt("Synthetic crosswalk.")]],
+         "table":{"id":ident(106),"headers":["Claim","Sources","Disposition"],
+                  "rows":[[[rt("One")],[ref("/us/pl/120/2","Synthetic Act"),rt(" and "),
+                                      ref("/us/stat/140/1","140 Stat. 1")],[rt("No disposition")]]]}},
+        {"id":ident(107),"topic":"statutoryNotes","role":"crossHeading","heading":"Statutory Notes and Related Subsidiaries"},
+        {"id":ident(108),"topic":"codification","role":None,"heading":"Codification","paragraphs":[[rt("Synthetic codification.")]]},
+        {"id":ident(109),"topic":"repeals","role":None,"heading":"Repeals","paragraphs":[[rt("Synthetic repeals.")]]},
+    ]}}
+# Proposed single authority for app preparation, detached from title packet,
+# binding both the exact parsed graph and the complete root payload ahead of
+# byte snapshot. These specimen pins are never publisher authority.
+presentation={"schema":"usct.private-reader-title-preparation-authority/v1",
+              "compositionSha256":digest(candidate),"compositionAuthoritySha256":title_authority_pin,
+              "rootPresentationSha256":digest(wire(structured_root)),"roles":roles,"orderedEdges":mixed_edges}
+presentation_raw=wire(presentation)
+presentation_pin=digest(presentation_raw)
+print("synthetic full root presentation SHA-256",presentation["rootPresentationSha256"],flush=True)
+print("synthetic app preparation authority SHA-256",presentation_pin,flush=True)
+
+def title_prepare(raw, root_presentation):
+    prepare=g["prepare_title_payloads"]
+    return prepare(raw,digest(raw),title_authority_raw,title_authority_pin,title_children,
+                   wire(root_presentation),presentation_raw,presentation_pin)
+
+prepared=title_prepare(candidate,structured_root)
+# Prospective pure stage projection, not published output or existing route claim.
+need(prepared["roles"]==roles and prepared["orderedEdges"]==mixed_edges,
+     "title prepare omitted ownerless root, child placement or reciprocal edges")
+need(prepared["stageEligible"] is False and prepared["searchEligible"] is False and prepared["releaseEligible"] is False,
+     "prepare cannot confer search or release")
+need(set(prepared["ownerInputs"]) == set(leaf_routes) and set(prepared["browseInputs"]) == {title_route,*chapter_routes},
+     "prepared concrete route rows differ")
+need(prepared["browseInputs"][title_route]["input"]["content"]==structured_root["content"]
+     and prepared["browseInputs"][title_route]["directNotes"]==structured_root["directNotes"]
+     and prepared["browseInputs"][title_route]["parent"] is None,
+     "full ownerless root presentation did not survive")
+need(all(prepared["browseInputs"][chapter]["parent"] == {"route":title_route,"label":"Title 3"}
+         for chapter in chapter_routes), "missing prepared source-parent link")
+need(prepared["chapterFrames"][chapter_routes[0]]["grant"] is None
+     and prepared["chapterFrames"][chapter_routes[1]]["grant"]==nine_grant
+     and prepared["chapterFrames"][chapter_routes[1]]["declaration"]==nine_cap["mixedOwnedNotes"]
+     and [prepared["ownerInputs"][r]["chapter"] for r in leaf_routes]==list(chapter_routes)
+     and prepared["ownerInputs"][leaf_routes[1]]["input"]==nine_cap["bodies"][leaf_routes[1]],
+     "projection lost/rebound existing child frame or did not preserve child input")
+print("full in-memory title roles, root Notes, parent links and existing chapter frames verified",flush=True)
+wrong_root=copy.deepcopy(structured_root)
+wrong_root["directNotes"][0]["paragraph"][1]["href"]="/us/act/2025-01-02/ch1/s2"
+for raw_candidate, full_root, label in (
+    (candidate,root,"abbreviated source root"),
+    (candidate,wrong_root,"same-display changed direct Note locator"),
+    (wire({**json.loads(candidate),"orderedEdges":[edge for edge in mixed_edges if edge[:2]!=[chapter_routes[1],title_route]]}),
+     structured_root,"missing reciprocal chapter parent backlink"),
+):
+    try:
+        title_prepare(raw_candidate,full_root)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("prepared "+label)
+
+wrong_role=copy.deepcopy(structured_root)
+wrong_role["directNotes"][0]["topic"]="operative"
+repinned=wire({**presentation,"rootPresentationSha256":digest(wire(wrong_role))})
+try:
+    g["prepare_title_payloads"](candidate,digest(candidate),title_authority_raw,title_authority_pin,title_children,
+                                wire(wrong_role),repinned,digest(repinned))
+except ValueError as exc:
+    need(str(exc)=="wrong ordered ownerless direct title Notes",str(exc))
+else:
+    raise AssertionError("same-visible ownerless source role promoted with refreshed synthetic pins")
+print("coherently repinned source role rejected; no stage/search/release",flush=True)
+
+bad_locator=copy.deepcopy(structured_root)
+bad_locator["directNotes"][0]["paragraph"][1]["href"]="/us/stat/139/1"
+same_display_pin=wire({**presentation,"rootPresentationSha256":digest(wire(bad_locator))})
+try:
+    g["prepare_title_payloads"](candidate,digest(candidate),title_authority_raw,title_authority_pin,title_children,
+                                wire(bad_locator),same_display_pin,digest(same_display_pin))
+except ValueError as exc:
+    need(str(exc)=="invalid inert direct title Note locator",str(exc))
+else:
+    raise AssertionError("coherently repinned wrong direct Note locator family")
+print("coherently repinned malformed direct locator rejected",flush=True)

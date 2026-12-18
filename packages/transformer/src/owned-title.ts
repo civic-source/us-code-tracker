@@ -5,7 +5,7 @@ import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { projectMixedOrderedNotesChildren, projectOrderedNotesChildren, type CandidateNotes } from './candidate-typed-notes.js';
 import { parseUslmXml } from './parser.js';
-import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
+import { assertOwnerNamespaces, compositeOwnerDirectRoles, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
 type Element = ReturnType<typeof findElements>[number];
@@ -410,7 +410,8 @@ export function traceOwnedTitleAdmission(
     const typedEditorialQuotes: QuoteOwnerProjection[] = [];
     const typedOperatives: TypedOperative[] = [];
     let typedNotice: TypedNotice | undefined;
-    const scope: TypedOwnerNamespaceScope | undefined = composite ? { profile: 'private-composite-owner-v1', owner: composite.owner }
+    const scope: TypedOwnerNamespaceScope | undefined = composite ? { profile: 'private-composite-owner-v1', owner: composite.owner,
+      ...(composite.nativeForest ? { nativeForest: composite.nativeForest.profile } : {}) }
       : noticeReceipt ? { profile: 'notice', owner: noticeReceipt.owner }
       : operativeReceipts ? { profile: 'operative', owners: new Set(operativeReceipts.keys()) }
       : notePins ? { profile: 'complete-ordered-notes', owners: new Set(notePins.keys()) }
@@ -725,14 +726,31 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
 }
 
 
+type NativeOperativeInline = 'date' | 'ref';
+type NativeNumberedBodyRole = 'plain' | 'date';
+type SmallCapsNumberedBodyRole = 'plain' | 'ref';
+type CompositeNativeForest =
+  | { profile: 'ordered-two-subsections-v1'; publisherIds: [string, string] }
+  | { profile: 'ordered-two-subsections-inline-v1'; publisherIds: [string, string]; inlineRoles: [NativeOperativeInline, NativeOperativeInline] }
+  | { profile: 'dated-heading-chapeau-numbered-v1'; publisherIds: [string, string]; paragraphRoles: [NativeNumberedBodyRole, NativeNumberedBodyRole] }
+  | { profile: 'smallcaps-lettered-subsections-v1'; publisherIds: [string, string] }
+  | { profile: 'smallcaps-numbered-chapeau-v1'; publisherIds: [string, string, string, string];
+      paragraphRoles: [SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole] };
+type CompositeNativeNode = {
+  attrs: Record<string, string>; children: CompositeNativeNode[]; position: number[];
+  qname: string; tail: string | null; text: string | null;
+};
+type CompositeOperative = NoticeAtom[] | { profile: CompositeNativeForest['profile']; roots: CompositeNativeNode[] };
+
 type CompositeExpected = {
   owner: string; identifier: string; ancestors: unknown[]; path: string;
   operativeSha256: string; creditSha256: string; notesSha256: string;
+  nativeForest?: CompositeNativeForest;
   mixed?: { profile: 'two-publication-mixed-notes-v1'; creditArtifactSha256: string; expectedNotesLaneSha256: string };
 };
 type CompositeOwner = {
   profile: 'private-composite-owner-v1'; owner: string; identifier: string; path: string;
-  operative: NoticeAtom[]; credit: { id: string; atoms: NoticeAtom[] }; notes: CompleteNotes;
+  operative: CompositeOperative; credit: { id: string; atoms: NoticeAtom[] }; notes: CompleteNotes;
   candidateOnly: true; releaseEligible: false; stageEligible: false;
   mixed?: CompositeExpected['mixed'];
 };
@@ -745,8 +763,56 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
   const parsed: unknown = JSON.parse(pair.json);
   if (JSON.stringify(parsed) !== pair.json) throw new Error('Invalid canonical composite owner receipt');
   const hasMixed = parsed !== null && typeof parsed === 'object' && Object.hasOwn(parsed, 'mixed');
+  const hasForest = parsed !== null && typeof parsed === 'object' && Object.hasOwn(parsed, 'nativeForest');
+  if (hasMixed && hasForest) throw new Error('Separate typed composite role extensions required');
   const r = exactObject(parsed, ['schema','edition','sourceSha256','inventorySha256','owner','identifier','ancestors','path',
-    'operativeSha256','creditSha256','notesSha256', ...(hasMixed ? ['mixed'] : [])]);
+    'operativeSha256','creditSha256','notesSha256', ...(hasMixed ? ['mixed'] : []), ...(hasForest ? ['nativeForest'] : [])]);
+  let nativeForest: CompositeNativeForest | undefined;
+  if (hasForest) {
+    const profile = r.nativeForest !== null && typeof r.nativeForest === 'object' && 'profile' in r.nativeForest
+      ? r.nativeForest.profile : undefined;
+    const inline = profile === 'ordered-two-subsections-inline-v1';
+    const numbered = profile === 'dated-heading-chapeau-numbered-v1';
+    const capsNumbered = profile === 'smallcaps-numbered-chapeau-v1';
+    const capsLettered = profile === 'smallcaps-lettered-subsections-v1';
+    const v = exactObject(r.nativeForest, ['profile','publisherIds',
+      ...(inline ? ['inlineRoles'] : (numbered || capsNumbered) ? ['paragraphRoles'] : [])]);
+    const ids = v.publisherIds;
+    const validId = (id: unknown): id is string => typeof id === 'string' && completeNoteId.test(id) && id !== r.owner;
+    if ((!inline && !numbered && !capsNumbered && !capsLettered && profile !== 'ordered-two-subsections-v1')
+        || !Array.isArray(ids) || ids.length !== (capsNumbered ? 4 : 2) || new Set(ids).size !== ids.length
+        || !validId(ids[0]) || !validId(ids[1])) {
+      throw new Error('Unsupported independently pinned native subsection identities');
+    }
+    if (inline) {
+      const roles = v.inlineRoles;
+      const isRole = (v: unknown): v is NativeOperativeInline => v === 'date' || v === 'ref';
+      if (!Array.isArray(roles) || roles.length !== 2 || !isRole(roles[0]) || !isRole(roles[1])) {
+        throw new Error('Unsupported independently pinned native subsection inline roles');
+      }
+      nativeForest = { profile: 'ordered-two-subsections-inline-v1', publisherIds: [ids[0], ids[1]],
+        inlineRoles: [roles[0], roles[1]] };
+    } else if (numbered) {
+      const roles = v.paragraphRoles;
+      const isRole = (v: unknown): v is NativeNumberedBodyRole => v === 'plain' || v === 'date';
+      if (!Array.isArray(roles) || roles.length !== 2 || !isRole(roles[0]) || !isRole(roles[1]) || roles[0] === roles[1]) {
+        throw new Error('Unsupported independently pinned native numbered paragraph roles');
+      }
+      nativeForest = { profile: 'dated-heading-chapeau-numbered-v1', publisherIds: [ids[0], ids[1]],
+        paragraphRoles: [roles[0], roles[1]] };
+    } else if (capsNumbered) {
+      const roles = v.paragraphRoles;
+      const isRole = (v: unknown): v is SmallCapsNumberedBodyRole => v === 'plain' || v === 'ref';
+      if (!validId(ids[2]) || !validId(ids[3]) || !Array.isArray(roles) || roles.length !== 4
+          || !isRole(roles[0]) || !isRole(roles[1]) || !isRole(roles[2]) || !isRole(roles[3])
+          || roles.filter(role => role === 'ref').length !== 1) {
+        throw new Error('Unsupported independently pinned smallcaps numbered paragraph roles');
+      }
+      nativeForest = { profile: 'smallcaps-numbered-chapeau-v1', publisherIds: [ids[0], ids[1], ids[2], ids[3]],
+        paragraphRoles: [roles[0], roles[1], roles[2], roles[3]] };
+    } else nativeForest = { profile: capsLettered ? 'smallcaps-lettered-subsections-v1' : 'ordered-two-subsections-v1',
+      publisherIds: [ids[0], ids[1]] };
+  }
   let mixed: CompositeExpected['mixed'];
   if (hasMixed) {
     const m = exactObject(r.mixed, ['profile','creditArtifactSha256','expectedNotesLaneSha256']);
@@ -769,37 +835,191 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
       || typeof notesSha256 !== 'string' || !SHA256.test(notesSha256)) {
     throw new Error('Unsupported composite receipt scope');
   }
-  return { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256, ...(mixed ? {mixed} : {}) };
+  return { owner, identifier, ancestors, path, operativeSha256, creditSha256, notesSha256,
+    ...(mixed ? {mixed} : {}), ...(nativeForest ? {nativeForest} : {}) };
+}
+
+
+// Existing sourceTitle owns parsing/namespace authentication. This projection never reparses XML.
+function compositeNativeForest(root: Element, identifier: string, expected: CompositeNativeForest): CompositeNativeNode[] {
+  const uslm = '{http://xml.house.gov/schemas/uslm/1.0}';
+  const xmlSpace = /^[\t\r\n ]*$/;
+  const lex = (tokens: readonly unknown[], onlySpace: boolean): string | null => {
+    if (tokens.length === 0) return null;
+    const values = tokens.map(textToken);
+    if (values.some(value => value === undefined)) throw new Error('Unexpected native subsection lexical token');
+    const text = values.join('');
+    if (Buffer.byteLength(text) > 8192 || (onlySpace && !xmlSpace.test(text))) {
+      throw new Error('Unexpected native subsection structural text');
+    }
+    return text;
+  };
+  const slots = (element: Element, onlySpace = true) => {
+    const children = element.children;
+    const edges = children.flatMap((child, index) => {
+      const tag = getElementName(child);
+      return tag ? [{tag,index,el:one([child],tag)}] : [];
+    });
+    const lead = lex(children.slice(0, edges[0]?.index), onlySpace);
+    const items = edges.map((edge,i) => ({...edge,
+      tail:lex(children.slice(edge.index + 1, edges[i + 1]?.index), onlySpace)}));
+    return {lead,items};
+  };
+  const attributes = (el: Element, expectedKeys: string): Record<string, string> => {
+    const keys = Object.keys(el.attrs).sort();
+    if (keys.join(',') !== expectedKeys) throw new Error('Unexpected native subsection source attributes');
+    return Object.fromEntries(keys.map(k => [k.slice(2), el.attrs[k]!]));
+  };
+  const inlineContent = (element: Element, role: NativeOperativeInline, position: number[], trailing: boolean) => {
+    const inline = slots(element, false);
+    const leaf = inline.items[0];
+    if (inline.items.length !== 1 || !leaf || leaf.tag !== role || !inline.lead?.trim()
+        || (trailing ? !leaf.tail : leaf.tail !== null)) {
+      throw new Error('Native subsection inline role or lexical placement differs');
+    }
+    const atoms = noticeAtoms(element, [role]);
+    const [prefix, atom, suffix] = atoms;
+    if (atoms.length !== (trailing ? 3 : 2) || prefix?.kind !== 'text' || prefix.text !== inline.lead
+        || (trailing && (suffix?.kind !== 'text' || suffix.text !== leaf.tail)) || !atom || atom.kind === 'text'
+        || Buffer.byteLength(atom.text) > 8192) {
+      throw new Error('Native subsection inline atom or literal tail differs');
+    }
+    if (atom.kind === 'inert-locator' && !/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(atom.locator)) {
+      throw new Error('Unsupported native subsection inert locator');
+    }
+    const child: CompositeNativeNode = {
+      attrs: atom.kind === 'date' ? {date:atom.date} : {href:atom.locator},
+      children:[], position:[...position,0], qname:uslm+role, tail:leaf.tail, text:atom.text,
+    };
+    return {text:inline.lead, children:[child]};
+  };
+  const scope = slots(root);
+  const dated = expected.profile === 'dated-heading-chapeau-numbered-v1';
+  const capsNumbered = expected.profile === 'smallcaps-numbered-chapeau-v1';
+  const caps = capsNumbered || expected.profile === 'smallcaps-lettered-subsections-v1';
+  const numbered = dated || capsNumbered;
+  const smallCapsHeading = (element: Element, slot: number, tail: string | null): CompositeNativeNode => {
+    const headingAttrs = attributes(element,'');
+    const heading = slots(element,false);
+    const leaf = heading.items[0];
+    if (heading.lead !== ' ' || tail !== null || heading.items.length !== 1 || !leaf
+        || leaf.tag !== 'inline' || leaf.tail !== '.—') {
+      throw new Error('Unsupported native smallcaps heading placement or literal tails');
+    }
+    const attrs = attributes(leaf.el,'@_class');
+    const text = lex(leaf.el.children,false);
+    if (attrs.class !== 'small-caps' || !text?.trim()) throw new Error('Unsupported native smallcaps heading class or label');
+    return {attrs:headingAttrs,children:[{attrs,children:[],position:[slot,1,0],qname:uslm+'inline',tail:leaf.tail,text}],
+      position:[slot,1],qname:uslm+'heading',tail,text:heading.lead};
+  };
+  const branches = (capsNumbered ? ['1','2','3','4'] : dated ? ['1','2'] : ['a','b']).map((label,i) => {
+    const slot = (numbered ? 3 : 2)+i;
+    const kind = numbered ? 'paragraph' : 'subsection';
+    const edge = scope.items[slot];
+    if (!edge || edge.tag !== kind) throw new Error('Expected ordered native subsection source placement');
+    const a = attributes(edge.el, '@_class,@_id,@_identifier,@_style');
+    if (a.id !== expected.publisherIds[i] || a.identifier !== identifier + '/' + label
+        || a.class !== (numbered ? 'indent1' : 'indent0') || a.style !== (numbered ? '-uslm-lc:I12' : '-uslm-lc:I11')) {
+      throw new Error('Native subsection identity or numbered position differs');
+    }
+    const branch = slots(edge.el);
+    const num = branch.items[0];
+    const heading = caps ? branch.items[1] : undefined;
+    const bodySlot = caps ? 2 : 1;
+    const body = branch.items[bodySlot];
+    if (branch.items.length !== bodySlot + 1 || !num || !body || num.tag !== 'num' || body.tag !== 'content'
+        || (caps && heading?.tag !== 'heading')) {
+      throw new Error(caps ? 'Native smallcaps branch requires ordered num, heading and content'
+        : 'Native subsection requires ordered num and content');
+    }
+    const numAttrs = attributes(num.el, '@_value');
+    const numText = lex(num.el.children, false);
+    const bodyAttrs = attributes(body.el, '');
+    const inlineRole = expected.profile === 'ordered-two-subsections-inline-v1' ? expected.inlineRoles[i]
+      : dated && expected.paragraphRoles[i] === 'date' ? 'date'
+      : capsNumbered && expected.paragraphRoles[i] === 'ref' ? 'ref' : undefined;
+    const bodyValue = inlineRole
+      ? inlineContent(body.el,inlineRole,[slot,bodySlot],true)
+      : {text:lex(body.el.children,false),children:[]};
+    if (numAttrs.value !== label || numText !== '(' + label + ')' || !bodyValue.text?.trim()) {
+      throw new Error('Native subsection original label or body differs');
+    }
+    return {
+      attrs:a, children:[
+        {attrs:numAttrs,children:[],position:[slot,0],qname:uslm+'num',tail:num.tail,text:numText},
+        ...(heading ? [smallCapsHeading(heading.el,slot,heading.tail)] : []),
+        {attrs:bodyAttrs,children:bodyValue.children,position:[slot,bodySlot],qname:uslm+'content',tail:body.tail,text:bodyValue.text},
+      ], position:[slot],qname:uslm+kind,tail:edge.tail,text:branch.lead,
+    };
+  });
+  if (!numbered && !caps) return branches;
+  const heading = scope.items[1];
+  const chapeau = scope.items[2];
+  if (!heading || heading.tag !== 'heading') throw new Error('Expected native owner heading');
+  const headingAttrs = attributes(heading.el,'');
+  const headingBody = dated ? inlineContent(heading.el,'date',[1],false)
+    : {text:lex(heading.el.children,false),children:[]};
+  if (!headingBody.text?.trim()) throw new Error('Expected original native owner heading literal');
+  const top = {attrs:headingAttrs,children:headingBody.children,position:[1],qname:uslm+'heading',tail:heading.tail,text:headingBody.text};
+  if (!numbered) return [top,...branches];
+  if (!chapeau || chapeau.tag !== 'chapeau') throw new Error('Expected original native chapeau');
+  const chapeauAttrs = attributes(chapeau.el,'@_class,@_style');
+  if (chapeauAttrs.class !== 'indent0' || chapeauAttrs.style !== '-uslm-lc:I11') {
+    throw new Error('Unexpected native chapeau source attributes');
+  }
+  const chapeauBody = dated ? inlineContent(chapeau.el,'date',[2],true)
+    : {text:lex(chapeau.el.children,false),children:[]};
+  if (!chapeauBody.text?.trim()) throw new Error('Expected original native chapeau literal');
+  return [
+    top,
+    {attrs:chapeauAttrs,children:chapeauBody.children,position:[2],qname:uslm+'chapeau',tail:chapeau.tail,text:chapeauBody.text},
+    ...branches,
+  ];
 }
 
 function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: OwnedTitleOptions,
   path: string | null, expected: CompositeExpected): CompositeOwner {
+  const forest = expected.nativeForest;
+  const required = compositeOwnerDirectRoles(forest?.profile);
   if (path !== expected.path || owner.identifier !== expected.identifier || owner.publisherId !== expected.owner
       || JSON.stringify(entry.ancestors) !== JSON.stringify(expected.ancestors)
-      || directNoticeChildren(entry.element).join() !== 'num,heading,content,sourceCredit,notes') {
+      || directNoticeChildren(entry.element).join() !== required) {
     throw new Error('Composite owner identity or direct roles differ');
   }
-  const content = one(entry.element.children, 'content');
   const creditNode = one(entry.element.children, 'sourceCredit');
-  const paragraph = one(content.children, 'p');
   const id = creditNode.attrs['@_id'] ?? '';
-  if (Object.keys(content.attrs).length || directNoticeChildren(content).join() !== 'p'
-      || Object.keys(paragraph.attrs).sort().join() !== '@_class,@_style'
-      || paragraph.attrs['@_class'] !== 'indent0' || paragraph.attrs['@_style'] !== '-uslm-lc:I11'
-      || Object.keys(creditNode.attrs).join() !== '@_id' || !completeNoteId.test(id)) {
+  if (Object.keys(creditNode.attrs).join() !== '@_id' || !completeNoteId.test(id)) {
     throw new Error('Unsupported composite source role envelope');
   }
-  const operativeRoles = paragraph.children.flatMap(c => {
-    const kind = getElementName(c);
-    return kind ? [kind] : [];
-  }).join();
-  if (operativeRoles !== '' && operativeRoles !== 'date' && operativeRoles !== 'ref') {
-    throw new Error('Unsupported composite operative inline role');
+  let operative: CompositeOperative;
+  let exactOperative: boolean;
+  if (forest) {
+    operative = { profile: forest.profile, roots: compositeNativeForest(entry.element, owner.identifier, forest) };
+    exactOperative = true;
+  } else {
+    const content = one(entry.element.children, 'content');
+    const paragraph = one(content.children, 'p');
+    if (Object.keys(content.attrs).length || directNoticeChildren(content).join() !== 'p'
+        || Object.keys(paragraph.attrs).sort().join() !== '@_class,@_style'
+        || paragraph.attrs['@_class'] !== 'indent0' || paragraph.attrs['@_style'] !== '-uslm-lc:I11') {
+      throw new Error('Unsupported composite source role envelope');
+    }
+    const operativeRoles = paragraph.children.flatMap(c => {
+      const kind = getElementName(c);
+      return kind ? [kind] : [];
+    }).join();
+    if (operativeRoles !== '' && operativeRoles !== 'date' && operativeRoles !== 'ref') {
+      throw new Error('Unsupported composite operative inline role');
+    }
+    operative = noticeAtoms(paragraph, operativeRoles === '' ? [] : [operativeRoles]);
+    const inline = operative[1];
+    const exactInline = operativeRoles === 'date' ? inline?.kind === 'date'
+      : inline?.kind === 'inert-locator' && /^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(inline.locator);
+    exactOperative = (operativeRoles === ''
+      ? operative.length === 1 && operative[0]?.kind === 'text' && operative[0].text.trim().length > 0
+      : operative.length === 3 && operative[0]?.kind === 'text' && exactInline && operative[2]?.kind === 'text')
+      && !operative.some(atom => Buffer.byteLength(atom.text) > 8192);
   }
-  const operative = noticeAtoms(paragraph, operativeRoles === '' ? [] : [operativeRoles]);
-  const inline = operative[1];
-  const exactInline = operativeRoles === 'date' ? inline?.kind === 'date'
-    : inline?.kind === 'inert-locator' && /^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(inline.locator);
   const credit = { id, atoms: noticeAtoms(creditNode, expected.mixed
     ? ['ref','date','ref','ref','date','ref'] : ['ref','date','ref']) };
   if (expected.mixed) {
@@ -811,12 +1031,9 @@ function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: 
       ...identity, atomArtifactSha256:expected.mixed.creditArtifactSha256,
     });
   }
-  const exactOperative = operativeRoles === ''
-    ? operative.length === 1 && operative[0]?.kind === 'text' && operative[0].text.trim().length > 0
-    : operative.length === 3 && operative[0]?.kind === 'text' && exactInline && operative[2]?.kind === 'text';
-  if (!exactOperative || operative.some(atom => Buffer.byteLength(atom.text) > 8192)
+  if (!exactOperative
       || credit.atoms.length !== (expected.mixed ? 13 : 7) || credit.atoms.some(atom => Buffer.byteLength(atom.text) > 512)
-      || orderedNotesDigest(JSON.stringify(operative)) !== expected.operativeSha256
+      || orderedNotesDigest(JSON.stringify(Array.isArray(operative) ? operative : operative.roots)) !== expected.operativeSha256
       || orderedNotesDigest(JSON.stringify(credit)) !== expected.creditSha256) {
     throw new Error('Independent composite operative or Credit roles differ');
   }
