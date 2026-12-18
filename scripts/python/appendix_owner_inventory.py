@@ -58,7 +58,7 @@ def metadata(node, loc):
     }
 
 
-def owners(node, loc, parents, records):
+def owners(node, loc, parents, records, *, native_selected=None):
     for n, child in enumerate(node, 1):
         kind = role(child.tag)
         path = locator(loc, n)
@@ -74,13 +74,16 @@ def owners(node, loc, parents, records):
             if not row["publisherId"] or any(key.rsplit("}", 1)[-1] in {"id", "identifier", "status"} and key.startswith("{") for key in child.attrib):
                 raise ValueError(f"Missing or qualified source-owner identity at {path}")
             records.append(row)
+            if native_selected is not None and row["publisherId"] in native_selected:
+                require_native(native_selected[row["publisherId"]] is None, "repeated native owner selection")
+                native_selected[row["publisherId"]] = (row, child)
         elif kind in CONTAINERS:
-            owners(child, path, [*parents, metadata(child, path)], records)
+            owners(child, path, [*parents, metadata(child, path)], records, native_selected=native_selected)
         elif any(x.tag.rsplit("}", 1)[-1] in ROLES for x in child.iter()):
             raise ValueError(f"Unqualified appendix owner container at {path}")
 
 
-def read_member(name, raw, pin):
+def _read_member(name, raw, pin, *, native_selected=None):
     title, size, digest, required = pin
     if size > MAX_MEMBER or len(raw) != size or sha(raw) != digest:
         raise ValueError(f"Wrong size/digest for appendix member {name}")
@@ -101,7 +104,7 @@ def read_member(name, raw, pin):
         raise ValueError(f"Wrong appendix number: {name}")
     app_path = locator("/*", list(root).index(app) + 1)
     rows = []
-    owners(app, app_path, [], rows)
+    owners(app, app_path, [], rows, native_selected=native_selected)
     counts = {}
     seen = set()
     for record in rows:
@@ -126,7 +129,126 @@ def read_member(name, raw, pin):
             raise ValueError("Missing publisher notice paragraphs")
         result["notice"] = {"role": "document-notice", "locator": app_path,
                             "displayLabel": text(number), "heading": text(heading), "paragraphs": paragraphs}
-    return result
+    return result, (metadata(app, app_path) if native_selected is not None else None)
+
+
+def read_member(name, raw, pin):
+    return _read_member(name, raw, pin)[0]
+
+
+
+# Private optional input boundary. No default call site, CLI, file I/O or release role.
+_NATIVE_BATCH_PIN = "e80101afee3224e42583148382e1f4f585e8501491a3a65f45251bde7a7564a9"
+_NATIVE_WIRE = "sorted-compact-utf8-no-lf-reduced-ancestry-owner-exterior-tail-excluded-v1"
+_NATIVE_COHORT_PIN = "e4e26b1a24000112cd22267b436529feb0e5b8e6703f725769599464f609d13d"
+_NATIVE_SOURCE_CENSUS = "6b6958c9b221b2c3cc168f7a55b94b3ba173ade9dca957af7e6691dc7c784a8c"
+_NATIVE_REGISTRY = "0709f9cbf5fc2fb34cae4b43928b64f33dfe8f9628117f53fb40f840b3fcd868"
+_NATIVE_SHA = re.compile(r"[0-9a-f]{64}")
+_NATIVE_OWNER = re.compile(r"id[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
+def require_native(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _native_wire(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def _unique_source_pairs(pairs):
+    obj = dict(pairs)
+    require_native(len(obj) == len(pairs), "duplicate native batch key")
+    return obj
+
+
+def _native_batch(raw, expected_pin):
+    require_native(type(raw) is bytes and 0 < len(raw) <= 16 * 1024 and
+                   expected_pin == _NATIVE_BATCH_PIN and sha(raw) == expected_pin, "wrong detached native batch")
+    batch = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_source_pairs)
+    require_native(type(batch) is dict and _native_wire(batch) == raw and
+        set(batch) == {"schema", "edition", "member", "memberBytes", "memberSha256", "censusSha256",
+                       "registrySha256", "routeListSha256", "nativeWire", "historicHeld",
+                       "typedAdmission", "candidateOnly", "releaseEligible", "rows"} and
+        batch["schema"] == "usct.appendix-native-observation-digests/v1" and batch["edition"] == "Online@119-154" and
+        batch["member"] == "usc18a.xml" and batch["memberBytes"] == PINS["usc18a.xml"][1] and
+        batch["memberSha256"] == PINS["usc18a.xml"][2] and batch["censusSha256"] == _NATIVE_SOURCE_CENSUS and
+        batch["registrySha256"] == _NATIVE_REGISTRY and batch["routeListSha256"] == _NATIVE_COHORT_PIN and
+        batch["nativeWire"] == _NATIVE_WIRE and batch["historicHeld"] == 50 and
+        batch["typedAdmission"] is False and batch["candidateOnly"] is True and batch["releaseEligible"] is False,
+        "wrong detached native batch scope")
+    rows = batch["rows"]
+    require_native(type(rows) is list and len(rows) == 27, "wrong detached native owner count")
+    for row in rows:
+        require_native(type(row) is dict and set(row) == {"owner", "route", "nativeObservationSha256"} and
+                       type(row["owner"]) is str and _NATIVE_OWNER.fullmatch(row["owner"]) and
+                       type(row["route"]) is str and re.fullmatch(
+                           r"appendix/pl-119-154/title-18a/criminal-procedure/rule-[a-z0-9-]+/index\.html", row["route"]) and
+                       type(row["nativeObservationSha256"]) is str and
+                       _NATIVE_SHA.fullmatch(row["nativeObservationSha256"]), "wrong detached native row")
+    ordered = [[row["owner"], row["route"]] for row in rows]
+    require_native(len({row[0] for row in ordered}) == len({row[1] for row in ordered}) == 27 and
+                   sha(_native_wire(ordered)) == _NATIVE_COHORT_PIN, "wrong detached native cohort")
+    return rows
+
+
+def _native_observation(owner_row, node, appendix, budget):
+    parents = [appendix, *owner_row["parents"], owner_row]
+    require_native([row["role"] for row in parents] == ["appendix", "courtRules", "title", "courtRule"] and
+        parents[0]["identifier"] == "/us/usc/t18a" and
+        parents[1]["identifier"] == "/us/usc/t18a/courtRules/Crim" and
+        all(type(row["publisherId"]) is str and _NATIVE_OWNER.fullmatch(row["publisherId"]) and
+            type(row["identifier"]) is str and row["identifier"] for row in parents),
+        "wrong native court-rule ancestry")
+    ordinal = [int(value) for value in re.findall(r"/\*\[([1-9][0-9]*)\]", owner_row["locator"])]
+    require_native(len(ordinal) == 4 and [row["locator"] for row in parents] ==
+                   ["/*" + "".join(f"/*[{n}]" for n in ordinal[:i]) for i in range(1, 5)],
+                   "wrong native court-rule ordinal")
+    reduced = [{"qname": NS + row["role"], "attrs": {"id": row["publisherId"], "identifier": row["identifier"]}}
+               for row in parents]
+
+    def native(item, depth=0):
+        budget[0] += 1
+        require_native(depth <= 63 and budget[0] <= 100_000 and type(item.tag) is str, "native tree cap")
+        require_native(len(item.attrib) <= 64 and sum(len(k)+len(v) for k,v in item.attrib.items()) <= 8192,
+                       "native attribute cap")
+        # Exterior owner tail is deliberately excluded by the independent wire.
+        # Every descendant tail and all direct text stay byte-for-byte UTF-8.
+        tail = None if depth == 0 else item.tail
+        budget[1] += len((item.text or "").encode("utf-8")) + len((tail or "").encode("utf-8"))
+        require_native(budget[1] <= 512 * 1024, "native text cap")
+        return {"qname": item.tag, "attrs": dict(item.attrib), "text": item.text, "tail": tail,
+                "children": [native(child, depth + 1) for child in item]}
+
+    raw = _native_wire({"admitted": False, "ancestry": reduced, "ordinal": ordinal, "owner": native(node)})
+    require_native(0 < len(raw) <= 256 * 1024, "native observation byte cap")
+    return raw
+
+
+def prepare_pinned_native_court_rules(raw_member, independent_batch_raw, *, expected_batch_sha256):
+    """Pure retained bytes only. Candidate evidence, not typed admission or permission to save/serve."""
+    expected = _native_batch(independent_batch_raw, expected_batch_sha256)
+    require_native(type(raw_member) is bytes, "expected bounded immutable raw member")
+    selected = dict.fromkeys(row["owner"] for row in expected)
+    # Existing size/hash/metadata and complete 104-owner source inventory run
+    # first, in the same ElementTree parse. Only selected node references retained.
+    document, appendix = _read_member("usc18a.xml", raw_member, PINS["usc18a.xml"], native_selected=selected)
+    source_order = [row["publisherId"] for row in document["owners"] if row["publisherId"] in selected]
+    require_native(appendix is not None and source_order == list(selected) and
+                   all(v is not None for v in selected.values()), "wrong selected native owner roster")
+
+    budget = [0, 0]
+    total = 0
+    prepared = []
+    for row in expected:
+        metadata_row, item = selected[row["owner"]]
+        observed = _native_observation(metadata_row, item, appendix, budget)
+        total += len(observed)
+        require_native(total <= 2 * 1024 * 1024 and sha(observed) == row["nativeObservationSha256"],
+                       "pinned native observation mismatch: " + row["owner"])
+        prepared.append((row["owner"], row["route"], observed))
+    return tuple(prepared)
 
 
 def appendix_members(archive):
