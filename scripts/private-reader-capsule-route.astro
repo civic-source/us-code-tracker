@@ -31,6 +31,7 @@ const frame = chapterMixed ? 'capsule-chapter-statute-v1' : capsule.schema === "
   ? "capsule-lettered-statute-v1" : capsule.schema === "usct.private-reader-chapter-capsule/v1"
   ? "capsule-chapter-statute-v1" : "capsule-statute-v1";
 if (Object.hasOwn(input, 'sourceNotesWrapper')) throw new Error('Untrusted source Notes prop');
+if (Object.hasOwn(input, 'sourceDatedHeading')) throw new Error('Untrusted source dated-heading prop');
 const installed = stagedNotes as SourceNotesGrant | {
   schema: 'usct.private-chapter-paired-notes-grants/v1'; grants: Record<string, SourceNotesGrant>;
 } | null;

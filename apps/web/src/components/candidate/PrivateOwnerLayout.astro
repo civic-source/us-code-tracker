@@ -27,6 +27,9 @@ type Props = {
   readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1' | 'capsule-single-private-owner-v1';
   selected: Entry;
   sourceNotesWrapper?: Readonly<{ token: symbol; position: number; wrapper: unknown }>;
+  /** Installed only by an independently verified private caller, never from capsule props. */
+  sourceDatedHeading?: Readonly<{ edition: string; route: string; owner: string; identifier: string;
+    memberSha256: string; bookmark: string; lead: string; iso: string; literal: string; followingTail: '\n' }>;
   content: Content[];
   /** A trusted caller must supply the independently admitted route/owner map. */
   approvedRoutes: Readonly<Record<string, ApprovedEntry>>;
@@ -47,7 +50,9 @@ const sourceNotesRequested = Object.hasOwn(props, 'sourceNotesWrapper');
 if (singleFrame && (!sourceNotesRequested || !safeKeys(approvedRoutes, route))) {
   throw new Error('Single private owner requires its exact installed Notes and owner scope');
 }
-if (!safeKeys(props, sourceNotesRequested ? frameKeys + ',sourceNotesWrapper' : frameKeys)) {
+const sourceDatedHeadingRequested = Object.hasOwn(props, 'sourceDatedHeading');
+if (!safeKeys(props, frameKeys + (sourceDatedHeadingRequested ? ',sourceDatedHeading' : '')
+    + (sourceNotesRequested ? ',sourceNotesWrapper' : ''))) {
   throw new Error('Unexpected candidate layout props');
 }
 const chapterFrame = props.readerFrame === 'capsule-chapter-statute-v1';
@@ -284,6 +289,39 @@ type Lane = { structural: boolean; editorial: boolean; heading: boolean; body: b
   tag?: string; editorialRole?: 'credit' | 'notes'; directLane?: 'credit' | 'notes' };
 const rootLane: Lane = { structural: true, editorial: false, heading: false, body: false, anchor: false };
 const inlineHeading = new Set(['a', 'span', 'em', 'strong', 'b', 'i']);
+let installedHeadingTime: unknown;
+if (sourceDatedHeadingRequested) {
+  const role = props.sourceDatedHeading;
+  const heading = content[0];
+  const bodyTail = content[1];
+  const fail = () => { throw new Error('Unproved candidate native dated heading'); };
+  if (!chapterFrame || !role || !safeKeys(role, 'bookmark,edition,followingTail,identifier,iso,lead,literal,memberSha256,owner,route')
+      || role.route !== route || role.edition !== edition || role.owner !== selected.owner
+      || role.identifier !== selected.identifier || role.memberSha256 !== selected.memberSha256
+      || typeof role.bookmark !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(role.bookmark)
+      || typeof role.lead !== 'string' || typeof role.literal !== 'string'
+      || !role.lead.trim() || !role.literal.trim() || role.lead + role.literal !== selected.label
+      || typeof role.iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(role.iso)
+      || !Number.isFinite(Date.parse(role.iso))
+      || new Date(role.iso).toISOString().slice(0, 10) !== role.iso || role.followingTail !== '\n'
+      || !heading || !('tag' in heading) || heading.tag !== 'h1' || !safeKeys(heading, 'attrs,children,tag')
+      || !safeKeys(heading.attrs, 'id') || heading.attrs.id !== role.bookmark
+      || !Array.isArray(heading.children) || heading.children.length !== 2
+      || !bodyTail || !('text' in bodyTail) || !safeKeys(bodyTail, 'text')
+      || bodyTail.text !== role.followingTail) {
+    throw new Error('Unproved candidate native dated heading');
+  }
+  const [lead, time] = heading.children;
+  if (!lead || !('text' in lead) || !safeKeys(lead, 'text') || lead.text !== role.lead
+      || !time || !('tag' in time) || time.tag !== 'time' || !safeKeys(time, 'attrs,children,tag')
+      || !safeKeys(time.attrs, 'datetime') || time.attrs.datetime !== role.iso
+      || !Array.isArray(time.children) || time.children.length !== 1) {
+    throw new Error('Unproved candidate native dated heading');
+  }
+  const literal = time.children[0];
+  if (!literal || !('text' in literal) || !safeKeys(literal, 'text') || literal.text !== role.literal) fail();
+  installedHeadingTime = time;
+}
 function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
   if (!Array.isArray(nodes) || depth > 10) throw new Error('Candidate content depth limit');
   for (const node of nodes) {
@@ -348,7 +386,9 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
       headingCount++;
       if (!lane.structural || editorial) throw new Error('Expected one nonempty root-owned heading');
     }
-    if (lane.heading && !inlineHeading.has(node.tag)) throw new Error('Unsupported candidate heading structure');
+    if (lane.heading && !inlineHeading.has(node.tag) && !(lane.tag === 'h1' && node === installedHeadingTime)) {
+      throw new Error('Unsupported candidate heading structure');
+    }
     if (node.tag === 'a' && (lane.anchor || !Object.hasOwn(node.attrs, 'href') || !node.attrs.href)) {
       throw new Error('Candidate anchor requires a target and cannot nest');
     }
