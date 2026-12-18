@@ -505,20 +505,22 @@ it('keeps numeric and opted-in literal Title 27 lettered layout modes disjoint',
   ]);
 });
 
-const { literal, numeric, lettered, regular, malformedRoutes } = title27CapsuleFixture();
-const schemas = ['usct.private-reader-shard-capsule/v1', 'usct.private-reader-lettered-capsule/v1'] as const;
-const cliCases: Array<[string, string, string, unknown, boolean, RegExp]> = [
-  ['numeric schema default', schemas[0], numeric, regular, false, /inaccessible private input/],
-  ['literal schema opted in', schemas[1], literal, lettered, true, /inaccessible private input/],
-  ['numeric schema with opt-in', schemas[0], numeric, regular, true, /not an admitted dry capsule/],
-  ['literal schema without opt-in', schemas[1], literal, lettered, false, /not an admitted dry capsule/],
-  ['numeric route in literal schema', schemas[1], numeric, regular, true, /unapproved capsule route or edition/],
-  ['array route in literal schema', schemas[1], literal, { ...lettered, route: [literal] }, true, /unapproved capsule route or edition/],
-  ...malformedRoutes.map((row): [string, string, string, unknown, boolean, RegExp] =>
-    [`malformed literal route ${row.route}`, schemas[1], row.route, row, true, /unapproved capsule route or edition/]),
-];
+const title27CliCases = ((): Array<[string, string, string, unknown, boolean, RegExp]> => {
+  const { literal, numeric, lettered, regular, malformedRoutes } = title27CapsuleFixture();
+  const schemas = ['usct.private-reader-shard-capsule/v1', 'usct.private-reader-lettered-capsule/v1'] as const;
+  return [
+    ['numeric schema default', schemas[0], numeric, regular, false, /inaccessible private input/],
+    ['literal schema opted in', schemas[1], literal, lettered, true, /inaccessible private input/],
+    ['numeric schema with opt-in', schemas[0], numeric, regular, true, /not an admitted dry capsule/],
+    ['literal schema without opt-in', schemas[1], literal, lettered, false, /not an admitted dry capsule/],
+    ['numeric route in literal schema', schemas[1], numeric, regular, true, /unapproved capsule route or edition/],
+    ['array route in literal schema', schemas[1], literal, { ...lettered, route: [literal] }, true, /unapproved capsule route or edition/],
+    ...malformedRoutes.map((row): [string, string, string, unknown, boolean, RegExp] =>
+      [`malformed literal route ${row.route}`, schemas[1], row.route, row, true, /unapproved capsule route or edition/]),
+  ];
+})();
 
-it.each(cliCases)('keeps Title 27 CLI modes disjoint: %s', (_name, schema, route, row, optedIn, diagnostic) => {
+it.each(title27CliCases)('keeps Title 27 CLI modes disjoint: %s', (_name, schema, route, row, optedIn, diagnostic) => {
   // Run the actual launcher to its pin/schema/coordinate gate, with no writable build directory.
   const cli = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const context = 'a'.repeat(64);
