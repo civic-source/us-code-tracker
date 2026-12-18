@@ -301,6 +301,107 @@ describe('parseReleasePoints', () => {
   });
 });
 
+describe('current OLRC release with one explicit exclusion', () => {
+  // Synthetic contract, not a reconstruction of the current official HTML.
+  const fixture = `
+    <div><h2>Earlier release points</h2>
+      <a href="download/119-154.html">Public Law 119-154 (December 2, 2026)</a>
+      <a href="download/119-102not101.html">Public Law 119-102not101 (July 12, 2026), except 119-101</a>
+      <a href="/download/releasepoints/us/pl/119/154/xml_usc18a@119-154.zip">Prior ZIP</a>
+    </div>
+    <!-- <div><h2>Current Release Point</h2><h3 class="releasepointinformation">Public Law 119-200</h3></div> -->
+    <script>const decoy = '<a href="/download/releasepoints/us/pl/119/162/xml_usc18a@119-162.zip">decoy</a>';</script>
+    <section>
+      <h2>Current Release Point</h2>
+      <h3 class="releasepointinformation">Public Law 119-162</h3>
+      <p class="releasepointdescription">All files are current through Public Law 119-162 (December 12, 2026), except for PL 119-155.</p>
+      <a href="/download/releasepoints/us/pl/119/162not155/xml_uscAll%40119-162not155.zip">Archive</a>
+      <a href="releasepoints/us/pl/119/162not155/xml_usc18a@119-162not155.zip">18A</a>
+      <a href="releasepoints/us/pl/119/162not155/xml_usc01@119-162not155.zip">1</a>
+      <a href="releasepoints/us/pl/119/162not155/xml_usc18a%40119-162not155.zip">18A duplicate spelling</a>
+    </section>`;
+  it('binds the same current date, exclusion and exact ZIP identities without coalescing prior editions', () => {
+    expect(parseCurrentRelease(fixture)).toEqual({congress:'119',law:'162not155',
+      publicLaw:'PL 119-162not155',dateET:'2026-12-12T00:00:00.000Z'});
+    expect(parseReleasePoints(fixture).map(p => [p.title,p.releaseSegment,p.publicLaw,p.dateET,p.uslmUrl])).toEqual([
+      ['01','119/162not155','PL 119-162not155','2026-12-12T00:00:00.000Z',
+        'https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_usc01@119-162not155.zip'],
+      ['18a','119/162not155','PL 119-162not155','2026-12-12T00:00:00.000Z',
+        'https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_usc18a@119-162not155.zip'],
+    ]);
+    expect(parsePriorReleasePoints(fixture).map(p => p.law)).toEqual(['102not101','154']);
+  });
+
+  it('leaves an ordinary active release intact despite actual prior exclusions and inert decoys', () => {
+    const exclusion = fixture.slice(fixture.indexOf('    <section>'));
+    const prior = '<a href="download/119-102not101.html">Public Law 119-102not101 (July 12, 2026), except 119-101</a>';
+    const ordinary = `<section><h2>Current Release Point</h2>
+      <h3 class="releasepointinformation">Public Law 119-154 (December 2, 2026)</h3>
+      <a href="/download/releasepoints/us/pl/119/154/xml_usc18a@119-154.zip">Current 18A</a>
+    </section>`;
+    const html = '<html><head>' + exclusion + '</head><body>' + prior +
+      '<!--' + exclusion + '-->' + '<script>const decoy=' + JSON.stringify(exclusion) + ';</script>' +
+      '<svg><path/>' + exclusion + '</svg><math>' + exclusion + '</math><details>' + exclusion +
+      '</details><template>' + exclusion + '</template>' + ordinary + '</body></html>';
+    expect(parsePriorReleasePoints(prior).map(p => p.law)).toEqual(['102not101']);
+    expect(parseCurrentRelease(html)).toEqual({congress:'119',law:'154',publicLaw:'PL 119-154',
+      dateET:'2026-12-02T00:00:00.000Z'});
+    expect(parseReleasePoints(html).map(p => [p.publicLaw,p.uslmUrl])).toEqual([
+      ['PL 119-154','https://uscode.house.gov/download/releasepoints/us/pl/119/154/xml_usc18a@119-154.zip'],
+    ]);
+  });
+
+  it('refuses unhinted wrapped current exclusions instead of using ordinary ZIPs', () => {
+    const ordinary = `<section><h2>Current Release Point</h2>
+      <h3 class="releasepointinformation">Public Law 119-154 (December 2, 2026)</h3>
+      <p class="releasepointdescription">All files are current through Public Law 119-154 (December 2, 2026).</p>
+      <a href="/download/releasepoints/us/pl/119/154/xml_usc18a@119-154.zip">Current 18A</a>
+    </section>`;
+    expect(parseCurrentRelease(ordinary)?.law).toBe('154');
+    expect(parseReleasePoints(ordinary)).toHaveLength(1);
+    const wrapped = ordinary.replace('2026).</p>', '2026), <strong>except for</strong> PL 119-155.</p>');
+    expect(parseCurrentRelease(wrapped)).toBeUndefined();
+    expect(parseReleasePoints(wrapped)).toEqual([]);
+    for (const malformed of [
+      ordinary.replace('>Current Release Point</h2>', '><span>Current Release Point</span></h2>'),
+      wrapped.replace('<p class="releasepointdescription">', '<div><p class="releasepointdescription">').replace('</p>', '</p></div>'),
+      wrapped.replace('class="releasepointdescription"', 'class="other-role"'),
+      ordinary.replace(/<p class="releasepointdescription">[^<]+<\/p>/, ', except for PL 119-155.'),
+    ]) {
+      expect(parseCurrentRelease(malformed)).toBeUndefined();
+      expect(parseReleasePoints(malformed)).toEqual([]);
+    }
+  });
+
+  it('does not use date/label/href from a decoy or ambiguous current exclusion group', () => {
+    const clearCurrent = fixture.slice(0,fixture.indexOf('    <section>')) +
+      '<!--' + fixture.slice(fixture.indexOf('    <section>')) + '-->';
+    const rejected = [
+      clearCurrent,
+      '<h3 class="releasepointinformation">Public Law 119-162not155</h3>',
+      fixture.replace('<section>', '<section hidden>'),
+      fixture.replace('December 12, 2026','February 30, 2026'),
+      fixture.replace('except for PL 119-155','except for PL 119-156'),
+      fixture.replace('except for PL 119-155','except for PL 119-155 and PL 119-156'),
+      fixture.replace('xml_usc18a@119-162not155.zip','xml_usc18a@119-162.zip'),
+      fixture.replace('<p class="releasepointdescription">','<p class="releasepointdescription" class="conflict">'),
+      fixture.replace('releasepoints/us/pl/119/162not155/xml_usc18a@',
+        'https://evil.example/download/releasepoints/us/pl/119/162not155/xml_usc18a@'),
+      fixture.replace('/download/releasepoints/us/pl/119/162not155/xml_uscAll%40',
+        'http://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll%40'),
+      fixture.replace('/download/releasepoints/us/pl/119/162not155/xml_uscAll%40',
+        '//uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll%40'),
+      fixture.replace('/162not155/xml_usc01@','/162/xml_usc01@'),
+      fixture.replace('<p class="releasepointdescription">','<h3 class="releasepointinformation">Public Law 119-162</h3><p class="releasepointdescription">'),
+    ];
+    for (const html of rejected) {
+      expect(html).not.toBe(fixture);
+      expect(parseCurrentRelease(html)).toBeUndefined();
+      expect(parseReleasePoints(html)).toEqual([]);
+    }
+  });
+});
+
 // --- fetchWithRetry ---
 
 describe('fetchWithRetry', () => {
