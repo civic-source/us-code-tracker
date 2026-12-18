@@ -5,7 +5,7 @@ import { err, ok, type Result } from '@civic-source/types';
 import { buildSectionPath, generateSectionBody, SectionStatusSchema, type SectionStatus } from './markdown-generator.js';
 import { projectMixedOrderedNotesChildren, projectOrderedNotesChildren, type CandidateNotes } from './candidate-typed-notes.js';
 import { parseUslmXml } from './parser.js';
-import { assertOwnerNamespaces, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
+import { assertOwnerNamespaces, compositeOwnerDirectRoles, OWNED_CONTAINERS, OWNED_EDITORIAL, type TypedOwnerNamespaceScope } from './owned-namespace.js';
 import { extractTextFromNodes, findElements, getElementName } from './xml-utils.js';
 
 type Element = ReturnType<typeof findElements>[number];
@@ -727,9 +727,15 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
 
 
 type NativeOperativeInline = 'date' | 'ref';
+type NativeNumberedBodyRole = 'plain' | 'date';
+type SmallCapsNumberedBodyRole = 'plain' | 'ref';
 type CompositeNativeForest =
   | { profile: 'ordered-two-subsections-v1'; publisherIds: [string, string] }
-  | { profile: 'ordered-two-subsections-inline-v1'; publisherIds: [string, string]; inlineRoles: [NativeOperativeInline, NativeOperativeInline] };
+  | { profile: 'ordered-two-subsections-inline-v1'; publisherIds: [string, string]; inlineRoles: [NativeOperativeInline, NativeOperativeInline] }
+  | { profile: 'dated-heading-chapeau-numbered-v1'; publisherIds: [string, string]; paragraphRoles: [NativeNumberedBodyRole, NativeNumberedBodyRole] }
+  | { profile: 'smallcaps-lettered-subsections-v1'; publisherIds: [string, string] }
+  | { profile: 'smallcaps-numbered-chapeau-v1'; publisherIds: [string, string, string, string];
+      paragraphRoles: [SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole, SmallCapsNumberedBodyRole] };
 type CompositeNativeNode = {
   attrs: Record<string, string>; children: CompositeNativeNode[]; position: number[];
   qname: string; tail: string | null; text: string | null;
@@ -763,13 +769,19 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
     'operativeSha256','creditSha256','notesSha256', ...(hasMixed ? ['mixed'] : []), ...(hasForest ? ['nativeForest'] : [])]);
   let nativeForest: CompositeNativeForest | undefined;
   if (hasForest) {
-    const inline = r.nativeForest !== null && typeof r.nativeForest === 'object'
-      && 'profile' in r.nativeForest && r.nativeForest.profile === 'ordered-two-subsections-inline-v1';
-    const v = exactObject(r.nativeForest, ['profile','publisherIds', ...(inline ? ['inlineRoles'] : [])]);
+    const profile = r.nativeForest !== null && typeof r.nativeForest === 'object' && 'profile' in r.nativeForest
+      ? r.nativeForest.profile : undefined;
+    const inline = profile === 'ordered-two-subsections-inline-v1';
+    const numbered = profile === 'dated-heading-chapeau-numbered-v1';
+    const capsNumbered = profile === 'smallcaps-numbered-chapeau-v1';
+    const capsLettered = profile === 'smallcaps-lettered-subsections-v1';
+    const v = exactObject(r.nativeForest, ['profile','publisherIds',
+      ...(inline ? ['inlineRoles'] : (numbered || capsNumbered) ? ['paragraphRoles'] : [])]);
     const ids = v.publisherIds;
-    if ((!inline && v.profile !== 'ordered-two-subsections-v1') || !Array.isArray(ids) || ids.length !== 2
-        || typeof ids[0] !== 'string' || typeof ids[1] !== 'string' || ids[0] === ids[1]
-        || !completeNoteId.test(ids[0]) || !completeNoteId.test(ids[1]) || ids.includes(r.owner)) {
+    const validId = (id: unknown): id is string => typeof id === 'string' && completeNoteId.test(id) && id !== r.owner;
+    if ((!inline && !numbered && !capsNumbered && !capsLettered && profile !== 'ordered-two-subsections-v1')
+        || !Array.isArray(ids) || ids.length !== (capsNumbered ? 4 : 2) || new Set(ids).size !== ids.length
+        || !validId(ids[0]) || !validId(ids[1])) {
       throw new Error('Unsupported independently pinned native subsection identities');
     }
     if (inline) {
@@ -780,7 +792,26 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
       }
       nativeForest = { profile: 'ordered-two-subsections-inline-v1', publisherIds: [ids[0], ids[1]],
         inlineRoles: [roles[0], roles[1]] };
-    } else nativeForest = { profile: 'ordered-two-subsections-v1', publisherIds: [ids[0], ids[1]] };
+    } else if (numbered) {
+      const roles = v.paragraphRoles;
+      const isRole = (v: unknown): v is NativeNumberedBodyRole => v === 'plain' || v === 'date';
+      if (!Array.isArray(roles) || roles.length !== 2 || !isRole(roles[0]) || !isRole(roles[1]) || roles[0] === roles[1]) {
+        throw new Error('Unsupported independently pinned native numbered paragraph roles');
+      }
+      nativeForest = { profile: 'dated-heading-chapeau-numbered-v1', publisherIds: [ids[0], ids[1]],
+        paragraphRoles: [roles[0], roles[1]] };
+    } else if (capsNumbered) {
+      const roles = v.paragraphRoles;
+      const isRole = (v: unknown): v is SmallCapsNumberedBodyRole => v === 'plain' || v === 'ref';
+      if (!validId(ids[2]) || !validId(ids[3]) || !Array.isArray(roles) || roles.length !== 4
+          || !isRole(roles[0]) || !isRole(roles[1]) || !isRole(roles[2]) || !isRole(roles[3])
+          || roles.filter(role => role === 'ref').length !== 1) {
+        throw new Error('Unsupported independently pinned smallcaps numbered paragraph roles');
+      }
+      nativeForest = { profile: 'smallcaps-numbered-chapeau-v1', publisherIds: [ids[0], ids[1], ids[2], ids[3]],
+        paragraphRoles: [roles[0], roles[1], roles[2], roles[3]] };
+    } else nativeForest = { profile: capsLettered ? 'smallcaps-lettered-subsections-v1' : 'ordered-two-subsections-v1',
+      publisherIds: [ids[0], ids[1]] };
   }
   let mixed: CompositeExpected['mixed'];
   if (hasMixed) {
@@ -810,7 +841,7 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
 
 
 // Existing sourceTitle owns parsing/namespace authentication. This projection never reparses XML.
-function compositeNativeSubsections(root: Element, identifier: string, expected: CompositeNativeForest): CompositeNativeNode[] {
+function compositeNativeForest(root: Element, identifier: string, expected: CompositeNativeForest): CompositeNativeNode[] {
   const uslm = '{http://xml.house.gov/schemas/uslm/1.0}';
   const xmlSpace = /^[\t\r\n ]*$/;
   const lex = (tokens: readonly unknown[], onlySpace: boolean): string | null => {
@@ -839,65 +870,117 @@ function compositeNativeSubsections(root: Element, identifier: string, expected:
     if (keys.join(',') !== expectedKeys) throw new Error('Unexpected native subsection source attributes');
     return Object.fromEntries(keys.map(k => [k.slice(2), el.attrs[k]!]));
   };
+  const inlineContent = (element: Element, role: NativeOperativeInline, position: number[], trailing: boolean) => {
+    const inline = slots(element, false);
+    const leaf = inline.items[0];
+    if (inline.items.length !== 1 || !leaf || leaf.tag !== role || !inline.lead?.trim()
+        || (trailing ? !leaf.tail : leaf.tail !== null)) {
+      throw new Error('Native subsection inline role or lexical placement differs');
+    }
+    const atoms = noticeAtoms(element, [role]);
+    const [prefix, atom, suffix] = atoms;
+    if (atoms.length !== (trailing ? 3 : 2) || prefix?.kind !== 'text' || prefix.text !== inline.lead
+        || (trailing && (suffix?.kind !== 'text' || suffix.text !== leaf.tail)) || !atom || atom.kind === 'text'
+        || Buffer.byteLength(atom.text) > 8192) {
+      throw new Error('Native subsection inline atom or literal tail differs');
+    }
+    if (atom.kind === 'inert-locator' && !/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(atom.locator)) {
+      throw new Error('Unsupported native subsection inert locator');
+    }
+    const child: CompositeNativeNode = {
+      attrs: atom.kind === 'date' ? {date:atom.date} : {href:atom.locator},
+      children:[], position:[...position,0], qname:uslm+role, tail:leaf.tail, text:atom.text,
+    };
+    return {text:inline.lead, children:[child]};
+  };
   const scope = slots(root);
-  return (['a','b'] as const).map((label,i) => {
-    const slot = 2+i;
+  const dated = expected.profile === 'dated-heading-chapeau-numbered-v1';
+  const capsNumbered = expected.profile === 'smallcaps-numbered-chapeau-v1';
+  const caps = capsNumbered || expected.profile === 'smallcaps-lettered-subsections-v1';
+  const numbered = dated || capsNumbered;
+  const smallCapsHeading = (element: Element, slot: number, tail: string | null): CompositeNativeNode => {
+    const headingAttrs = attributes(element,'');
+    const heading = slots(element,false);
+    const leaf = heading.items[0];
+    if (heading.lead !== ' ' || tail !== null || heading.items.length !== 1 || !leaf
+        || leaf.tag !== 'inline' || leaf.tail !== '.—') {
+      throw new Error('Unsupported native smallcaps heading placement or literal tails');
+    }
+    const attrs = attributes(leaf.el,'@_class');
+    const text = lex(leaf.el.children,false);
+    if (attrs.class !== 'small-caps' || !text?.trim()) throw new Error('Unsupported native smallcaps heading class or label');
+    return {attrs:headingAttrs,children:[{attrs,children:[],position:[slot,1,0],qname:uslm+'inline',tail:leaf.tail,text}],
+      position:[slot,1],qname:uslm+'heading',tail,text:heading.lead};
+  };
+  const branches = (capsNumbered ? ['1','2','3','4'] : dated ? ['1','2'] : ['a','b']).map((label,i) => {
+    const slot = (numbered ? 3 : 2)+i;
+    const kind = numbered ? 'paragraph' : 'subsection';
     const edge = scope.items[slot];
-    if (!edge || edge.tag !== 'subsection') throw new Error('Expected ordered native subsection source placement');
+    if (!edge || edge.tag !== kind) throw new Error('Expected ordered native subsection source placement');
     const a = attributes(edge.el, '@_class,@_id,@_identifier,@_style');
     if (a.id !== expected.publisherIds[i] || a.identifier !== identifier + '/' + label
-        || a.class !== 'indent0' || a.style !== '-uslm-lc:I11') {
+        || a.class !== (numbered ? 'indent1' : 'indent0') || a.style !== (numbered ? '-uslm-lc:I12' : '-uslm-lc:I11')) {
       throw new Error('Native subsection identity or numbered position differs');
     }
     const branch = slots(edge.el);
-    const [num,body] = branch.items;
-    if (branch.items.length !== 2 || !num || !body || num.tag !== 'num' || body.tag !== 'content') {
-      throw new Error('Native subsection requires ordered num and content');
+    const num = branch.items[0];
+    const heading = caps ? branch.items[1] : undefined;
+    const bodySlot = caps ? 2 : 1;
+    const body = branch.items[bodySlot];
+    if (branch.items.length !== bodySlot + 1 || !num || !body || num.tag !== 'num' || body.tag !== 'content'
+        || (caps && heading?.tag !== 'heading')) {
+      throw new Error(caps ? 'Native smallcaps branch requires ordered num, heading and content'
+        : 'Native subsection requires ordered num and content');
     }
     const numAttrs = attributes(num.el, '@_value');
     const numText = lex(num.el.children, false);
     const bodyAttrs = attributes(body.el, '');
-    let bodyText: string | null;
-    const bodyInline: CompositeNativeNode[] = [];
-    if (expected.profile === 'ordered-two-subsections-inline-v1') {
-      const role = expected.inlineRoles[i];
-      const inline = slots(body.el, false);
-      const leaf = inline.items[0];
-      if (inline.items.length !== 1 || !leaf || leaf.tag !== role || !inline.lead?.trim() || !leaf.tail) {
-        throw new Error('Native subsection inline role or lexical placement differs');
-      }
-      const atoms = noticeAtoms(body.el, [role]);
-      const [prefix, atom, suffix] = atoms;
-      if (atoms.length !== 3 || prefix?.kind !== 'text' || suffix?.kind !== 'text'
-          || prefix.text !== inline.lead || suffix.text !== leaf.tail || !atom || atom.kind === 'text'
-          || Buffer.byteLength(atom.text) > 8192) {
-        throw new Error('Native subsection inline atom or literal tail differs');
-      }
-      if (atom.kind === 'inert-locator' && !/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(atom.locator)) {
-        throw new Error('Unsupported native subsection inert locator');
-      }
-      bodyText = inline.lead;
-      bodyInline.push({
-        attrs: atom.kind === 'date' ? {date:atom.date} : {href:atom.locator},
-        children:[], position:[slot,1,0], qname:uslm+role, tail:leaf.tail, text:atom.text,
-      });
-    } else bodyText = lex(body.el.children, false);
-    if (numAttrs.value !== label || numText !== '(' + label + ')' || !bodyText?.trim()) {
+    const inlineRole = expected.profile === 'ordered-two-subsections-inline-v1' ? expected.inlineRoles[i]
+      : dated && expected.paragraphRoles[i] === 'date' ? 'date'
+      : capsNumbered && expected.paragraphRoles[i] === 'ref' ? 'ref' : undefined;
+    const bodyValue = inlineRole
+      ? inlineContent(body.el,inlineRole,[slot,bodySlot],true)
+      : {text:lex(body.el.children,false),children:[]};
+    if (numAttrs.value !== label || numText !== '(' + label + ')' || !bodyValue.text?.trim()) {
       throw new Error('Native subsection original label or body differs');
     }
     return {
       attrs:a, children:[
         {attrs:numAttrs,children:[],position:[slot,0],qname:uslm+'num',tail:num.tail,text:numText},
-        {attrs:bodyAttrs,children:bodyInline,position:[slot,1],qname:uslm+'content',tail:body.tail,text:bodyText},
-      ], position:[slot],qname:uslm+'subsection',tail:edge.tail,text:branch.lead,
+        ...(heading ? [smallCapsHeading(heading.el,slot,heading.tail)] : []),
+        {attrs:bodyAttrs,children:bodyValue.children,position:[slot,bodySlot],qname:uslm+'content',tail:body.tail,text:bodyValue.text},
+      ], position:[slot],qname:uslm+kind,tail:edge.tail,text:branch.lead,
     };
   });
+  if (!numbered && !caps) return branches;
+  const heading = scope.items[1];
+  const chapeau = scope.items[2];
+  if (!heading || heading.tag !== 'heading') throw new Error('Expected native owner heading');
+  const headingAttrs = attributes(heading.el,'');
+  const headingBody = dated ? inlineContent(heading.el,'date',[1],false)
+    : {text:lex(heading.el.children,false),children:[]};
+  if (!headingBody.text?.trim()) throw new Error('Expected original native owner heading literal');
+  const top = {attrs:headingAttrs,children:headingBody.children,position:[1],qname:uslm+'heading',tail:heading.tail,text:headingBody.text};
+  if (!numbered) return [top,...branches];
+  if (!chapeau || chapeau.tag !== 'chapeau') throw new Error('Expected original native chapeau');
+  const chapeauAttrs = attributes(chapeau.el,'@_class,@_style');
+  if (chapeauAttrs.class !== 'indent0' || chapeauAttrs.style !== '-uslm-lc:I11') {
+    throw new Error('Unexpected native chapeau source attributes');
+  }
+  const chapeauBody = dated ? inlineContent(chapeau.el,'date',[2],true)
+    : {text:lex(chapeau.el.children,false),children:[]};
+  if (!chapeauBody.text?.trim()) throw new Error('Expected original native chapeau literal');
+  return [
+    top,
+    {attrs:chapeauAttrs,children:chapeauBody.children,position:[2],qname:uslm+'chapeau',tail:chapeau.tail,text:chapeauBody.text},
+    ...branches,
+  ];
 }
 
 function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: OwnedTitleOptions,
   path: string | null, expected: CompositeExpected): CompositeOwner {
   const forest = expected.nativeForest;
-  const required = forest ? 'num,heading,subsection,subsection,sourceCredit,notes' : 'num,heading,content,sourceCredit,notes';
+  const required = compositeOwnerDirectRoles(forest?.profile);
   if (path !== expected.path || owner.identifier !== expected.identifier || owner.publisherId !== expected.owner
       || JSON.stringify(entry.ancestors) !== JSON.stringify(expected.ancestors)
       || directNoticeChildren(entry.element).join() !== required) {
@@ -911,7 +994,7 @@ function qualifyCompositeOwner(entry: SourceEntry, owner: SourceOwner, options: 
   let operative: CompositeOperative;
   let exactOperative: boolean;
   if (forest) {
-    operative = { profile: forest.profile, roots: compositeNativeSubsections(entry.element, owner.identifier, forest) };
+    operative = { profile: forest.profile, roots: compositeNativeForest(entry.element, owner.identifier, forest) };
     exactOperative = true;
   } else {
     const content = one(entry.element.children, 'content');
