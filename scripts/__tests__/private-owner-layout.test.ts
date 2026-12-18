@@ -11,7 +11,7 @@ import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
 import { canRunChapterNative, runChapterNative } from './ch3-50a-native-launch.js';
-import { stagedRule2Layout } from './rule2-staged-layout.js';
+import { stagedLatestRule2Layout, stagedRule2Layout } from './rule2-staged-layout.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
@@ -1407,3 +1407,69 @@ it('checks the same private static Chapter 3 and Title 50A generation', async ()
     rmSync(root, { recursive: true, force: true });
   }
 }, 45_000);
+
+it('readbacks the scoped PL 119-162 except 155 Rule 2 through the private static shell', () => {
+  const fixtures = new URL('./fixtures/genuine-olrc/', import.meta.url);
+  const pin = (name: string, bytes: number, digest: string) => {
+    const at = fileURLToPath(new URL(name, fixtures));
+    const data = readFileSync(at);
+    expect(data).toHaveLength(bytes);
+    expect(createHash('sha256').update(data).digest('hex')).toBe(digest);
+    return { at, data: data.toString('utf8') };
+  };
+  const facts = pin('rule2-latest-source-facts.json', 1609,
+    '7f520fda2d6864ecc7dd92948e463f20b7870f2e818707a02851f9aa1821ab3c');
+  const tape = pin('rule2-latest-source-tape.json', 3102,
+    '943e50e1163c4e01b76b272ee5ccad246b094e97fb97d7dcb6304a9b81162bc3');
+  const packetSha256 = '493919d73b051f4728ba329fd556b28d3bde73fadc4e74d78d013505b71f3817';
+  const packet = pin('rule2-latest-typed-evidence.json', 2912, packetSha256);
+  const routeSource = pin('rule2-latest-static-test-route.astro', 3745,
+    '31a8325d9c5b9afbb16e0e5553208d77b7fe83e26d0fb2e3adaaea4c7c2a7722');
+  const fields = JSON.parse(facts.data) as {
+    ownerId: string; parentIds: [string, string, string]; route: string;
+    roleFacts: { role: string; ids: string[] }[];
+  };
+  const native = JSON.parse(tape.data) as { directRoles: [string, Record<string, string>, string][] };
+  const label = native.directRoles[0]![2] + native.directRoles[1]![2];
+  const [creditId] = fields.roleFacts[3]!.ids;
+  const [notesWrapper, ...noteIds] = fields.roleFacts[4]!.ids;
+  expect(fields.roleFacts.map(x => x.role)).toEqual(['num','heading','content','sourceCredit','notes']);
+  expect(noteIds).toHaveLength(2);
+  const seal = {
+    contextOwner: fields.parentIds[2], creditId, expectedFieldsSha256:
+      '7f520fda2d6864ecc7dd92948e463f20b7870f2e818707a02851f9aa1821ab3c',
+    expectedTapeSha256: '943e50e1163c4e01b76b272ee5ccad246b094e97fb97d7dcb6304a9b81162bc3',
+    label, noteIds, notesWrapper, observationSha256: '8c5d01a6574eed1a03fa40749601cdff0f018a2b38d77b2412393d12cf9a0c57',
+    owner: fields.ownerId, packetBytes: 2912, packetSha256,
+  };
+  const route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';
+  expect(fields.route).toBe(route);
+  const readback = fileURLToPath(new URL('./rule2-static-readback.py', import.meta.url));
+  withOnePrivateStaticRoute(route, (_root, put) => {
+    put('src/components/candidate/PrivateRule2TestOwnerLayout.astro', stagedLatestRule2Layout(source));
+    put('src/inputs/latest-rule2-packet.json', JSON.stringify(packet.data));
+    put('src/inputs/latest-rule2-seal.json', JSON.stringify(seal));
+    put('src/pages/' + route + 'index.astro', routeSource.data);
+  }, raw => {
+    const audit = (bytes: Buffer | string) => spawnSync('python3',
+      ['-I', '-S', '-BO', readback, '--latest-source-tape', facts.at, tape.at],
+      { input: bytes, encoding: 'utf8', timeout: 2000, maxBuffer: 16 * 1024 });
+    const passed = audit(raw);
+    if (passed.error) throw passed.error;
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(passed.stderr).toBe('');
+    expect(passed.stdout).toBe('exact latest private Rule 2 source-derived physical readback; no search or release\n');
+    const html = raw.toString('utf8');
+    const changedIso = html.replace(/datetime=(["']?)(\d{4}-\d{2}-\d{2})\1/, (_whole, quote: string, iso: string) =>
+      'datetime=' + quote + (iso === '2000-01-01' ? '2000-01-02' : '2000-01-01') + quote);
+    const changedEdition = html.replace(/(name=["']?candidate-edition["']?\s+content=["']?)pl-119-162not155/, '$1pl-119-154');
+    const header = html.replace('Private candidate. Not published or accepted.', 'Wrong publisher.');
+    for (const altered of [changedIso, changedEdition, header, html.replace('<article ', '<article data-pagefind-body ')]) {
+      expect(altered).not.toBe(html);
+      const rejected = audit(altered);
+      if (rejected.error) throw rejected.error;
+      expect(rejected.status).toBe(1);
+      expect(rejected.stdout).toBe('');
+    }
+  });
+}, 28_000);
