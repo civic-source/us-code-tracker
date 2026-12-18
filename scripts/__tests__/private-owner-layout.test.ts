@@ -9,6 +9,7 @@ import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
 import { canRunChapterNative, runChapterNative } from './ch3-50a-native-launch.js';
+import { stagedRule2Layout } from './rule2-staged-layout.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
@@ -889,6 +890,63 @@ it('installs search only on seven fresh exact public Chapter 3 owner articles', 
   expect(red.stderr).toContain('search marker outside exact visible owner article');
 }, 22_000);
 
+// Shared one-route static host; the independent nine-route archive/native test below is unchanged.
+function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (path: string, bytes: string) => void) => void,
+  verify: (raw: Buffer) => void) {
+  const astro = realpathSync(new URL('node_modules/astro/', web));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'astro-one-private-static-'));
+  try {
+    const put = (path: string, bytes: string) => {
+      const dest = join(root, path);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, bytes, { flag: 'wx' });
+    };
+    put('package.json', '{"private":true,"type":"module"}');
+    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
+    put('src/components/candidate/PrivateOwnerLayout.astro', source);
+    put('src/components/ReaderStatuteBody.astro', frameSource);
+    put('src/components/candidate/ContentNodes.astro', slotSource);
+    stage(root, put);
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
+    const run = spawnSync(process.execPath, [join(astro, 'bin/astro.mjs'), 'build', '--root', root], {
+      cwd: root, encoding: 'utf8', timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024,
+      env: { PATH: process.env.PATH, HOME: root, XDG_CACHE_HOME: join(root, '.cache'), TMPDIR: root,
+        CI: 'true', ASTRO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', NPM_CONFIG_OFFLINE: 'true' },
+    });
+    if (run.error) throw run.error;
+    expect(run.status, run.stderr.slice(-1500)).toBe(0);
+    const dist = join(root, 'dist');
+    const output = readdirSync(dist, { withFileTypes: true, recursive: true });
+    expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
+    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name)))).toEqual([`${route}index.html`]);
+    const fd = openSync(join(dist, route, 'index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const before = fstatSync(fd);
+      if (!before.isFile() || before.nlink !== 1 || before.size <= 0 || before.size > 16 * 1024) {
+        throw new Error('Invalid single private HTML output');
+      }
+      const data = Buffer.alloc(before.size + 1);
+      let total = 0;
+      while (total < data.length) {
+        const count = readSync(fd, data, total, data.length - total, null);
+        if (count === 0) break;
+        total += count;
+      }
+      const after = fstatSync(fd);
+      if (total !== before.size || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+          || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) {
+        throw new Error('Single private HTML output changed during readback');
+      }
+      verify(data.subarray(0, total));
+    } finally {
+      closeSync(fd);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
@@ -904,19 +962,7 @@ it('preserves the dated owner TIME and literal LF in one final compressed Astro 
   const route = data.datedRoute;
   const grant = data.envelope.grants[route]!;
   expect(grant.position).toBe(3);
-  const astro = realpathSync(new URL('node_modules/astro/', web));
-  const root = mkdtempSync(join(tmpdir(), 'astro-dated-owner-static-'));
-  try {
-    const put = (path: string, bytes: string) => {
-      const dest = join(root, path);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, bytes, { flag: 'wx' });
-    };
-    put('package.json', '{"private":true,"type":"module"}');
-    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
-    put('src/components/candidate/PrivateOwnerLayout.astro', source);
-    put('src/components/ReaderStatuteBody.astro', frameSource);
-    put('src/components/candidate/ContentNodes.astro', slotSource);
+  withOnePrivateStaticRoute(route, (root, put) => {
     put('src/inputs/fixture.json', JSON.stringify({
       input: data.capsule.bodies[route], heading: data.envelope.datedHeadings[route], position: grant.position,
     }));
@@ -931,20 +977,8 @@ it('preserves the dated owner TIME and literal LF in one final compressed Astro 
       '---',
       '<Layout {...input} readerFrame="capsule-chapter-statute-v1" sourceDatedHeading={heading} sourceNotesWrapper={sourceNotesWrapper} />',
     ].join('\n'));
-    mkdirSync(join(root, 'node_modules'));
-    symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
-    const run = spawnSync(process.execPath, [join(astro, 'bin/astro.mjs'), 'build', '--root', root], {
-      cwd: root, encoding: 'utf8', timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024,
-      env: { PATH: process.env.PATH, HOME: root, XDG_CACHE_HOME: join(root, '.cache'), TMPDIR: root,
-        CI: 'true', ASTRO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', NPM_CONFIG_OFFLINE: 'true' },
-    });
-    if (run.error) throw run.error;
-    expect(run.status, run.stderr.slice(-1500)).toBe(0);
-    const dist = join(root, 'dist');
-    const output = readdirSync(dist, { withFileTypes: true, recursive: true });
-    expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
-    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name)))).toEqual([`${route}index.html`]);
-    const raw = readFileSync(join(dist, route, 'index.html'), 'utf8');
+  }, bytes => {
+    const raw = bytes.toString('utf8');
     const exact = (html: string) => (html.match(/<h1(?:\s|>)/g) ?? []).length === 1 &&
       html.includes('<h1 id="fixture-date">Fixture <time datetime="2026-03-05">1</time></h1>\n<p>');
     expect(exact(raw)).toBe(true);
@@ -955,10 +989,43 @@ it('preserves the dated owner TIME and literal LF in one final compressed Astro 
       expect(raw).toContain(from);
       expect(exact(raw.replace(from, to))).toBe(false);
     }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
 }, 20_000);
+
+it('renders one genuine nonindexed Appendix Rule 2 through the existing shared private owner layout', () => {
+  const route = 'appendix/pl-119-154/title-18a/criminal-procedure/rule-2/';
+  const dir = new URL('./fixtures/genuine-olrc/', import.meta.url);
+  const fixture = fileURLToPath(new URL('rule2-typed-evidence.json', dir));
+  const routeSource = readFileSync(new URL('rule2-static-test-route.astro', dir), 'utf8');
+  const packet = readFileSync(fixture, 'utf8');
+  const readback = fileURLToPath(new URL('./rule2-static-readback.py', import.meta.url));
+  withOnePrivateStaticRoute(route, (_root, put) => {
+    put('src/components/candidate/PrivateRule2TestOwnerLayout.astro', stagedRule2Layout(source));
+    put('src/inputs/rule2-typed-evidence.json', JSON.stringify(packet));
+    put('src/pages/' + route + 'index.astro', routeSource);
+  }, raw => {
+    const audit = (bytes: Buffer | string) => spawnSync('python3', ['-I', '-S', '-BO', readback, fixture], {
+      input: bytes, encoding:'utf8', timeout: 2000, maxBuffer: 16 * 1024,
+    });
+    const passed = audit(raw);
+    if (passed.error) throw passed.error;
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(passed.stdout.trim()).toBe('exact owned Appendix Rule 2 semantic DOM; lexical law/Credit/Notes; no search or release');
+    const html = raw.toString('utf8');
+    for (const [from, to] of [
+      ['2002-04-29', '2002-04-30'],
+      ['<article ', '<article data-pagefind-body '],
+      ['<main>', '<main inert>'],
+      ['noindex,nofollow', 'index,follow'],
+      ['Committee Notes on Rules—2002 Amendment', 'Committee Notes on Rules—2003 Amendment'],
+    ] as const) {
+      expect(html).toContain(from);
+      const rejected = audit(html.replace(from, to));
+      if (rejected.error) throw rejected.error;
+      expect(rejected.status).toBe(1);
+    }
+  });
+}, 28_000);
 
 it('checks the same private static Chapter 3 and Title 50A generation', async () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
