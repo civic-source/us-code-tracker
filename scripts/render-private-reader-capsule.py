@@ -645,6 +645,39 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
     return _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model)
 
 
+def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_receipt,
+                                   roster_raw, expected_roster, model_entries):
+    """Pure all-owner admission; the roster pin must come from independent scope."""
+    title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent paired Notes roster")
+    roster = title_input_object(roster_raw, "schema rows", "paired Notes roster")
+    need(capsule["schema"] == MIXED_CHAPTER_SCHEMA and context["schema"] == MIXED_AUTHORITY
+         and roster["schema"] == "usct.private-chapter-paired-notes-roster/v1"
+         and type(roster["rows"]) is list and type(model_entries) is list
+         and 1 <= len(roster["rows"]) == len(model_entries) == len(context["owners"]) <= 64,
+         "incomplete paired Notes collection")
+    chapter_browse(capsule, context)
+    fields = {"mode", "route", "owner", "identifier", "wrapper", "sourceWrapperSlot",
+              "sourceModelSha256", "bodySha256"}
+    model_by_route = {}
+    for entry in model_entries:
+        need(type(entry) is tuple and len(entry) == 2 and type(entry[0]) is str
+             and ROUTE.fullmatch(entry[0]) and entry[0] not in model_by_route
+             and type(entry[1]) is bytes and 0 < len(entry[1]) <= 8 * 1024,
+             "invalid or duplicate paired Notes model route")
+        model_by_route[entry[0]] = entry[1]
+    need(set(model_by_route) == set(capsule["bodies"]), "foreign or missing paired Notes model route")
+    for row, owner in zip(roster["rows"], context["owners"], strict=True):
+        need(type(row) is dict and row.keys() == fields
+             and all(row[k] == owner[k] for k in ("route", "owner", "identifier", "bodySha256")),
+             "wrong ordered independent paired Notes roster row")
+    return {
+        row["route"]: _admitted_source_notes(
+            capsule, context, raw_receipt, expected_receipt, model_by_route[row["route"]], paired_row=row
+        )
+        for row in roster["rows"]
+    }
+
+
 def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model, *, paired_row=None):
     """Paired rows come only from independently verified scope, not model or receipt.
 

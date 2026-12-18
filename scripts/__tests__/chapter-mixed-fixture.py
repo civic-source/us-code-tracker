@@ -302,3 +302,24 @@ refused(lambda:admit(mixed,{**mp,"bodySha256":"0"*64}),"wrong independent paired
 refused(lambda:admit(mixed,{**mp,"sourceWrapperSlot":True}),"wrong independent paired Notes row")
 refused(lambda:admit(mixed,mp,source_receipt(mixed,mixed)),"not uniquely bound")
 refused(lambda:admit(mixed,mp,source_receipt(ordinary)),"not uniquely bound")
+
+# Independently supplied expected synthetic roster, never issued from the entries under test.
+roster_value={"schema":"usct.private-chapter-paired-notes-roster/v1","rows":[op,mp]}
+roster_raw=W(roster_value)
+expected_roster=H(roster_raw)
+entries=[(routes[0],g["source_notes_model_wire"](ordinary)),(r,g["source_notes_model_wire"](mixed))]
+def admit_set(es, raw=roster_raw, pin=expected_roster):
+    return g["_admitted_paired_chapter_notes"](pc,pa,receipt,H(receipt),raw,pin,es)
+need(list(admit_set(entries).items())==[(routes[0],admit(ordinary,op)),(r,admit(mixed,mp))],
+     "paired collection changed existing placements")
+refused(lambda:admit_set(entries[:1]),"incomplete paired Notes collection")
+refused(lambda:admit_set([entries[0],entries[0]]),"duplicate paired Notes model route")
+refused(lambda:admit_set([entries[0],(r.rstrip("/"),entries[1][1])]),"invalid or duplicate")
+refused(lambda:admit_set([entries[0],(r.replace("section-2","section-3"),entries[1][1])]),
+        "foreign or missing paired Notes model route")
+refused(lambda:admit_set([(routes[0],entries[1][1]),(r,entries[0][1])]),"wrong independent paired Notes row")
+refused(lambda:admit_set(entries,roster_raw+b" "), "roster byte envelope")
+refused(lambda:admit_set(entries,roster_raw+b" ",H(roster_raw+b" ")), "invalid canonical paired Notes roster")
+for rows in ([mp,op],[op,op],[op,{**mp,"owner":op["owner"]}],[op,{**mp,"owner ":mp["owner"]}]):
+    changed=W({**roster_value,"rows":rows})
+    refused(lambda:admit_set(entries,changed,H(changed)),"wrong ordered independent paired Notes roster row")
