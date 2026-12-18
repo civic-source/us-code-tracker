@@ -205,7 +205,7 @@ def mixed_chapter_contract(capsule, source):
 def mixed_chapter_projection(model):
     relative = "scripts/private_single_owner_prepare.py"
     raw = snapshot_checkout_payloads({}, ((relative, relative),), cap=16*1024)[relative]
-    need(digest(raw) == "2fed6c998664e8eced5e808ca04bf89edc9264acd9705c45ddf7e6068b14e09e",
+    need(digest(raw) == "517cb3f0851301ba0b80bbd96963d37f4cabbc757fc0db6b5c74dcd444d0d704",
          "exact reviewed mixed Notes projector bytes required")
     scope = {"__file__":relative, "__name__":"_reviewed_private_mixed_projection"}
     exec(compile(raw,relative,"exec"),scope)
@@ -245,6 +245,262 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
             need(digest(wire(source_chapter)) == context, "exact independent mixed chapter authority bytes required")
             mixed_chapter_contract(val, source_chapter)
     return val
+
+
+def title_input_pin(value, sha, cap, label):
+    need(type(value) is bytes and 0 < len(value) <= cap and type(sha) is str
+         and SHA256.fullmatch(sha) and digest(value) == sha, f"{label} byte envelope or independent pin mismatch")
+
+def title_input_object(value, keys, label):
+    try:
+        row = json.loads(value)
+        canonical = wire(row) == value
+    except (UnicodeError, ValueError, RecursionError):
+        raise Refused(f"invalid canonical {label}") from None
+    need(canonical and type(row) is dict and row.keys() == set(keys.split()),
+         f"invalid canonical {label}")
+    return row
+
+def parse_title_composition(raw, expected, authority_raw, expected_authority, child_bytes):
+    """Verify a bounded, parse-only title graph through existing chapter verification."""
+    result, _, _, _ = _verified_title_composition(raw, expected, authority_raw, expected_authority, child_bytes)
+    return result
+
+
+def _verified_title_composition(raw, expected, authority_raw, expected_authority, child_bytes, *, additional_bytes=0):
+    def identity(value):
+        return type(value) is str and bool(re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value))
+
+    def label(value):
+        return type(value) is str and 0 < len(value.strip()) <= 240 and len(value) <= 240
+
+    title_input_pin(authority_raw, expected_authority, 32 * 1024, "title authority")
+    title_input_pin(raw, expected, 32 * 1024, "title composition")
+    authority = title_input_object(authority_raw, "schema edition memberSha256 titleId titleIdentifier rootSha256 children roles orderedEdges",
+                      "title authority")
+    packet = title_input_object(raw, "schema authoritySha256 children root orderedEdges", "title composition")
+    title = re.fullmatch(r"/us/usc/t([1-9][0-9]{0,2})", authority["titleIdentifier"]) \
+        if type(authority["titleIdentifier"]) is str else None
+    profiles = {"usct.private-reader-title-authority/v1": "usct.private-reader-title-composition/v1",
+                "usct.private-reader-title-authority/v2": "usct.private-reader-title-composition/v2"}
+    version = authority["schema"]
+    mixed_title = version == "usct.private-reader-title-authority/v2"
+    need(type(version) is str and version in profiles and packet["schema"] == profiles[version]
+         and packet["authoritySha256"] == expected_authority and title and identity(authority["titleId"]),
+         "wrong title identity or detached authority")
+    root_route = f"browse/title-{title[1]}/"
+    root = packet["root"]
+    need(type(root) is dict and root.keys() == {"route", "role", "owner", "heading", "notes"}
+         and root["route"] == root_route and root["role"] == "browse-title" and root["owner"] is None
+         and label(root["heading"]) and digest(wire(root)) == authority["rootSha256"],
+         "wrong independently pinned ownerless title root")
+    notes = root["notes"]
+    need(type(notes) is dict and notes.keys() == {"role", "id", "text"}
+         and notes["role"] == "publisher-title-direct" and identity(notes["id"])
+         and type(notes["text"]) is str and 0 < len(notes["text"].strip()) <= 4096 and len(notes["text"]) <= 4096
+         and notes["id"] != authority["titleId"], "wrong ownerless title root Notes")
+    descriptors = authority["children"]
+    need(type(descriptors) is list and 1 <= len(descriptors) <= 16 and packet["children"] == descriptors
+         and type(child_bytes) in (list, tuple) and len(child_bytes) == len(descriptors),
+         "wrong independently pinned ordered title children")
+    total = len(raw) + len(authority_raw) + additional_bytes
+    descriptor_keys = {"route", "chapterId", "contextSha256", "capsuleSha256"}
+    if mixed_title:
+        descriptor_keys.add("sourceNotes")
+    saw_mixed = False
+    for row, pair in zip(descriptors, child_bytes, strict=True):
+        need(type(row) is dict and row.keys() == descriptor_keys
+             and type(pair) in (list, tuple) and len(pair) == (4 if mixed_title else 2)
+             and type(row["route"]) is str and identity(row["chapterId"]), "invalid title child descriptor")
+        title_input_pin(pair[0], row["contextSha256"], 32 * 1024, "title child authority")
+        title_input_pin(pair[1], row["capsuleSha256"], CAP, "title child capsule")
+        total += len(pair[0]) + len(pair[1])
+        if mixed_title:
+            notes_pins = row["sourceNotes"]
+            receipt, projection = pair[2:]
+            if notes_pins is None:
+                need(receipt is None and projection is None, "unexpected legacy child source Notes evidence")
+            else:
+                need(type(notes_pins) is dict and notes_pins.keys() == {"profile", "receiptSha256", "modelSha256"}
+                     and notes_pins["profile"] == MIXED_PROFILE, "wrong title child source Notes evidence profile")
+                need(type(receipt) is bytes and type(projection) is bytes, "missing title child source Notes evidence")
+                title_input_pin(receipt, notes_pins["receiptSha256"], 64 * 1024, "title child source Notes receipt")
+                title_input_pin(projection, notes_pins["modelSha256"], 8 * 1024, "title child source Notes model")
+                total += len(receipt) + len(projection)
+                saw_mixed = True
+        need(total <= 512 * 1024, "title composition aggregate byte cap")
+    need(not mixed_title or saw_mixed, "title v2 requires mixed child source Notes evidence")
+    roles = {root_route: "browse-title"}
+    ids = {authority["titleId"], notes["id"]}
+    root_edges, chapter_edges, owner_edges = [], [], []
+    verified_children = []
+    for row, pair in zip(descriptors, child_bytes, strict=True):
+        child_authority, child_capsule = pair[:2]
+        notes_pins = row.get("sourceNotes")
+        context_keys = "schema edition memberSha256 titleId chapterId chapterIdentifier heading chapterNotes owners"
+        source = title_input_object(child_authority, context_keys + (" mixedOwnedNotes" if notes_pins is not None else ""),
+                       "title child authority")
+        chapter_schema = MIXED_AUTHORITY if notes_pins is not None else "usct.private-reader-chapter-authority/v1"
+        match = re.fullmatch(re.escape(root_route) + r"chapter-([1-9][0-9]*)/", row["route"])
+        need(match and row["route"] not in roles and row["chapterId"] not in ids
+             and source["schema"] == chapter_schema
+             and source["edition"] == authority["edition"] and source["memberSha256"] == authority["memberSha256"]
+             and source["titleId"] == authority["titleId"] and source["chapterId"] == row["chapterId"]
+             and source["chapterIdentifier"] == f"{authority['titleIdentifier']}/ch{match[1]}",
+             "wrong or duplicate title child identity")
+        try:
+            child = parse_capsule(child_capsule, row["capsuleSha256"], row["contextSha256"], source_chapter=source)
+        except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
+            raise Refused("invalid reusable title child capsule") from None
+        grant = None
+        if notes_pins is not None:
+            try:
+                grant = admitted_source_notes(child, source, pair[2], notes_pins["receiptSha256"], pair[3])
+                require_chapter_role_grant(child, grant)
+            except Refused:
+                raise
+            except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
+                raise Refused("invalid reusable title child source Notes evidence") from None
+        browse = child["browse"]
+        path = browse["route"]
+        need(path == row["route"], "title child placement differs")
+        roles[path] = "browse-chapter"
+        ids.add(row["chapterId"])
+        verified_children.append((child, grant))
+        approved = browse["approved"]["routes"]
+        root_edges.append([root_route, path, approved[path]["label"]])
+        chapter_edges.append([path, root_route, f"Title {title[1]}"])
+        for leaf in approved[path]["links"]:
+            owner = child["bodies"][leaf]["selected"]["owner"]
+            need(leaf not in roles and owner not in ids, "duplicate title child owner or route")
+            roles[leaf] = "statute"
+            ids.add(owner)
+            chapter_edges.append([path, leaf, approved[leaf]["label"]])
+            owner_edges.append([leaf, path, approved[path]["label"]])
+    edges = root_edges + chapter_edges + owner_edges
+    need(roles == authority["roles"] and edges == authority["orderedEdges"] == packet["orderedEdges"],
+         "title graph differs from independently expected roles or ordered reciprocal edges")
+    return ({"roles": roles, "orderedEdges": edges, "searchEligible": False, "releaseEligible": False},
+            authority, root, verified_children)
+
+
+def prepare_title_payloads(raw, expected, authority_raw, expected_authority, child_bytes,
+                           root_raw, prepare_raw, expected_prepare):
+    """Derive explicit route inputs in memory. The current staged routes cannot consume them yet."""
+    title_input_pin(prepare_raw, expected_prepare, 32 * 1024, "title preparation authority")
+    policy = title_input_object(prepare_raw,
+        "schema compositionSha256 compositionAuthoritySha256 rootPresentationSha256 roles orderedEdges",
+        "title preparation authority")
+    need(policy["schema"] == "usct.private-reader-title-preparation-authority/v1"
+         and (policy["compositionSha256"], policy["compositionAuthoritySha256"]) == (expected, expected_authority),
+         "title preparation authority does not bind exact composition")
+    title_input_pin(root_raw, policy["rootPresentationSha256"], 32 * 1024, "title root presentation")
+    graph, title, compact_root, children = _verified_title_composition(
+        raw, expected, authority_raw, expected_authority, child_bytes,
+        additional_bytes=len(root_raw) + len(prepare_raw))
+    need(policy["roles"] == graph["roles"] and policy["orderedEdges"] == graph["orderedEdges"],
+         "title preparation graph differs from independent authority")
+    root = title_input_object(root_raw, "route owner heading source directNotes content", "title root presentation")
+    need(root["route"] == compact_root["route"] and root["owner"] is None and root["heading"] == compact_root["heading"]
+         and root["source"] == {k: title[k] for k in ("edition", "memberSha256", "titleId", "titleIdentifier")},
+         "wrong title root presentation identity or source")
+    path = root["route"]
+    occupied = {title["titleId"]}
+    def identify(value):
+        need(type(value) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value)
+             and value not in occupied, "duplicate or invalid title source identity")
+        occupied.add(value)
+    def fields(obj, keys):
+        return type(obj) is dict and obj.keys() == set(keys.split())
+    def literal(value, cap=4096):
+        return type(value) is str and bool(value.strip()) and len(value) <= cap
+
+    browse_inputs, chapter_frames, owners = {}, {}, {}
+    chapter_rows = {}
+    for (child, grant), descriptor in zip(children, title["children"], strict=True):
+        browse = child["browse"]
+        chapter = browse["route"]
+        identify(descriptor["chapterId"])
+        chapter_frames[chapter] = {"schema": child["schema"], "declaration": child.get("mixedOwnedNotes"), "grant": grant}
+        chapter_rows[chapter] = browse["approved"]["routes"][chapter]
+        if browse["content"] is not None:
+            identify(browse["content"]["id"])
+            for note in browse["content"]["notes"]:
+                identify(note["id"])
+        parent = [edge[1:] for edge in graph["orderedEdges"] if edge[:2] == [chapter, path]]
+        need(len(parent) == 1, "missing exact reciprocal title parent backlink")
+        browse_inputs[chapter] = {"input": browse, "parent": {"route": path, "label": parent[0][1]},
+                                  "directNotes": []}
+        for route, body in child["bodies"].items():
+            identify(body["selected"]["owner"])
+            owners[route] = {"chapter": chapter, "input": body}
+
+    direct = root["directNotes"]
+    need(type(direct) is list and len(direct) == 2
+         and all(fields(note, "id topic sourceSlot paragraph") and type(note["sourceSlot"]) is int
+                 and 0 <= note["sourceSlot"] <= 63 for note in direct)
+         and [n["topic"] for n in direct] == ["enacting", "miscellaneous"]
+         and direct[0]["sourceSlot"] < direct[1]["sourceSlot"], "wrong ordered ownerless direct title Notes")
+    for note in direct:
+        identify(note["id"])
+        atoms = note["paragraph"]
+        patterns = (None, r"/us/act/[0-9]{4}-[0-9]{2}-[0-9]{2}/ch[1-9][0-9]*/s[1-9][0-9]*",
+                    None, r"/us/stat/[1-9][0-9]*/[1-9][0-9]*") if note["topic"] == "enacting" else (None,)
+        need(type(atoms) is list and len(atoms) == len(patterns), "wrong direct title Note atom order")
+        for atom, ref_pattern in zip(atoms, patterns, strict=True):
+            if ref_pattern is None:
+                need(fields(atom, "kind text") and atom["kind"] == "text" and literal(atom["text"]),
+                     "invalid direct title Note literal")
+            else:
+                need(fields(atom, "kind href text") and atom["kind"] == "ref" and literal(atom["text"])
+                     and type(atom["href"]) is str and re.fullmatch(ref_pattern, atom["href"]),
+                     "invalid inert direct title Note locator")
+
+    # Ensure the complete native crosswalk container survives. Full paragraph/atom
+    # and table-cell grammar remains the existing PrivateBrowseLayout's job.
+    content = root["content"]
+    topics = ("editorialNotes", "amendments", "miscellaneous", "statutoryNotes", "codification", "repeals")
+    need(fields(content, "id notes") and type(content["notes"]) is list
+         and len(content["notes"]) == len(topics), "incomplete title crosswalk Notes")
+    identify(content["id"])
+    for note, topic in zip(content["notes"], topics, strict=True):
+        cross_heading = topic in ("editorialNotes", "statutoryNotes")
+        keys = "id topic role heading" + ("" if cross_heading else " paragraphs")
+        need(fields(note, keys + (" table" if topic == "miscellaneous" else "")) and note["topic"] == topic
+             and note["role"] == ("crossHeading" if cross_heading else None) and literal(note["heading"], 240),
+             "wrong ordered title crosswalk Note role")
+        identify(note["id"])
+        if not cross_heading:
+            paras = note["paragraphs"]
+            need(type(paras) is list and 1 <= len(paras) <= (8 if topic == "amendments" else 1)
+                 and all(type(p) is list and 1 <= len(p) <= 32 for p in paras), "incomplete title crosswalk paragraph")
+        if topic == "miscellaneous":
+            table = note["table"]
+            need(fields(table, "id headers rows") and type(table["headers"]) is list and len(table["headers"]) == 3
+                 and all(literal(x,240) for x in table["headers"])
+                 and type(table["rows"]) is list and 1 <= len(table["rows"]) <= 32
+                 and all(type(row) is list and len(row) == 3 and
+                         all(type(cell) is list and 1 <= len(cell) <= 32 for cell in row)
+                         for row in table["rows"]), "incomplete native three-column title crosswalk")
+            identify(table["id"])
+    links = list(chapter_rows)
+    title_links = [edge[1] for edge in graph["orderedEdges"] if edge[0] == path]
+    need(links == title_links, "title chapter source order differs from independent graph")
+    approved = {"edition": title["edition"], "memberSha256": title["memberSha256"],
+                "routes": {path: {"role": "browse-title", "heading": root["heading"],
+                                  "label": f"Title {title['titleIdentifier'].split('/t')[-1]}",
+                                  "links": links, "notes": "title-crosswalk", "notesId": content["id"]},
+                           **chapter_rows}}
+    browse_inputs[path] = {"input": {"base": BASE, "edition": title["edition"], "route": path,
+                                    "approved": approved, "content": content},
+                           "parent": None, "directNotes": direct}
+    need({**dict.fromkeys(owners, "statute"),
+          **{route: ("browse-title" if route == path else "browse-chapter") for route in browse_inputs}}
+         == graph["roles"], "prepared title route roles differ")
+    projection = {**graph, "stageEligible": False, "ownerInputs": owners,
+                  "browseInputs": browse_inputs, "chapterFrames": chapter_frames}
+    need(len(wire(projection)) <= 512 * 1024, "title prepared projection byte cap")
+    return projection
 
 
 # The source projection uses producer insertion order (not capsule wire order).
@@ -294,39 +550,52 @@ def source_notes_lane(model):
                  for i in ids) and len(set(ids)) == 3, "invalid source Notes identities")
         atoms = amend["paragraph"]
         linked = ("text", "date", "text", "locator", "text", "locator", "text")
-        quoted = ("locator", "text", "date", "text", "locator", "text", "quote", "text", "date", "text")
-        need(type(atoms) is list and len(atoms) in (7, 10)
+        two_dates = ("text", "date", *linked)
+        quote_head = ("locator", "text", "date", "text", "locator", "text", "quote", "text")
+        quote_with_afterword = (*quote_head, "date", "text")
+        need(type(atoms) is list and len(atoms) in (7, 8, 9, 10)
              and all(type(a) is dict for a in atoms), "unsupported statutory Effective Date paragraph")
         kinds = tuple(a.get("kind") for a in atoms)
-        need(kinds in (linked, quoted), "unsupported statutory Effective Date atom order")
+        need(kinds in (linked, two_dates, quote_head, quote_with_afterword), "unsupported statutory Effective Date atom order")
         n = r"[1-9][0-9]*"
-        pl = rf"/us/pl/{n}/{n}/s{n}"
-        locator_patterns = iter((pl, rf"/us/usc/t{n}/s{n}") if kinds == linked else (pl, rf"/us/stat/{n}/{n}"))
-        leaves = []
-        for a in atoms:
+        pl, usc, stat = rf"/us/pl/{n}/{n}/s{n}", rf"/us/usc/t{n}/s{n}", rf"/us/stat/{n}/{n}"
+        locator_patterns = iter((pl, stat) if kinds in (quote_head, quote_with_afterword) else (pl, usc))
+
+        def literal_atom(a, locator_pattern=None):
             kind = a["kind"]
             if kind == "text":
                 need(a.keys() == {"kind", "text"}, "invalid Effective Date literal")
-                leaves.append(text(a["text"]))
-            elif kind == "date":
+                return text(a["text"])
+            if kind == "date":
                 iso = a.get("iso")
                 need(a.keys() == {"kind", "iso", "text"} and type(iso) is str
                      and date.fromisoformat(iso).isoformat() == iso, "invalid Effective Date ISO")
-                leaves.append(node("time", {"datetime": iso}, [text(a["text"])]))
-            elif kind == "locator":
-                loc = a.get("locator")
-                need(a.keys() == {"kind", "locator", "text"} and type(loc) is str
-                     and re.fullmatch(next(locator_patterns), loc), "invalid Effective Date locator")
-                leaves.append(node("span", {"data-source-locator": loc}, [text(a["text"])]))
+                return node("time", {"datetime": iso}, [text(a["text"])])
+            loc = a.get("locator")
+            need(kind == "locator" and a.keys() == {"kind", "locator", "text"} and type(loc) is str
+                 and locator_pattern is not None and re.fullmatch(locator_pattern, loc),
+                 "invalid Effective Date locator")
+            return node("span", {"data-source-locator": loc}, [text(a["text"])])
+
+        leaves = []
+        for a in atoms:
+            if a["kind"] != "quote":
+                leaves.append(literal_atom(a, next(locator_patterns) if a["kind"] == "locator" else None))
+                continue
+            parts = a.get("children")
+            need(a.keys() == {"kind", "origin", "children"}
+                 and a["origin"] == atoms[0]["locator"]
+                 and type(parts) is list and len(parts) in (1, 3, 5)
+                 and all(type(part) is dict for part in parts), "invalid Effective Date quote")
+            inside = tuple(part.get("kind") for part in parts)
+            if kinds == quote_head:
+                need(inside == ("text", "locator", "text", "date", "text")
+                     and atoms[-1] == {"kind": "text", "text": "\n"},
+                     "invalid Effective Date quote or outside newline")
             else:
-                parts = a.get("children")
-                need(a.keys() == {"kind", "origin", "children"}
-                     and a["origin"] == atoms[0]["locator"]
-                     and type(parts) is list and len(parts) == 1 and type(parts[0]) is dict
-                     and parts[0].keys() == {"kind", "text"} and parts[0]["kind"] == "text",
-                     "invalid Effective Date quote")
-                leaves.append(node("span", {"class": "editorial-quote", "data-source-quote-origin": a["origin"]},
-                                   [text(parts[0]["text"])]))
+                need(inside in (("text",), ("text", "date", "text")), "invalid Effective Date quote")
+            leaves.append(node("span", {"class": "editorial-quote", "data-source-quote-origin": a["origin"]},
+                               [literal_atom(part, usc if part["kind"] == "locator" else None) for part in parts]))
         label = heading["heading"]["text"]
         return node("div", {"data-editorial-lane": "notes", "data-pagefind-ignore": "all"}, [
             node("section", {"aria-label": label, "id": ids[0]}, [
@@ -619,17 +888,20 @@ class ChapterGraphPage(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None, mixed_note_lane=False):
+    def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None, mixed_note_lane=False,
+                 title_boundary=False, nav_count=1):
         super().__init__(convert_charrefs=True)
         self.plain_nav_labels = plain_nav_labels
         self.chapter_note_id = chapter_note_id
         self.mixed_note_lane = mixed_note_lane
+        self.title_boundary = title_boundary
         self.note_events = []
         self.note_depth = None
         self.stack = []
         self.nav = []
         self.links = []
         self.link_labels = []
+        self.link_nav = []
         self.ids = set()
         self.owners = []
         self.index = []
@@ -638,11 +910,12 @@ class ChapterGraphPage(HTMLParser):
         self.edition_markers = []
         self.robot_markers = []
         self.h1_count = 0
+        self.h1_in_reader_body = False
         self.h1 = []
         need(raw.lower().startswith(b"<!doctype html>"), "chapter output lacks standards doctype")
         self.feed(raw.decode('utf-8'))
         self.close()
-        need(not self.stack and self.mains == self.h1_count == len(self.nav) == 1,
+        need(not self.stack and self.mains == self.h1_count == 1 and len(self.nav) == nav_count,
              "unexpected chapter graph document structure")
 
     def handle_startendtag(self, tag, attrs):
@@ -653,6 +926,19 @@ class ChapterGraphPage(HTMLParser):
         a = dict(pairs)
         need(len(a) == len(pairs) and tag not in {"base", "script", "template", "noscript", "iframe",
              "svg", "math", "object", "textarea", "select", "astro-island"}, "unexpected chapter output markup")
+        if self.title_boundary:
+            # This exact title witness is asset-free. Do not reuse this denial
+            # list as a general browser or published-site security policy.
+            need(tag not in {"link", "style", "img", "picture", "source", "audio", "video", "track",
+                             "form", "input", "button", "embed", "canvas", "applet"}
+                 and not any(k.startswith("on") or k in {"src", "srcset", "srcdoc", "imagesrcset", "poster",
+                            "background", "manifest", "action", "formaction", "ping", "style", "xlink:href"}
+                            or (k == "href" and tag != "a") for k in a),
+                 "title output has active or resource surface")
+            need(not any(k.startswith("data-pagefind") and k != "data-pagefind-ignore" for k in a)
+                 and not (tag == "meta" and (a.get("name") or "").lower() == "accepted-release")
+                 and not (tag == "link" and "canonical" in (a.get("rel") or "").lower().split()),
+                 "title output has indexing or public acceptance metadata")
         if tag == "meta":
             need("http-equiv" not in a, "chapter output cannot redirect")
             marker = (a.get("name") or "").lower()
@@ -689,6 +975,9 @@ class ChapterGraphPage(HTMLParser):
         if tag == "h1":
             need("main" in nodes and not hidden, "chapter heading is not in visible main")
             self.h1_count += 1
+            if self.title_boundary:
+                self.h1_in_reader_body = len(self.reader_bodies) == 1 and any(
+                    attrs is self.reader_bodies[0] for _, attrs in self.stack)
         if tag == "nav":
             need(not hidden and nodes in (["html", "body", "header"], ["html", "body", "main"]),
                  "chapter navigation is not in its visible lane")
@@ -702,6 +991,9 @@ class ChapterGraphPage(HTMLParser):
         if a.get("id") == "current-statute-body":
             need(not hidden and tag == "div" and nodes == ["html", "body", "main", "article"],
                  "chapter body moved outside its physical owner")
+            if self.title_boundary:
+                need(len(self.owners) == 1 and self.stack[-1][1] is self.owners[0],
+                     "title statute body is not attached to exact owner article")
             self.reader_bodies.append(a)
         if "id" in a:
             need(a["id"] and a["id"] not in self.ids, "duplicate chapter document id")
@@ -709,8 +1001,12 @@ class ChapterGraphPage(HTMLParser):
         if tag == "a":
             href = a.get("href")
             need(type(href) is str and not hidden and "ping" not in a, "unexpected chapter link markup")
+            if self.title_boundary:
+                need(href == href.strip() and href.startswith((BASE, "#", "https://")),
+                     "unexpected title anchor scheme")
             need("a" not in nodes, "unexpected nested chapter links")
             self.links.append(("nav" in nodes, href))
+            self.link_nav.append(self.nav[-1] if "nav" in nodes else None)
             self.link_labels.append([])
         if tag not in self.VOID:
             self.stack.append((tag, a))
@@ -816,7 +1112,7 @@ def mixed_note_dom_events(tree):
     return note_events(out)
 
 
-def check_chapter_output(raw, route, capsule):
+def check_chapter_output(raw, route, capsule, *, title_boundary=False):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
@@ -824,7 +1120,7 @@ def check_chapter_output(raw, route, capsule):
     mixed_scope = type(mixed) is dict and mixed["route"] == route
     page = ChapterGraphPage(raw, plain_nav_labels=route == path,
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
-                            mixed_note_lane=mixed_scope)
+                            mixed_note_lane=mixed_scope, title_boundary=title_boundary)
     if mixed_scope:
         actual = note_events(page.note_events)
         expected = mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]])
@@ -872,11 +1168,71 @@ def check_chapter_output(raw, route, capsule):
          and ["".join(parts) for (in_nav, _), parts in zip(page.links, page.link_labels) if in_nav]
              == [row["navigation"]["chapterLabel"]],
          "wrong chapter-only backlink")
+    if title_boundary:
+        need(page.h1_in_reader_body, "title statute heading is not attached to exact reader body")
+        need("".join(page.h1) == source["label"], "wrong title statute owner heading")
     allowed = row["approvedRoutes"][route]["externalHrefs"]
     for in_nav, href in page.links:
         if not in_nav:
             need(href in allowed or (href.startswith("#") and href[1:] in page.ids),
                  "unclosed chapter content link")
+
+
+def check_title_graph_files(files, prepared):
+    """Read back exact private title routes and graph from captured bytes only.
+
+    This augments, but does not replace, independent source Notes and native DOM
+    verification. A success is not a stage, search, or release receipt.
+    """
+    owners, browse = prepared["ownerInputs"], prepared["browseInputs"]
+    roles = prepared["roles"]
+    expected = {route + "index.html" for route in roles}
+    need(type(files) is dict and files.keys() == expected and expected
+         and prepared["stageEligible"] is prepared["searchEligible"] is prepared["releaseEligible"] is False,
+         "wrong exact private title output path roster or role")
+    need(all(type(raw) is bytes and raw for raw in files.values())
+         and sum(map(len, files.values())) <= OUTPUT_MAX, "private title output byte cap")
+    for rel, raw in files.items():
+        route = rel.removesuffix("index.html")
+        if roles[route] == "statute":
+            owner = owners[route]
+            chapter = owner["chapter"]
+            frame = prepared["chapterFrames"][chapter]
+            child = {"schema": frame["schema"], "browse": browse[chapter]["input"], "bodies": {route: owner["input"]}}
+            if frame["declaration"] is not None and frame["declaration"]["route"] == route:
+                child["mixedOwnedNotes"] = frame["declaration"]
+            check_chapter_output(raw, route, child, title_boundary=True)
+            continue
+        row = browse[route]
+        props = row["input"]
+        title = roles[route] == "browse-title"
+        need(title or roles[route] == "browse-chapter", "unsupported title browse role")
+        approved = props["approved"]["routes"][route]
+        source_notes = props["content"]
+        note_id = source_notes["id"] if not title and source_notes is not None else None
+        page = ChapterGraphPage(raw, plain_nav_labels=True, chapter_note_id=note_id,
+                                title_boundary=True, nav_count=1 if title else 2)
+        forward = ("main", "Chapters" if title else "Sections")
+        expected_nav = [forward] if title else [("header", "Source edition browse"), forward]
+        route_edges = [edge[1:] for edge in prepared["orderedEdges"] if edge[0] == route]
+        link_nav = [forward if title or dest != row["parent"]["route"] else expected_nav[0]
+                    for dest, _ in route_edges]
+        need(page.nav == expected_nav and page.link_nav == link_nav and not page.owners and not page.reader_bodies
+             and page.edition_markers == [props["edition"]] and page.robot_markers == ["noindex,nofollow"]
+             and "".join(page.h1) == approved["heading"]
+             and page.links == [(True, BASE + dest) for dest, _ in route_edges]
+             and ["".join(parts) for parts in page.link_labels] == [label for _, label in route_edges],
+             "wrong physical title browse role, heading or reciprocal graph")
+        if note_id is not None:
+            wanted = chapter_note_events(source_notes)
+            need(note_events(page.note_events) == wanted and page.ids ==
+                 {event[2]["id"] for event in wanted if event[0] == "start" and "id" in event[2]},
+                 "wrong visible publisher chapter Notes identity, ordered atoms or scope")
+        elif not title:
+            need(not page.ids, "unexpected Notes identity on an empty chapter browse")
+    return {"files": {rel: {"bytes": len(raw), "sha256": digest(raw)} for rel, raw in sorted(files.items())},
+            "stageEligible": False, "searchEligible": False, "releaseEligible": False,
+            "completeTitleSourceReadback": False}
 
 
 def read_dist(root, capsule):
