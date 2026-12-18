@@ -342,6 +342,10 @@ physical_ordinary(ordinary_html)
 refused(lambda:physical_ordinary(ordinary_html.replace('data-pagefind-ignore="all"','data-pagefind-ignore')),
         "physical ordinary paired Notes tree differs")
 
+# Test-only in-memory transport for the exact route Astro container.
+if sys.argv[2:] == ["--container-inputs"]:
+    print(W({"capsule":pc,"grants":admit_set(entries)}).decode("utf-8"))
+
 # Explicit maintainer integration only; ordinary pnpm test does not require namespaces.
 # python3 -I -S -BO <this fixture> <absolute maintained collector> --actual-private-astro
 if sys.argv[2:] == ["--actual-private-astro"]:

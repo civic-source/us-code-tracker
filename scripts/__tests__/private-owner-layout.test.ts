@@ -56,6 +56,34 @@ for(const props of a.cases) {
  try {out.push({html:await c.renderToString(Layout,{props, request:new Request('https://candidate.invalid'+props.base+props.route)})});}
  catch(e){out.push({error:e.message});}
 }
+if (a.routeFixture) {
+ const { routeSource, capsule, grants } = a.routeFixture;
+ const routeImport = 'from "../../components/candidate/PrivateOwnerLayout.astro";';
+ const inject = (src, statement, value) => {
+   if (src.split(statement).length !== 2) throw Error('Unexpected staged route JSON import');
+   return src.replace(statement, value);
+ };
+ const layoutUrl=asModule(code);
+ const routeMetadata = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\{\s*module: \$\$module1,\s*specifier: "\.\.\/\.\.\/components\/candidate\/PrivateOwnerLayout\.astro",\s*assert: \{\}\s*\}\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+ const pairs=Object.entries(grants);
+ for (const grant of [grants, Object.fromEntries(pairs.slice(1)),
+                       {...grants, [pairs[0][0]]:null}]) {
+   const input=inject(inject(routeSource,"import capsule from '../../inputs/capsule.json';",
+                       'const capsule = '+JSON.stringify(capsule)+';'),
+                      "import stagedNotes from '../../inputs/source-notes-grant.json';",
+                      'const stagedNotes = '+JSON.stringify({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant})+';');
+   const route=await transform(input,{filename:'private-reader-capsule-route.astro',internalURL});
+   if (route.diagnostics?.length || !routeMetadata.test(route.code) || route.code.split(routeImport).length!==3
+       || (route.code.match(/^import [^\n]+/gm) ?? []).length!==3) throw Error('Unexpected staged route compiler imports');
+   const rendered=await import(asModule(strip(route.code,routeMetadata)
+     .replaceAll(routeImport,'from "'+layoutUrl+'";')+'\n// fixture '+out.length));
+   for(const {props} of rendered.getStaticPaths()) {
+     try {out.push({html:await c.renderToString(rendered.default,{props,
+                    request:new Request('https://candidate.invalid'+props.input.base+props.input.route)})});}
+     catch(e){out.push({error:e.message});}
+   }
+ }
+}
 console.log(JSON.stringify(out));
 `;
 
@@ -568,3 +596,40 @@ it.each(title27CliCases)('keeps Title 27 CLI modes disjoint: %s', (_name, schema
   expect(run.stdout).toBe('');
   expect(run.stderr).toMatch(diagnostic);
 });
+
+it('renders the exact staged paired Notes route through the Astro container', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const prep = spawnSync('python3', ['-I', '-S', '-BO', fixture, collector, '--container-inputs'], {
+    encoding: 'utf8', timeout: 4500,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const routeFixture = JSON.parse(prep.stdout.trimEnd().split('\n').at(-1)!) as {
+    capsule: { bodies: Record<string, { selected: { owner: string } }> };
+    grants: Record<string, { wrapper: string }>;
+  };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [],
+      routeFixture: { ...routeFixture, routeSource }, web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const [ordinary, mixed, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  for (const [index, rendered] of [ordinary, mixed].entries()) {
+    const [route, body] = Object.entries(routeFixture.capsule.bodies)[index]!;
+    expect(rendered?.html).toContain(`data-publisher-id="${body.selected.owner}"`);
+    expect(rendered?.html).toContain(`data-served-path="${base}${route}"`);
+    expect(rendered?.html).toContain(`id="${routeFixture.grants[route]!.wrapper}"`);
+    expect(rendered?.html).toContain('data-editorial-lane="notes" data-pagefind-ignore="all"');
+  }
+  expect(ordinary?.html).toContain('datetime="2026-03-05"');
+  expect(ordinary?.html).not.toContain('data-editorial-notes');
+  expect(mixed?.html).toContain('data-editorial-notes');
+  expect(red.map(x => x.error)).toEqual([
+    'Required independent paired Notes roster differs', 'Required independent paired Notes roster differs',
+    'Required paired Notes owner grant differs', undefined,
+  ]);
+}, 12_000);
