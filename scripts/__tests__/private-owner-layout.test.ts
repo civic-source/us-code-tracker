@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { projectCourtRuleWithCandidateBookmarks } from '../../packages/transformer/src/candidate-court-rule-bookmarks.js';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
@@ -1023,6 +1024,95 @@ it('renders one genuine nonindexed Appendix Rule 2 through the existing shared p
       const rejected = audit(html.replace(from, to));
       if (rejected.error) throw rejected.error;
       expect(rejected.status).toBe(1);
+    }
+  });
+}, 28_000);
+
+it('renders authentic candidate Appendix Rule 8 bookmarks through the existing staged owner role', () => {
+  const dir = new URL('./fixtures/genuine-olrc/', import.meta.url);
+  const witness = fileURLToPath(new URL('rule8-bookmark-candidate-witness.json', dir));
+  const expected = readFileSync(witness, 'utf8');
+  const expectedPin = 'fb6c7d9eea5a0ca1e6a15b92c092660d9f60e723a69ac6ee31279f13f51337a0';
+  const hash = (bytes: string) => createHash('sha256').update(bytes, 'utf8').digest('hex');
+  expect(Buffer.byteLength(expected)).toBe(3656);
+  expect(hash(expected)).toBe(expectedPin);
+  const observed = JSON.parse(readFileSync(new URL(
+    '../../packages/transformer/src/__tests__/fixtures/court-rule-ordered-observations.json', import.meta.url,
+  ), 'utf8')) as { rule: string; nativeObservation: string }[];
+  const selectedNative = observed.filter(x => x.rule === '8');
+  expect(selectedNative).toHaveLength(1);
+  const route = 'appendix/pl-119-154/title-18a/criminal-procedure/rule-8/';
+  const member = 'fcc5809f248e3b1cea51546bf65c2d961b2c5bf4ca567a76012f64aa38e6eda1';
+  const fresh = projectCourtRuleWithCandidateBookmarks(selectedNative[0]!.nativeObservation, {
+    edition: 'Online@119-154', memberName: 'usc18a.xml', memberSha256: member,
+    observationSha256: 'cf960e99879fe11165e9e3a1a7135fa3436bcee7bc9c2c6dbd43266de2f31bd4',
+    shape: 'ordered-direct-subsections-and-inline-notes-v1',
+  }, route, "{\"schema\":\"usct.appendix-native-candidate-bookmarks/v1\",\"edition\":\"Online@119-154\",\"memberSha256\":\"fcc5809f248e3b1cea51546bf65c2d961b2c5bf4ca567a76012f64aa38e6eda1\",\"observationSha256\":\"cf960e99879fe11165e9e3a1a7135fa3436bcee7bc9c2c6dbd43266de2f31bd4\",\"route\":\"appendix/pl-119-154/title-18a/criminal-procedure/rule-8/\",\"owner\":\"id99e3309a-f24e-11f1-841c-9e54cabf3cf6\",\"identifier\":\"/us/usc/t18a/courtRules/Crim/rule8\",\"contextOwner\":\"id99dc0541-f24e-11f1-841c-9e54cabf3cf6\",\"ordinal\":[2,8,7,5],\"bookmarks\":[{\"slot\":3,\"owner\":\"id99e3309b-f24e-11f1-841c-9e54cabf3cf6\",\"identifier\":\"/us/usc/t18a/courtRules/Crim/rule8/a\",\"label\":\"(a)\",\"id\":\"subsec-a\"},{\"slot\":4,\"owner\":\"id99e3309c-f24e-11f1-841c-9e54cabf3cf6\",\"identifier\":\"/us/usc/t18a/courtRules/Crim/rule8/b\",\"label\":\"(b)\",\"id\":\"subsec-b\"}]}", 'd93c9288eed7a4a851dddfbe2171b02f6d2a7a6553961cb48eb78b74adf7ae89');
+  expect(fresh.candidateOnly).toBe(true);
+  expect(fresh.releaseEligible).toBe(false);
+  const src = fresh.source;
+  const packet = JSON.stringify({
+    route, selected: { role: 'appendix-rule', owner: src.publisherId, identifier: src.identifier,
+      memberSha256: src.memberSha256, label: 'Rule 8. Joinder of Offenses or Defendants' },
+    content: fresh.content, sourceNotesWrapper: src.notesWrapper, sourceNoteIds: src.noteIds,
+    // Existing fixture/presentation heading, not the observed native parent heading.
+    sourceContext: { owner: src.contextOwner, heading: 'FEDERAL RULES OF CRIMINAL PROCEDURE',
+      requiresSeparateShellAside: false },
+  });
+  // Separate positive candidate oracle authored from the original native
+  // observation, not the current projector or renderer. Never stage expected.
+  expect(packet).toBe(expected);
+  expect(hash(packet)).toBe(expectedPin);
+
+  let carrier = readFileSync(new URL('rule2-static-test-route.astro', dir), 'utf8');
+  expect(hash(carrier)).toBe('3fdfd49c634ba98b569c7db8ea2183d61cc5372bc7ba2699aec7f634e3f2ef2f');
+  for (const [from, to] of [
+    ['ecfabcf6c62ca8e7fcce4e55e0fc0db12022ee9a48384179b4a69277daf7e9d5', expectedPin],
+    ['!== 2757', '!== 3656'],
+    ['/rule-2/', '/rule-8/'],
+    ['id99d4d8a9-f24e-11f1-841c-9e54cabf3cf6', 'id99e3309a-f24e-11f1-841c-9e54cabf3cf6'],
+    ['/Crim/rule2', '/Crim/rule8'],
+    ['id99d4d877-f24e-11f1-841c-9e54cabf3cf6', 'id99dc0541-f24e-11f1-841c-9e54cabf3cf6'],
+  ] as const) {
+    const pair = carrier.split(from);
+    expect(pair).toHaveLength(2);
+    carrier = pair.join(to);
+  }
+  const readback = fileURLToPath(new URL('./rule2-static-readback.py', import.meta.url));
+  withOnePrivateStaticRoute(route, (_root, put) => {
+    // Same audited appendix owner-role installer; only the test carrier's
+    // independently pinned identity literals differ, not the role hook.
+    put('src/components/candidate/PrivateRule2TestOwnerLayout.astro', stagedRule2Layout(source));
+    put('src/inputs/rule2-typed-evidence.json', JSON.stringify(packet));
+    put('src/pages/' + route + 'index.astro', carrier);
+  }, raw => {
+    const audit = (bytes: Buffer | string) => spawnSync('python3',
+      ['-I', '-S', '-BO', readback, witness, '--candidate-bookmarks'], {
+        input: bytes, encoding:'utf8', timeout: 2000, maxBuffer: 16 * 1024,
+      });
+    const passed = audit(raw);
+    if (passed.error) throw passed.error;
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(passed.stdout.trim()).toBe('exact owned Appendix candidate bookmark semantic DOM; lexical law/Credit/Notes; no search or release');
+    const html = raw.toString('utf8');
+    // Astro may emit quoted or unquoted safe IDs. Count only actual h2 opens.
+    const a = /<h2 id=(?:"subsec-a"|subsec-a)>/g;
+    const b = /<h2 id=(?:"subsec-b"|subsec-b)>/g;
+    expect([...html.matchAll(a)]).toHaveLength(1);
+    expect([...html.matchAll(b)]).toHaveLength(1);
+    const invalid = [
+      [html.replace(a, '<h2 id="candidate-swap">').replace(b, '<h2 id="subsec-a">')
+        .replace('id="candidate-swap"', 'id="subsec-b"'), 'wrong physical candidate bookmark census'],
+      [html.replace(a, '<h2 id="subsec-a"><a href="#subsec-b">').replace('</h2>', '</a></h2>'),
+        'unapproved physical search/link/visibility surface'],
+      [html.replace('2002-04-29', '2002-04-30'), 'wrong physical candidate Credit lane'],
+    ] as const;
+    for (const [candidate, reason] of invalid) {
+      expect(candidate).not.toBe(html);
+      const denied = audit(candidate);
+      if (denied.error) throw denied.error;
+      expect(denied.status).toBe(1);
+      expect(denied.stderr.trimEnd().split('\n').at(-1)).toBe('ValueError: ' + reason);
     }
   });
 }, 28_000);
