@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
+import { canRunChapterNative, runChapterNative } from './ch3-50a-native-launch.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
@@ -959,7 +960,7 @@ it('preserves the dated owner TIME and literal LF in one final compressed Astro 
   }
 }, 20_000);
 
-it('checks the same private static Chapter 3 and Title 50A generation', () => {
+it('checks the same private static Chapter 3 and Title 50A generation', async () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
   const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-paired-public-test-only.json', import.meta.url));
@@ -1091,15 +1092,19 @@ it('checks the same private static Chapter 3 and Title 50A generation', () => {
     };
     const pages = Object.fromEntries(chapter.map(r => [r, readHtml(r + 'index.html')]));
     const noticeHtml = readHtml(noticePath);
-    const checked = spawnSync('python3', [...bridge, '--public-ch3-container-search-readback', witness], {
+    const readbackMode = canRunChapterNative ? '--public-ch3-fresh-static-search-readback' : '--public-ch3-container-search-readback';
+    const checked = spawnSync('python3', [...bridge, readbackMode, witness], {
       cwd: sourceRoot, encoding: 'utf8', timeout: 3000, maxBuffer: 128 * 1024,
       input: JSON.stringify({ envelope: data.envelope, pages }),
     });
     if (checked.error) throw checked.error;
     expect(checked.status, checked.stderr).toBe(0);
-    expect(checked.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; exact seven owned search roots; no release');
+    const chapterReadback = checked.stdout.trimEnd().split('\n');
+    expect(chapterReadback).toHaveLength(canRunChapterNative ? 2 : 1);
+    expect(chapterReadback[0]).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; exact seven owned search roots; no release');
 
-    const ownerless = spawnSync('python3', ['-I', '-B', '-c', checkNotice], {
+    const ownerless = spawnSync('python3', ['-I', '-B', '-c', checkNotice,
+      ...(canRunChapterNative ? ['--fresh-static-verified'] : [])], {
       cwd: sourceRoot, encoding: 'utf8', timeout: 3000, maxBuffer: 128 * 1024,
       input: JSON.stringify({ path: noticePath, html: noticeHtml, expected: {
         memberSha256: noticePin.memberSha256,
@@ -1108,7 +1113,47 @@ it('checks the same private static Chapter 3 and Title 50A generation', () => {
     });
     if (ownerless.error) throw ownerless.error;
     expect(ownerless.status, ownerless.stderr).toBe(0);
+
+    if (canRunChapterNative) {
+      // The graph/role/operative and literal Notice checkers just admitted these
+      // buffers against fixed source inputs. No frozen snapshot HTML or asset is
+      // passed here. The frozen manifest provides only path roles/query oracle.
+      const manifest = readFileSync(new URL('./fixtures/genuine-olrc/ch3-50a-native-manifest.json', import.meta.url), 'utf8');
+      const freshPages = Object.fromEntries([
+        ...chapter.map(r => [r + 'index.html', pages[r]!] as const), [noticePath, noticeHtml] as const,
+      ]);
+      const chapterReceipt = JSON.parse(chapterReadback[1]!) as Record<string, { bytes: number; sha256: string }>;
+      const noticeReceipt = JSON.parse(ownerless.stdout) as typeof chapterReceipt;
+      expect(Object.keys(chapterReceipt).sort()).toEqual(chapter.map(r => r + 'index.html').sort());
+      expect(Object.keys(noticeReceipt)).toEqual([noticePath]);
+      const checkedReadback = Object.freeze(Object.fromEntries(Object.entries({ ...chapterReceipt, ...noticeReceipt })
+        .map(([path, row]) => {
+          expect(Object.keys(row).sort()).toEqual(['bytes','sha256']);
+          expect(Number.isSafeInteger(row.bytes) && row.bytes > 0).toBe(true);
+          expect(row.sha256).toMatch(/^[0-9a-f]{64}$/);
+          return [path, Object.freeze(row)] as const;
+        })));
+      const seed = JSON.stringify({
+        profile: 'private-nine-page-ch3-50a-fresh-static-fixture/v1',
+        sourceWitness: { capsule: data.capsule, envelope: data.envelope, noticeMemberSha256: noticePin.memberSha256 },
+        checkedReadback, pages: freshPages,
+      });
+      const result = await runChapterNative(JSON.stringify({
+        manifest, seed, web: fileURLToPath(new URL('package.json', web)),
+      }), true);
+      const observed = JSON.parse(result) as {
+        evidenceScope: string; releaseEligible: boolean; nativeUrls: string[]; version: string;
+        queries: Record<string, string[]>; freshPageBytes: Record<string, { bytes: number; sha256: string }>;
+      };
+      const oracle = JSON.parse(manifest) as { expectedResultUrls: string[] };
+      expect(observed.evidenceScope).toBe('private-fresh-static-native-fixture-only');
+      expect(observed.version).toBe('1.5.2');
+      expect(observed.releaseEligible).toBe(false);
+      expect(observed.nativeUrls).toEqual(oracle.expectedResultUrls);
+      expect(Object.keys(observed.queries).sort()).toEqual(['citizens','june','notice','october']);
+      expect(observed.freshPageBytes).toEqual(checkedReadback);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+}, 45_000);
