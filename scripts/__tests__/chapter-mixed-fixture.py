@@ -10,9 +10,40 @@ import sys
 
 g=runpy.run_path(sys.argv[1])
 W,H=g["wire"],g["digest"]
+# Add beside the verified ordinary bridge; its inputs use the same 128 KiB
+# bounded read, exact canonical envelope and all-eight roster gate.
+def assert_search_root(g, raw, expect_owner):
+    class SearchPage(g["ChapterGraphPage"]):
+        def __init__(self, data):
+            self.marker_contexts = []
+            super().__init__(data)
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if "data-pagefind-body" in a:
+                scope = tuple(name for name, _ in self.stack)
+                ignored = any("data-pagefind-ignore" in prev or "hidden" in prev
+                              or prev.get("aria-hidden") == "true" for _, prev in self.stack)
+                if ("data-pagefind-ignore" in a or "hidden" in a or a.get("aria-hidden") == "true"):
+                    ignored = True
+                self.marker_contexts.append((tag, scope, a, ignored))
+            super().handle_starttag(tag, attrs)
+    page = SearchPage(raw)
+    if not expect_owner:
+        if page.index or page.marker_contexts or page.owners:
+            raise ValueError("ownerless route carries search or owner markers")
+        return
+    if len(page.index) != 1 or len(page.marker_contexts) != 1 or len(page.owners) != 1:
+        raise ValueError("expected one operative-search owner marker")
+    tag, path, attrs, ignored = page.marker_contexts[0]
+    if (tag != "article" or path != ("html","body","main")
+            or attrs != page.owners[0] or ignored or attrs["data-pagefind-body"] not in ("", None)):
+        raise ValueError("search marker outside exact visible owner article")
+
 # This mode is intentionally test-only; all wire strings are independently fixed
 # public OLRC expectations, not an operational receipt or a grant file.
-if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--public-ch3-container-readback"):
+if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--public-ch3-container-readback",
+                                    "--public-ch3-container-search-readback"):
     import json
     from pathlib import Path
 
@@ -51,14 +82,17 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
     if (H(W(envelope)) != "99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806"
             or list(pages) != [*caps["bodies"], browse_route]):
         raise ValueError("public Chapter 3 eight-route output roster differs")
+    positive_search = sys.argv[2] == "--public-ch3-container-search-readback"
     observed_owner_edges = []
     for position, route in enumerate(caps["bodies"]):
         html = pages[route].encode()
-        options = dict(check_credit=True, require_no_search_body=True,
+        options = dict(check_credit=True, require_no_search_body=not positive_search,
                        paired_grant=envelope["grants"][route],
                        dated_heading=envelope["datedHeadings"].get(route))
         g["check_chapter_output"](html, route, caps, **options)
-        if position == 0:
+        if positive_search:
+            assert_search_root(g, html, True)
+        if position == 0 and not positive_search:
             if html.count(b"<article ") != 1:
                 raise ValueError("expected one real owner article for the search-marker negative")
             invalid = html.replace(b"<article ", b'<article data-pagefind-body="" ', 1)
@@ -76,6 +110,8 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
 
     browse_bytes = pages[browse_route].encode()
     g["check_chapter_output"](browse_bytes, browse_route, caps)
+    if positive_search:
+        assert_search_root(g, browse_bytes, False)
     browse_page = g["ChapterGraphPage"](browse_bytes, plain_nav_labels=True,
                                        chapter_note_id=browse["content"]["id"])
     ordered_routes = browse["approved"]["routes"][browse_route]["links"]
@@ -83,7 +119,8 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
             or browse_page.links != [(True, browse["base"] + route) for route in ordered_routes]
             or len(observed_owner_edges) != 7 or len(browse_page.links) != 7):
         raise ValueError("public Chapter 3 physical reciprocal edge graph differs")
-    print("eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release")
+    result_label = "exact seven owned search roots" if positive_search else "unapproved search marker rejected"
+    print(f"eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; {result_label}; no release")
     raise SystemExit(0)
 
 BASE="/us-code-tracker/"
