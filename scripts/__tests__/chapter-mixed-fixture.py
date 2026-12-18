@@ -10,6 +10,69 @@ import sys
 
 g=runpy.run_path(sys.argv[1])
 W,H=g["wire"],g["digest"]
+# This mode is intentionally test-only; all wire strings are independently fixed
+# public OLRC expectations, not an operational receipt or a grant file.
+if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--public-ch3-container-readback"):
+    import json
+    from pathlib import Path
+
+    with Path(sys.argv[3]).open("rb") as stream:
+        fixture = stream.read(80 * 1024 + 1)
+    if len(fixture) > 80 * 1024:
+        raise ValueError("public Chapter 3 fixture too large")
+    data = json.loads(fixture)
+    capsule_raw, context_raw, receipt_raw, roster_raw = (
+        data[k].encode() for k in ("capsule", "context", "receipt", "roster"))
+    context_pin = "ee160429f1388e19137e8a57220a88a9b6d87acc47c97aaa85237fc872fff9b2"
+    receipt_pin = "d4d481264211c0aea6de525b69b1a0f7d6be1eab86b4987fa903c543db3ac5be"
+    roster_pin = "be2511a1df4f707a7e8a1babeb32e52b1051ca816d56ead50e440dc777542c92"
+    if H(context_raw) != context_pin:
+        raise ValueError("public Chapter 3 fixture context differs")
+    context = json.loads(context_raw)
+    caps = g["parse_capsule"](capsule_raw,
+        "eb9df94df7da8e25bc1894b1e204ea5207fb6e915b73c66953f9bdc917560ee8",
+        context_pin, source_chapter=context)
+    dated_route = "statute/title-9/chapter-3/section-305/"
+    if sys.argv[2] == "--public-ch3-container-inputs":
+        envelope = g["_paired_notes_installation"](caps, context, receipt_raw, receipt_pin,
+            roster_raw, roster_pin, [(route, model.encode()) for route, model in data["models"].items()])
+        print(json.dumps(dict(capsule=caps, envelope=envelope, datedRoute=dated_route)))
+        raise SystemExit(0)
+
+    # The envelope comes directly from the first fixture process. This second
+    # process verifies the renderer output only and never invokes admission again.
+    raw = sys.stdin.buffer.read(128 * 1024 + 1)
+    if len(raw) > 128 * 1024:
+        raise ValueError("public Chapter 3 container output too large")
+    result = json.loads(raw)
+    envelope, pages = result["envelope"], result["pages"]
+    browse = caps["browse"]
+    browse_route = browse["route"]
+    if (H(W(envelope)) != "99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806"
+            or list(pages) != [*caps["bodies"], browse_route]):
+        raise ValueError("public Chapter 3 eight-route output roster differs")
+    observed_owner_edges = []
+    for route in caps["bodies"]:
+        html = pages[route].encode()
+        g["check_chapter_output"](html, route, caps, check_credit=True,
+            paired_grant=envelope["grants"][route], dated_heading=envelope["datedHeadings"].get(route))
+        page = g["ChapterGraphPage"](html)
+        if page.links != [(True, browse["base"] + browse_route)]:
+            raise ValueError("unexpected public Chapter 3 owner link")
+        observed_owner_edges.extend((route, href) for _, href in page.links)
+
+    browse_bytes = pages[browse_route].encode()
+    g["check_chapter_output"](browse_bytes, browse_route, caps)
+    browse_page = g["ChapterGraphPage"](browse_bytes, plain_nav_labels=True,
+                                       chapter_note_id=browse["content"]["id"])
+    ordered_routes = browse["approved"]["routes"][browse_route]["links"]
+    if (observed_owner_edges != [(route, browse["base"] + browse_route) for route in ordered_routes]
+            or browse_page.links != [(True, browse["base"] + route) for route in ordered_routes]
+            or len(observed_owner_edges) != 7 or len(browse_page.links) != 7):
+        raise ValueError("public Chapter 3 physical reciprocal edge graph differs")
+    print("eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; no release")
+    raise SystemExit(0)
+
 BASE="/us-code-tracker/"
 MEMBER="a"*64
 TITLE,CHAPTER,BROWSE="/us/usc/t3","/us/usc/t3/ch2","browse/title-3/chapter-2/"
