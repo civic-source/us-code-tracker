@@ -58,7 +58,7 @@ def metadata(node, loc):
     }
 
 
-def owners(node, loc, parents, records, *, native_selected=None):
+def owners(node, loc, parents, records, *, native_selected=None, _pair=None):
     for n, child in enumerate(node, 1):
         kind = role(child.tag)
         path = locator(loc, n)
@@ -74,16 +74,20 @@ def owners(node, loc, parents, records, *, native_selected=None):
             if not row["publisherId"] or any(key.rsplit("}", 1)[-1] in {"id", "identifier", "status"} and key.startswith("{") for key in child.attrib):
                 raise ValueError(f"Missing or qualified source-owner identity at {path}")
             records.append(row)
+            if _pair is not None:
+                _pair.append((row, child))
             if native_selected is not None and row["publisherId"] in native_selected:
                 require_native(native_selected[row["publisherId"]] is None, "repeated native owner selection")
                 native_selected[row["publisherId"]] = (row, child)
         elif kind in CONTAINERS:
-            owners(child, path, [*parents, metadata(child, path)], records, native_selected=native_selected)
+            owners(child, path, [*parents, metadata(child, path)], records,
+                   native_selected=native_selected, _pair=_pair)
         elif any(x.tag.rsplit("}", 1)[-1] in ROLES for x in child.iter()):
             raise ValueError(f"Unqualified appendix owner container at {path}")
 
 
-def _read_member(name, raw, pin, *, native_selected=None):
+def _read_member(name, raw, pin, *, native_selected=None, _pair=None):
+    edition, pair = _pair if _pair is not None else (EDITION, None)
     title, size, digest, required = pin
     if size > MAX_MEMBER or len(raw) != size or sha(raw) != digest:
         raise ValueError(f"Wrong size/digest for appendix member {name}")
@@ -96,7 +100,7 @@ def _read_member(name, raw, pin, *, native_selected=None):
     meta, app = one(root, NS + "meta"), one(root, NS + "appendix")
     if any(child.tag not in {NS + "meta", NS + "appendix"} for child in root):
         raise ValueError("Unexpected sibling of publisher appendix")
-    if [text(one(meta, tag)) for tag in (NS + "docNumber", NS + "docPublicationName", DC + "type", DC + "publisher")] != [title, "Online@" + EDITION[3:], "USCTitleAppendix", "OLRC"]:
+    if [text(one(meta, tag)) for tag in (NS + "docNumber", NS + "docPublicationName", DC + "type", DC + "publisher")] != [title, "Online@" + edition[3:], "USCTitleAppendix", "OLRC"]:
         raise ValueError(f"Wrong publisher edition/member identity: {name}")
     number = one(app, NS + "num")
     heading = one(app, NS + "heading")
@@ -104,7 +108,7 @@ def _read_member(name, raw, pin, *, native_selected=None):
         raise ValueError(f"Wrong appendix number: {name}")
     app_path = locator("/*", list(root).index(app) + 1)
     rows = []
-    owners(app, app_path, [], rows, native_selected=native_selected)
+    owners(app, app_path, [], rows, native_selected=native_selected, _pair=pair)
     counts = {}
     seen = set()
     for record in rows:
@@ -114,7 +118,7 @@ def _read_member(name, raw, pin, *, native_selected=None):
         seen.add(oid)
         kind = record["role"]
         counts[kind] = counts.get(kind, 0) + 1
-    if counts != required:
+    if (pair is None or required is not None) and counts != required:
         raise ValueError(f"Source owner census differs for {name}: {counts}")
     result = {"member": name, "title": title, "memberSha256": digest, "memberBytes": size,
               "owners": rows, "roleCounts": counts}
@@ -129,7 +133,26 @@ def _read_member(name, raw, pin, *, native_selected=None):
             raise ValueError("Missing publisher notice paragraphs")
         result["notice"] = {"role": "document-notice", "locator": app_path,
                             "displayLabel": text(number), "heading": text(heading), "paragraphs": paragraphs}
+    if pair is not None:
+        return root, pair
     return result, (metadata(app, app_path) if native_selected is not None else None)
+
+
+def _read_title18a_edition_pair_member(raw, *, edition):
+    """Private candidate comparison only; no generic edition/size/digest selector."""
+    from zlib import crc32
+
+    if edition == "119-154":
+        pin, crc = PINS["usc18a.xml"], 0xaf5540f7
+    elif edition == "119-162not155":
+        pin = ("18a", 2034712,
+               "06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388", None)
+        crc = 0xc0819bf3
+    else:
+        raise ValueError("Unsupported Title 18A pair edition")
+    if type(raw) is not bytes or len(raw) != pin[1] or crc32(raw) != crc or sha(raw) != pin[2]:
+        raise ValueError("Wrong Title 18A pair member")
+    return _read_member("usc18a.xml", raw, pin, _pair=("PL " + edition, []))
 
 
 def read_member(name, raw, pin):
