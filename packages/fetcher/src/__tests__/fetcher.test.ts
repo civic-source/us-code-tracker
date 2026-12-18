@@ -530,12 +530,19 @@ describe('OlrcFetcher', () => {
     }
   });
 
-  it('listHistoricalReleasePoints deduplicates current if already in prior list', async () => {
+  it.each([
+    ['73', '73', ['119-73']],
+    ['73not60', '73not60', ['119-73not60']],
+    ['73not60', '73', ['119-73', '119-73not60']],
+  ] as const)('uses the full historical identity (prior %s, current %s)', async (
+    priorLaw, currentLaw, expected,
+  ) => {
+    // Legacy anchor text names only the base law, even on an exclusion path.
     const priorHtml = `
-      <a class="releasepoint" href="/download/releasepoints/us/pl/119/73not60/usc-rp@119-73not60.htm">
+      <a class="releasepoint" href="/download/releasepoints/us/pl/119/${priorLaw}/usc-rp@119-${priorLaw}.htm">
         Public Law 119-73 (01/23/2026)</a>
     `;
-    const currentHtml = `<h2>Public Law 119-73 (01/23/2026)</h2>`;
+    const currentHtml = `<h2>Public Law 119-${currentLaw} (01/23/2026)</h2>`;
 
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(priorHtml, { status: 200 }))
@@ -543,10 +550,8 @@ describe('OlrcFetcher', () => {
 
     const fetcher = new OlrcFetcher({ logger });
     const result = await fetcher.listHistoricalReleasePoints();
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value).toHaveLength(1);
-    }
+    if (!result.ok) throw result.error;
+    expect(result.value.map(({ congress, law }) => `${congress}-${law}`).sort()).toEqual(expected);
   });
 
   it('fetchXml returns error for non-ZIP content', async () => {
