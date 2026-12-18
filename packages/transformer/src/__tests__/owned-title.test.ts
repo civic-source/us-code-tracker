@@ -119,3 +119,55 @@ describe('ownership exclusions use expanded XML names', () => {
     expect(result.error.message).toMatch(/unsupported section container: opaque/i);
   });
 });
+
+describe('authentic Title 9 direct editorial roles are not section owners', () => {
+  // Exact exclusive-C14N native singular-note leaves from OLRC PL 119-154
+  // usc09.xml (SHA256 817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e),
+  // zero-based title child slots 2 and 3. The surrounding title, plural
+  // wrapper, chapter, and section below are synthetic, not an edition witness.
+  const first = Buffer.from('PG5vdGUgeG1sbnM9Imh0dHA6Ly94bWwuaG91c2UuZ292L3NjaGVtYXMvdXNsbS8xLjAiIGlkPSJpZDdjOWU1NjcxLTc2Y2QtMTFmMC1iOGFlLWUzNjk5MzQ1OTJhNCIgdG9waWM9ImVuYWN0aW5nIj48cD5UaGlzIHRpdGxlIHdhcyBlbmFjdGVkIGJ5IDxyZWYgaHJlZj0iL3VzL2FjdC8xOTQ3LTA3LTMwL2NoMzkyL3MxIj5hY3QgSnVseSAzMCwgMTk0NywgY2guIDM5MiwgwqfigK8xPC9yZWY+LCA8cmVmIGhyZWY9Ii91cy9zdGF0LzYxLzY2OSI+NjEgU3RhdC4gNjY5PC9yZWY+PC9wPjwvbm90ZT4=', 'base64').toString('utf8');
+  const second = Buffer.from('PG5vdGUgeG1sbnM9Imh0dHA6Ly94bWwuaG91c2UuZ292L3NjaGVtYXMvdXNsbS8xLjAiIGlkPSJpZDdjOWU1NjcyLTc2Y2QtMTFmMC1iOGFlLWUzNjk5MzQ1OTJhNCIgdG9waWM9Im1pc2NlbGxhbmVvdXMiPjxwPkN1cnJlbnTigIB0aHJvdWdo4oCAMTE5LTE1NDwvcD48L25vdGU+', 'base64').toString('utf8');
+  const wrapper = '<notes><note topic="miscellaneous"><p>Synthetic separate title wrapper.</p></note></notes>';
+  const section = record('/us/usc/t9/s1', '1', 'Synthetic scoped heading', 'id="synthetic-s1"');
+  const carrier = (left = first, right = second, notes = wrapper) =>
+    '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-154</docPublicationName></meta>'
+    + '<main><title identifier="/us/usc/t9"><num value="9">9</num><heading>Arbitration</heading>'
+    + left + right + notes + '<chapter identifier="/us/usc/t9/ch1"><num value="1">1</num>'
+    + section + '</chapter></title></main></uscDoc>';
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const run = (xml: string, sourceSha256 = digest(xml)) => compileOwnedTitle(xml, {
+    title: '9', release: 'PL 119-154', generatedAt: '2026-12-15T00:00:00.000Z', sourceSha256,
+  });
+
+  it('accepts the mixed direct note/note/notes roles without promoting them to law or destinations', () => {
+    expect([digest(first), digest(second)]).toEqual([
+      'b102b9c5102c7f55e9d58e9b5915429f9b38ed9fa522037d04ca0d18f26988c8',
+      '00611d0e03b3a53395cda3d5179852f74fa51fc7300ccb21cf4ae74a1690a215',
+    ]);
+    const result = run(carrier());
+    if (!result.ok) throw result.error;
+    expect(result.value.notices).toEqual([]);
+    expect(result.value.sections.map(({ owner, path }) => [owner.publisherId, owner.identifier, path])).toEqual([
+      ['synthetic-s1', '/us/usc/t9/s1', 'statutes/title-9/chapter-1/section-1.md'],
+    ]);
+    const withoutTitleEditorial = run(carrier('', '', ''));
+    if (!withoutTitleEditorial.ok) throw withoutTitleEditorial.error;
+    expect(result.value.sections).toEqual(withoutTitleEditorial.value.sections);
+  });
+
+  it('will not treat a reordered source as the pinned original even with the same section result', () => {
+    const result = run(carrier(second, first), digest(carrier()));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toBe('Pinned source digest mismatch');
+  });
+
+  it.each([
+    ['singular note', carrier(first.replace('xmlns="http://xml.house.gov/schemas/uslm/1.0"', 'xmlns="urn:test:foreign"'))],
+    ['plural notes', carrier(first, second, wrapper.replace('<notes>', '<notes xmlns="urn:test:foreign">'))],
+  ])('rejects a same-visible foreign direct %s even under an explicit synthetic digest', (_label, xml) => {
+    expect(xml).not.toBe(carrier());
+    const result = run(xml);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toMatch(/namespace.*notes?/i);
+  });
+});
