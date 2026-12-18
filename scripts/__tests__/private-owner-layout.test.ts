@@ -62,7 +62,7 @@ if (a.routeFixture) {
  const capsulePath='../../inputs/capsule.json';
  const notesPath='../../inputs/source-notes-grant.json';
  const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
- const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([^\n]*)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+ const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([\s\S]*?)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
  const metadata=route.code.match(routeMetadata);
  if (route.diagnostics?.length || !metadata) throw Error('Unexpected staged route compiler metadata');
  const modulePattern=/\{\s*module: (\$\$module[1-9][0-9]*),\s*specifier: "([^"]+)",\s*assert: \{\}\s*\}/g;
