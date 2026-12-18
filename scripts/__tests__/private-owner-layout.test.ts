@@ -58,38 +58,24 @@ for(const props of a.cases) {
  try {out.push({html:await c.renderToString(Layout,{props, request:new Request('https://candidate.invalid'+props.base+props.route)})});}
  catch(e){out.push({error:e.message});}
 }
-if (a.routeFixture) {
- const { routeSource, capsule, grants, envelope, datedRoute } = a.routeFixture;
- const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
- const capsulePath='../../inputs/capsule.json';
- const notesPath='../../inputs/source-notes-grant.json';
- const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
- const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([\s\S]*?)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([\s\S]*?)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+const modulePattern=/\{\s*module: (\$\$module[1-9][0-9]*),\s*specifier: "([^"]+)",\s*assert: \{\}\s*\}/g;
+const brief=e=>String(e?.message ?? e).replace(/data:[^\s)'"]+/g,'<module>').slice(0,240);
+function routeLinker(route, inputs, layoutPath, exactAliases=false) {
  const metadata=route.code.match(routeMetadata);
  if (route.diagnostics?.length || !metadata) throw Error('Unexpected staged route compiler metadata');
- const modulePattern=/\{\s*module: (\$\$module[1-9][0-9]*),\s*specifier: "([^"]+)",\s*assert: \{\}\s*\}/g;
  const aliases=new Map();
- const inputs=new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],[notesPath,'stagedNotes']]);
  for(const m of metadata[1].matchAll(modulePattern)) {
    if (!inputs.has(m[2]) || aliases.has(m[1]) || [...aliases.values()].includes(m[2])) {
      throw Error('Unexpected staged route metadata module');
    }
    aliases.set(m[1],m[2]);
  }
- if (metadata[1].replace(modulePattern,'').replace(/[\s,]/g,'') || ![...aliases.values()].includes(layoutPath)) {
+ if (metadata[1].replace(modulePattern,'').replace(/[\s,]/g,'') || ![...aliases.values()].includes(layoutPath)
+     || (exactAliases && aliases.size!==inputs.size)) {
    throw Error('Unexpected staged route metadata module roster');
  }
- const pairs=Object.entries(grants);
- const brief=e=>String(e?.message ?? e).replace(/data:[^\s)'"]+/g,'<module>').slice(0,240);
- const fixtures=envelope ? [envelope,
-   {schema:'usct.private-chapter-paired-notes-grants/v1',grants:envelope.grants},
-   {...envelope,datedHeadings:{...envelope.datedHeadings,[datedRoute]:null}}]
-   : [grants,Object.fromEntries(pairs.slice(1)),{...grants,[pairs[0][0]]:null}]
-       .map(grant=>({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant}));
- for (const staged of fixtures) {
-   const modules=new Map([[layoutPath,asModule(code)],
-     [capsulePath,asModule('export default '+JSON.stringify(capsule)+';')],
-     [notesPath,asModule('export default '+JSON.stringify(staged)+';')]]);
+ return async modules => {
    const bindingSeen=new Set(),aliasSeen=new Set();
    let runtimeCount=0;
    const linked=strip(route.code,routeMetadata).replace(/^import ([^\n]+) from "(.*?)";$/gm,(whole,binding,specifier)=>{
@@ -108,11 +94,58 @@ if (a.routeFixture) {
    catch(e) {throw Error('Staged route import: '+brief(e));}
    try {paths=rendered.getStaticPaths();}
    catch(e) {throw Error('Staged route getStaticPaths: '+brief(e));}
+   return {rendered,paths};
+ };
+}
+if (a.routeFixture) {
+ const { routeSource, capsule, grants, envelope, datedRoute, publicChapterOnly } = a.routeFixture;
+ const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
+ const capsulePath='../../inputs/capsule.json';
+ const notesPath='../../inputs/source-notes-grant.json';
+ const capsuleModule=asModule('export default '+JSON.stringify(capsule)+';');
+ const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
+ const statuteLinker=routeLinker(route,new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],
+   [notesPath,'stagedNotes']]),layoutPath);
+ const pairs=Object.entries(grants);
+ if (publicChapterOnly && !envelope) throw Error("Missing public Chapter 3 admission envelope");
+ const fixtures=publicChapterOnly ? [envelope] : envelope ? [envelope,
+   {schema:'usct.private-chapter-paired-notes-grants/v1',grants:envelope.grants},
+   {...envelope,datedHeadings:{...envelope.datedHeadings,[datedRoute]:null}}]
+   : [grants,Object.fromEntries(pairs.slice(1)),{...grants,[pairs[0][0]]:null}]
+       .map(grant=>({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant}));
+ for (const staged of fixtures) {
+   const {rendered,paths}=await statuteLinker(new Map([[layoutPath,asModule(code)],
+     [capsulePath,capsuleModule],
+     [notesPath,asModule('export default '+JSON.stringify(staged)+';')]]));
    for(const {props} of paths) {
      try {out.push({html:await c.renderToString(rendered.default,{props,
                     request:new Request('https://candidate.invalid'+props.input.base+props.input.route)})});}
      catch(e){out.push({error:brief(e)});}
    }
+ }
+ if (publicChapterOnly) {
+   const browseLayoutPath='../../components/candidate/PrivateBrowseLayout.astro';
+   const browseLayout=await transform(a.browseLayoutSource,{filename:'PrivateBrowseLayout.astro',internalURL});
+   if (browseLayout.diagnostics?.length || !empty.test(browseLayout.code)
+       || (browseLayout.code.match(/^import [^\n]+/gm) ?? []).length!==1
+       || !browseLayout.code.includes('from "'+internalURL+'";')) {
+     throw Error('Unexpected private browse component metadata or import');
+   }
+   const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
+   const browseLinker=routeLinker(browseRoute,
+     new Map([[browseLayoutPath,'PrivateBrowseLayout'],[capsulePath,'capsule']]),browseLayoutPath,true);
+   const {rendered,paths}=await browseLinker(new Map([
+     [browseLayoutPath,asModule(strip(browseLayout.code,empty))],[capsulePath,capsuleModule]]));
+   if (paths.length!==1 || Object.keys(paths[0].params).join()!=='slug'
+       || paths[0].params.slug!=='title-9/chapter-3'
+       || Object.keys(paths[0].props).join()!=='browse'
+       || JSON.stringify(paths[0].props.browse)!==JSON.stringify(capsule.browse)) {
+     throw Error('Unexpected staged public Chapter 3 browse route');
+   }
+   const {props}=paths[0];
+   try {out.push({html:await c.renderToString(rendered.default,{props,
+                 request:new Request('https://candidate.invalid'+props.browse.base+props.browse.route)})});}
+   catch(e){out.push({error:brief(e)});}
  }
 }
 console.log(JSON.stringify(out));
@@ -735,6 +768,47 @@ it('renders the installed v2 dated owner with the exact direct TIME and followin
   expect(missing?.error).toBe('Unsupported candidate heading structure');
   expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
+
+it('readbacks the exact eight staged public Chapter 3 routes through Astro Container', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-paired-public-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--public-ch3-container-inputs', witness], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 128 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const admitted = JSON.parse(prep.stdout) as {
+    capsule: { bodies: Record<string, unknown> };
+    envelope: { grants: Record<string, unknown> }; datedRoute: string;
+  };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      routeFixture: { ...admitted, grants: admitted.envelope.grants, routeSource, publicChapterOnly: true },
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr).toBe(0);
+  const output = JSON.parse(rendered.stdout) as Array<{ html?: string; error?: string }>;
+  const routes = Object.keys(admitted.capsule.bodies);
+  expect(routes).toHaveLength(7);
+  const allRoutes = [...routes, 'browse/title-9/chapter-3/'];
+  expect(output).toHaveLength(8);
+  expect(output.map(x => x.error)).toEqual(Array(8).fill(undefined));
+  const pages = Object.fromEntries(allRoutes.map((r, i) => [r, output[i]!.html]));
+  const check = spawnSync('python3', [...args, '--public-ch3-container-readback', witness], {
+    encoding: 'utf8', timeout: 2500, maxBuffer: 128 * 1024,
+    input: JSON.stringify({ envelope: admitted.envelope, pages }),
+  });
+  if (check.error) throw check.error;
+  expect(check.status, check.stderr).toBe(0);
+  expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; no release');
+}, 14_000);
 
 it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
