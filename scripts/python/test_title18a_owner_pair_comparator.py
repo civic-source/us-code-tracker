@@ -1,10 +1,12 @@
 """Synthetic classifier/decoded-tree unit tests; no official source open."""
 from hashlib import sha256
+from zlib import crc32
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
 from appendix_owner_inventory import _read_member, _read_title18a_edition_pair_member
-from title18a_owner_pair_comparator import lattice, compare
+from title18a_owner_pair_comparator import lattice, compare, check_xml, Hold
 
 
 def fixture(*, text="Original", tail="tail", swapped=False):
@@ -49,3 +51,24 @@ class OwnerPairTest(TestCase):
         new, shell_new = synthetic(fixture(tail="changed exterior tail"))
         self.assertEqual(old, new)
         self.assertNotEqual(shell, shell_new)
+
+    def test_exact_fixture_token_policy_never_follows_stylesheet(self):
+        value = 'type="text/xsl" href="fixture-only.xsl"'
+        stub = ('<?xml-stylesheet ' + value + '?>').encode()
+        payload = sha256(json.dumps(["xml-stylesheet", value], separators=(",", ":")).encode()).hexdigest()
+        witness = sha256((json.dumps(["before-root/PI", True, payload], separators=(",", ":")) + "\n").encode()).hexdigest()
+        module = "title18a_owner_pair_comparator"
+
+        def check(raw):
+            digest = sha256(raw).hexdigest()
+            pins = (("fixture-only", len(raw), crc32(raw), digest),)
+            with patch(module + ".PINS", pins), patch(module + "._STYLESHEET_TOKEN_SHA", witness):
+                return check_xml(raw, len(raw), crc32(raw), digest)
+
+        self.assertEqual(check(stub + fixture()), sha256(stub).hexdigest())
+        self.assertNotEqual(check(stub + b"\n" + fixture()), check(stub + fixture()))
+        for malformed in (fixture(), stub * 2 + fixture(), fixture() + stub,
+                          b"<?other test?>" + fixture(), b"<!--unaccepted-->" + stub + fixture(),
+                          stub.replace(b"fixture-only", b"different") + fixture()):
+            with self.assertRaisesRegex(Hold, "unsupported-xml-token"):
+                check(malformed)

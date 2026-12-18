@@ -11,6 +11,8 @@ PINS = (
     ("119-162not155", 2034712, 0xc0819bf3, "06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388"),
 )
 NS = "{http://xml.house.gov/schemas/uslm/1.0}"
+# Exact decoded pre-root token witness for the two fixed member SHAs above.
+_STYLESHEET_TOKEN_SHA = "cbafde91eed6a9f745cd9740f0597f9ac6fe5f836c49563fb677cb1edad8639e"
 
 
 class Hold(ValueError):
@@ -28,9 +30,14 @@ def check_xml(raw, size, crc, wanted):
         raise Hold("member-pin")
     p = expat.ParserCreate(encoding="UTF-8", namespace_separator=" ")
     level = nodes = 0
+    root_start = None
+    allowed = any(wanted == pin[3] for pin in PINS)
+    seen = False
 
     def start(_name, attrs):
-        nonlocal level, nodes
+        nonlocal level, nodes, root_start
+        if level == 0:
+            root_start = p.CurrentByteIndex
         level += 1
         nodes += 1
         if level > 96 or nodes > 100000 or len(attrs) > 64:
@@ -45,10 +52,20 @@ def check_xml(raw, size, crc, wanted):
         # than silently treating this reduced decoded representation as whole.
         raise Hold("unsupported-xml-token")
 
+    def processing_instruction(target, value):
+        nonlocal seen
+        if not allowed or seen or root_start is not None or target != "xml-stylesheet":
+            refuse()
+        payload = seal([target, value])
+        line = json.dumps(["before-root/PI", True, payload], separators=(",", ":")) + "\n"
+        if sha256(line.encode("utf-8")).hexdigest() != _STYLESHEET_TOKEN_SHA:
+            refuse()
+        seen = True
+
     p.StartElementHandler = start
     p.EndElementHandler = end
     p.CommentHandler = refuse
-    p.ProcessingInstructionHandler = refuse
+    p.ProcessingInstructionHandler = processing_instruction
     p.StartDoctypeDeclHandler = refuse
     p.EntityDeclHandler = refuse
     p.ExternalEntityRefHandler = refuse
@@ -56,6 +73,10 @@ def check_xml(raw, size, crc, wanted):
         p.Parse(raw, True)
     except expat.ExpatError:
         raise Hold("xml-parse") from None
+    if root_start is None or allowed != seen:
+        raise Hold("unsupported-xml-token")
+    # Includes XML declaration, exact PI spelling, and all original framing.
+    return sha256(raw[:root_start]).hexdigest()
 
 
 def lattice(root, pairs):
@@ -101,9 +122,9 @@ def lattice(root, pairs):
 
 def compare(old, new):
     try:
-        out = []
+        out, prologs = [], []
         for raw, (edition, size, crc, digest) in zip((old,new), PINS):
-            check_xml(raw, size, crc, digest)
+            prologs.append(check_xml(raw, size, crc, digest))
             root, pairs = _read_title18a_edition_pair_member(raw, edition=edition)
             out.append(lattice(root, pairs))
     except (Hold, ValueError) as exc:
@@ -120,4 +141,5 @@ def compare(old, new):
             "orderedOwnersSame": list(a)==list(b),
             "orderedOwnerSeals": [seal(list(a.items())), seal(list(b.items()))],
             "residualSame": sa==sb, "residualSha256": [sa,sb],
+            "rawPrologSha256": prologs, "rawPrologSame": prologs[0] == prologs[1],
             "metadataEquivalenceEstablished": False, "releaseEligible": False}
