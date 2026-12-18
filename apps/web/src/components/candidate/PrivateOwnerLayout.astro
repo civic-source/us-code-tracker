@@ -26,6 +26,8 @@ type Props = {
   navigation?: Navigation;
   readerFrame?: 'capsule-statute-v1' | 'capsule-lettered-statute-v1' | 'capsule-chapter-statute-v1' | 'capsule-single-private-owner-v1';
   selected: Entry;
+  /** Test transport only: never installed by the ordinary staged route. */
+  sourceChapterSearchProof?: Readonly<{ token: symbol; route: string; edition: string; selected: Entry; content: Content[] }>;
   sourceNotesWrapper?: Readonly<{ token: symbol; position: number; wrapper: unknown }>;
   /** Installed only by an independently verified private caller, never from capsule props. */
   sourceDatedHeading?: Readonly<{ edition: string; route: string; owner: string; identifier: string;
@@ -46,16 +48,26 @@ const normalKeys = singleFrame ? 'approvedRoutes,base,content,edition,route,sele
   ? 'approvedRoutes,base,content,edition,navigation,route,selected'
   : 'approvedRoutes,base,content,edition,peerRoute,route,selected';
 const frameKeys = hasReaderFrame ? normalKeys.replace(',route,', ',readerFrame,route,') : normalKeys;
+const sourceChapterSearchRequested = Object.hasOwn(props, 'sourceChapterSearchProof');
 const sourceNotesRequested = Object.hasOwn(props, 'sourceNotesWrapper');
 if (singleFrame && (!sourceNotesRequested || !safeKeys(approvedRoutes, route))) {
   throw new Error('Single private owner requires its exact installed Notes and owner scope');
 }
 const sourceDatedHeadingRequested = Object.hasOwn(props, 'sourceDatedHeading');
-if (!safeKeys(props, frameKeys + (sourceDatedHeadingRequested ? ',sourceDatedHeading' : '')
+if (!safeKeys(props, frameKeys + (sourceChapterSearchRequested ? ',sourceChapterSearchProof' : '')
+    + (sourceDatedHeadingRequested ? ',sourceDatedHeading' : '')
     + (sourceNotesRequested ? ',sourceNotesWrapper' : ''))) {
   throw new Error('Unexpected candidate layout props');
 }
 const chapterFrame = props.readerFrame === 'capsule-chapter-statute-v1';
+const searchProof = props.sourceChapterSearchProof;
+if (sourceChapterSearchRequested && (!chapterFrame || !sourceNotesRequested
+    || !searchProof || !safeKeys(searchProof, 'content,edition,route,selected,token')
+    || searchProof.token !== Symbol.for('usct.test-only-installed-chapter-search/v1')
+    || searchProof.route !== route || searchProof.edition !== edition
+    || searchProof.selected !== selected || searchProof.content !== content)) {
+  throw new Error('Invalid installed private chapter search proof');
+}
 const letteredFrame = props.readerFrame === 'capsule-lettered-statute-v1';
 const frameRoute = !hasReaderFrame || typeof route !== 'string' ? null : letteredFrame
   ? /^statute\/title-(27)\/chapter-([1-9][0-9]*)\/section-([1-9][0-9]*[a-z])\/$/.exec(route)
@@ -354,6 +366,9 @@ function checkContent(nodes: Content[], depth = 0, lane = rootLane): void {
         ? statutoryNotes ? 'Statutory Notes and Related Subsidiaries' : 'Editorial Notes' : undefined;
       if (!expectedLabel || node.attrs['aria-label'] !== expectedLabel) throw new Error('Incompatible editorial section role');
     }
+    if (sourceChapterSearchRequested && Object.hasOwn(node.attrs, 'data-pagefind-body')) {
+      throw new Error('Nested candidate search marker is not an installed owner marker');
+    }
     if (editorial && Object.hasOwn(node.attrs, 'data-pagefind-body')) throw new Error('Editorial lane cannot own search body');
     if (chapterless && (node.tag === 'a' || node.tag === 'aside'
         || declaredLane === 'notes' || Object.hasOwn(node.attrs, 'data-editorial-notes')
@@ -458,7 +473,7 @@ if (smallCaps && smallCapsCount === 0) throw new Error('Unused candidate smallca
           ? <span>{navigation.titleLabel}</span> : <a href={titlePath}>{navigation.titleLabel}</a>} <a href={chapterPath}>{navigation.chapterLabel}</a></nav>)}
     </header>
     <main>
-      <article data-candidate-role={selected.role} data-publisher-id={selected.owner}
+      <article data-pagefind-body={sourceChapterSearchRequested ? '' : undefined} data-candidate-role={selected.role} data-publisher-id={selected.owner}
         data-publisher-identifier={selected.identifier} data-source-sha256={selected.memberSha256}
         data-served-path={path} data-source-subtitle={chapterless?.subtitle}>
         <ReaderStatuteBody base={base} uscTitle={frameRoute?.[1] ?? ''} chapter={frameRoute?.[2] ?? ''} enabled={hasReaderFrame}><ContentNodes content={content} /></ReaderStatuteBody>

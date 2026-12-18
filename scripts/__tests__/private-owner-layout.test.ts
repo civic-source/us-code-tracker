@@ -10,7 +10,7 @@ const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
 const frameSource = readFileSync(new URL('src/components/ReaderStatuteBody.astro', web), 'utf8');
 const slotSource = readFileSync(new URL('src/components/candidate/ContentNodes.astro', web), 'utf8');
-const worker = String.raw`
+const worker = "import { createHash } from 'node:crypto';\n// Inside the existing private-owner-layout.test.ts worker only. Run only after the\n// unchanged genuine public witness prep (not an ordinary-route or caller-data option).\nconst markPreparedChapter = (source, capsule, envelope) => {\n  const canonical = value => JSON.stringify(value, (_, node) =>\n    node && typeof node === 'object' && !Array.isArray(node)\n      ? Object.fromEntries(Object.entries(node).sort(([x],[y]) => x < y ? -1 : x > y ? 1 : 0))\n      : node);\n  const sha = value => createHash('sha256').update(canonical(value)).digest('hex');\n  if (sha(capsule) !== 'eb9df94df7da8e25bc1894b1e204ea5207fb6e915b73c66953f9bdc917560ee8'\n      || sha(envelope) !== '99a358a66c8258d8c090392b8f4ad15580cce1f707678bf0e83b009b506af806'\n      || Object.keys(capsule.bodies).length !== 7) throw Error('Wrong test-only Chapter 3 installation');\n  const boundary = '\\n---\\n{sourceDatedHeading && sourceNotesWrapper';\n  if (source.split(boundary).length !== 2) throw Error('Protected route boundary drift');\n  const arm = `\nif (frame !== 'capsule-chapter-statute-v1' || !paired || !sourceNotesWrapper\n    || !grant || grant.owner !== input.selected.owner || grant.identifier !== input.selected.identifier\n    || grant.edition !== input.edition || grant.memberSha256 !== input.selected.memberSha256\n    || Astro.url.pathname !== input.base + input.route) {\n  throw new Error('Wrong test-only installed statute identity');\n}\nconst sourceChapterSearchProof = Object.freeze({token: Symbol.for('usct.test-only-installed-chapter-search/v1'),\n  selected: input.selected, content: input.content, route: input.route, edition: input.edition});\n`;\n  const scoped = source.replace(boundary, '\\n' + arm + boundary);\n  const props = '<PrivateOwnerLayout {...input} readerFrame={frame}';\n  if (scoped.split(props).length !== 4) throw Error('Protected layout invocation drift');\n  return scoped.split(props).join(props + ' sourceChapterSearchProof={sourceChapterSearchProof}');\n};\n// Worker needs candidate-only builtin import: import { createHash } from 'node:crypto';\n// Transform only this separately returned source for the new positive test, linking\n// exactly the same unchanged capsule/grant pure modules and actual revised owner layout.\n// Preserve the existing getStaticPaths and full-partial:false render; do not index here.\n" + String.raw`
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -98,12 +98,14 @@ function routeLinker(route, inputs, layoutPath, exactAliases=false) {
  };
 }
 if (a.routeFixture) {
- const { routeSource, capsule, grants, envelope, datedRoute, publicChapterOnly } = a.routeFixture;
+ const { routeSource, capsule, grants, envelope, datedRoute, publicChapterOnly, positiveChapterSearch } = a.routeFixture;
+ if (positiveChapterSearch && !publicChapterOnly) throw Error('Search test requires the exact public chapter witness');
  const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
  const capsulePath='../../inputs/capsule.json';
  const notesPath='../../inputs/source-notes-grant.json';
  const capsuleModule=asModule('export default '+JSON.stringify(capsule)+';');
- const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
+ const route=await transform(positiveChapterSearch ? markPreparedChapter(routeSource,capsule,envelope) : routeSource,
+   {filename:'private-reader-capsule-route.astro',internalURL});
  const statuteLinker=routeLinker(route,new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],
    [notesPath,'stagedNotes']]),layoutPath);
  const pairs=Object.entries(grants);
@@ -814,6 +816,73 @@ it('readbacks the exact eight staged public Chapter 3 routes through Astro Conta
   expect(check.status, check.stderr).toBe(0);
   expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release');
 }, 14_000);
+
+it('installs search only on seven fresh exact public Chapter 3 owner articles', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-paired-public-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--public-ch3-container-inputs', witness], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 128 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const admitted = JSON.parse(prep.stdout) as {
+    capsule: { bodies: Record<string, unknown> };
+    envelope: { grants: Record<string, unknown> }; datedRoute: string;
+  };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const render = (positiveChapterSearch: boolean) => spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      routeFixture: { ...admitted, grants: admitted.envelope.grants, routeSource, publicChapterOnly: true, positiveChapterSearch },
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  const rendered = render(true);
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr).toBe(0);
+  const output = JSON.parse(rendered.stdout) as Array<{ html?: string; error?: string }>;
+  const routes = Object.keys(admitted.capsule.bodies);
+  expect(routes).toHaveLength(7);
+  const allRoutes = [...routes, 'browse/title-9/chapter-3/'];
+  expect(output).toHaveLength(8);
+  expect(output.map(x => x.error)).toEqual(Array(8).fill(undefined));
+  for (const { html } of output) {
+    expect(html).toMatch(/^<!doctype html>/i);
+    expect(html?.match(/<!doctype html>/gi)).toHaveLength(1);
+  }
+  const pages = Object.fromEntries(allRoutes.map((r, i) => [r, output[i]!.html]));
+  const check = spawnSync('python3', [...args, '--public-ch3-container-search-readback', witness], {
+    encoding: 'utf8', timeout: 2500, maxBuffer: 128 * 1024,
+    input: JSON.stringify({ envelope: admitted.envelope, pages }),
+  });
+  if (check.error) throw check.error;
+  expect(check.status, check.stderr).toBe(0);
+  expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; exact seven owned search roots; no release');
+  const ordinary = render(false);
+  if (ordinary.error) throw ordinary.error;
+  expect(ordinary.status, ordinary.stderr).toBe(0);
+  const baseline = JSON.parse(ordinary.stdout) as Array<{ html?: string; error?: string }>;
+  expect(baseline).toHaveLength(8);
+  expect(baseline.map(v => v.error)).toEqual(Array(8).fill(undefined));
+  for (let i = 0; i < routes.length; i++) {
+    // This comparison does not change what the protected readback checks.
+    expect(output[i]!.html!.replace('<article data-pagefind-body ', '<article ')).toBe(baseline[i]!.html);
+  }
+  expect(output.at(-1)?.html).toBe(baseline.at(-1)?.html);
+  const route = routes[0]!;
+  const tampered = { ...pages, [route]: pages[route]!.replace(
+    '<article data-pagefind-body ', '<article data-pagefind-body="unexpected" ') };
+  const red = spawnSync('python3', [...args, '--public-ch3-container-search-readback', witness], {
+    encoding: 'utf8', timeout: 2500, maxBuffer: 128 * 1024,
+    input: JSON.stringify({ envelope: admitted.envelope, pages: tampered }),
+  });
+  if (red.error) throw red.error;
+  expect(red.status).toBe(1);
+  expect(red.stderr).toContain('search marker outside exact visible owner article');
+}, 22_000);
 
 it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
