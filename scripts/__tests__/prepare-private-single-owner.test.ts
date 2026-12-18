@@ -20,7 +20,8 @@ test('private single-owner prepare binds the full nine-file synthetic stage', ()
   expect(replay.status, replay.stderr).toBe(0);
   expect(replay.stderr).toBe('');
   expect(replay.stdout.trim()).toBe(
-    'synthetic CLI: python -I -S -BO, 9 actual byte-exact files, five negatives no stdout/allocation',
+    'synthetic CLI: python -I -S -BO, 9 actual byte-exact files, five negatives no stdout/allocation\n' +
+    'tracked writer: same-UID stage pathname replacement cannot redirect or overwrite leaf',
   );
 });
 

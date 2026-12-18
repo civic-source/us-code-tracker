@@ -1,6 +1,7 @@
 """Run only in a permitted disposable /tmp. No real stage or runtime."""
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -82,4 +83,32 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='synthetic-private-prepare-')
     red(run(pin),'bounded')
     altered_pin,_=write({**grant,'position':False})
     red(run(altered_pin),'exact source Notes grant required')
+
+    # A same-UID replacement of the stage name must not redirect the tracked leaf writer.
+    writer=runpy.run_path(str(cli),run_name='held_fd_fixture')
+    original=root/'fd-before'; original.mkdir(mode=0o700)
+    held=root/'fd-held'
+    stage_fd=writer['open_dir'](original)
+    before=writer['ident'](os.fstat(stage_fd))
+    leaf='src/inputs/probe.txt'
+    try:
+        original.rename(held)
+        substituted=original/leaf
+        substituted.parent.mkdir(parents=True)
+        substituted.write_bytes(b'untouched replacement')
+        writer['write_leaf'](stage_fd,leaf,b'held stage fixture')
+        need(writer['ident'](held.stat())==before and writer['ident'](original.stat())!=before
+             and (held/leaf).read_bytes()==b'held stage fixture'
+             and substituted.read_bytes()==b'untouched replacement','held stage was redirected')
+        try:
+            writer['write_leaf'](stage_fd,leaf,b'must not overwrite')
+        except FileExistsError:
+            pass
+        else:
+            raise ValueError('held stage writer accepted existing leaf')
+        need((held/leaf).read_bytes()==b'held stage fixture'
+             and substituted.read_bytes()==b'untouched replacement','existing fixture leaf changed')
+    finally:
+        os.close(stage_fd)
     print('synthetic CLI: python -I -S -BO, 9 actual byte-exact files, five negatives no stdout/allocation')
+    print('tracked writer: same-UID stage pathname replacement cannot redirect or overwrite leaf')
