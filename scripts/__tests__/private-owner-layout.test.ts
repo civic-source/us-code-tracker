@@ -391,12 +391,21 @@ it('the physical capsule CLI refuses a re-pinned publication claim before Astro'
   expect(result.stderr).toMatch(/not an admitted dry capsule/);
 });
 
-it('accepts only separately approved title-only ownership without a chapter, Notes, or index role', () => {
+it('accepts independently scoped §9500 Subtitle I ownership and the retained native Credit projection', () => {
   const title = 'browse/title-26/';
   const route = 'statute/title-26/section-9500/';
-  const selected = { ...caseRows[statute], identifier: '/us/usc/t26/s9500' };
-  const locator = { tag: 'span', attrs: { 'data-source-locator': '/us/stat/95/1723' }, children: [{ text: 'Authority' }] };
-  const body = [heading, operative, { ...credit, children: [{ tag: 'p', attrs: {}, children: [locator] }] }];
+  // Partial PL119-154 projection from independently retained usc26.xml owner and Credit evidence.
+  // This fixture intentionally omits Notes; it does not establish their absence in publisher source.
+  const selected = { ...caseRows[statute], identifier: '/us/usc/t26/s9500',
+    owner: 'id024c4a87-df8e-11f1-b1d7-c57e5e20f994',
+    memberSha256: '6f352050ca855d7ff28ffafdb5da3a3c5b6242b563946324660c16d06b348acf' };
+  const pl = { tag: 'span', attrs: { 'data-source-locator': '/us/pl/97/119/tI/s103/a' },
+    children: [{ text: 'Pub. L. 97–119, title I, § 103(a)' }] };
+  const locator = { tag: 'span', attrs: { 'data-source-locator': '/us/stat/95/1636' },
+    children: [{ text: '95 Stat. 1636' }] };
+  const when = { tag: 'time', attrs: { datetime: '1981-12-29' }, children: [{ text: 'Dec. 29, 1981' }] };
+  const creditRuns = [{ text: '(Added ' }, pl, { text: ', ' }, when, { text: ', ' }, locator, { text: '.)' }];
+  const body = [heading, operative, { ...credit, children: [{ tag: 'p', attrs: {}, children: creditRuns }] }];
   const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const placement = { role: 'chapterless-active-v1', chapter: null, sourceStatus: null,
     expectedRoute: route, subtitle: '/us/usc/t26/stI', contentSha256: sha(body) };
@@ -406,8 +415,15 @@ it('accepts only separately approved title-only ownership without a chapter, Not
   const navigation = { edition, memberSha256: selected.memberSha256, titleLabel: 'Title 26', chapterLabel: null, routes };
   const good = { base, edition, route, selected, approvedRoutes: approve(trusted), content: body, navigation };
   const rebind = (v: unknown) => approve({ ...trusted, chapterlessPlacement: { ...placement, ...Object(v) } });
+  // Stale-hash control: checks exact content binding, not generic source locator semantics.
   const wrongCredit = [...body.slice(0, -1), { ...credit, children: [{ tag: 'p', attrs: {}, children: [
-    { ...locator, attrs: { 'data-source-locator': '/us/stat/95/1724' } },
+    ...creditRuns.slice(0, 5), { ...locator, attrs: { 'data-source-locator': '/us/stat/95/1637' } }, creditRuns[6],
+  ] }] }];
+  // Re-pinned body, same visible citation: the chapterless inert-role guard must refuse a link.
+  const activeCredit = [...body.slice(0, -1), { ...credit, children: [{ tag: 'p', attrs: {}, children: [
+    ...creditRuns.slice(0, 5),
+    { tag: 'a', attrs: { href: 'https://www.govinfo.gov/content/pkg/STATUTE-95/pdf/STATUTE-95-Pg1636.pdf' }, children: locator.children },
+    creditRuns[6],
   ] }] }];
   const notesBody = [...body, notes];
   const cases = [
@@ -422,6 +438,7 @@ it('accepts only separately approved title-only ownership without a chapter, Not
     { ...good, navigation: { ...navigation, edition: 'pl-119-142' } },
     { ...good, selected: { ...selected, owner: caseRows[appendix].owner } },
     { ...good, content: wrongCredit },
+    { ...good, content: activeCredit, approvedRoutes: rebind({ contentSha256: sha(activeCredit) }) },
     { ...good, content: notesBody, approvedRoutes: rebind({ contentSha256: sha(notesBody) }) },
     { ...good, readerFrame: 'capsule-statute-v1' },
   ];
@@ -431,11 +448,20 @@ it('accepts only separately approved title-only ownership without a chapter, Not
   const [rendered, ...bad] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
   expect(rendered?.html).toContain(`data-served-path="${base}${route}" data-source-subtitle="/us/usc/t26/stI"`);
   expect(rendered?.html).toContain(`href="${base}${title}"`);
+  const renderedCreditMarkers = [...(rendered?.html ?? '').matchAll(/\b(data-source-locator|datetime)="([^"]*)"/g)]
+    .map(([, role, value]) => [role, value]);
+  expect(renderedCreditMarkers).toEqual([
+    ['data-source-locator', '/us/pl/97/119/tI/s103/a'],
+    ['datetime', '1981-12-29'],
+    ['data-source-locator', '/us/stat/95/1636'],
+  ]);
+  expect(rendered?.html).not.toMatch(/href="[^"]*(?:97\/119|95\/1636)/);
   expect(rendered?.html).not.toMatch(/chapter-0|data-chapter|data-pagefind-body/);
   expect(bad.map(row => row.error)).toEqual([
     ...Array(8).fill('Unproved title-only owner, source ancestry or reciprocal browse placement'),
     'Candidate route and source owner mismatch',
     'Independent chapterless content digest mismatch',
+    'Unsupported chapterless link, Notes or search role',
     'Unsupported chapterless link, Notes or search role',
     'Reader frame requires an admitted numeric capsule statute',
   ]);
