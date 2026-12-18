@@ -338,3 +338,121 @@ test('candidate native subsection inline slots retain separately pinned date, in
   dateLeaf(foreign).attrs.xmlns = 'urn:foreign';
   refused(call(foreign,foreign), 'Unsupported expanded name');
 });
+
+test('candidate dated heading and chapeau preserve three native date positions and ordered numbered paragraphs', () => {
+  const q = '{http://xml.house.gov/schemas/uslm/1.0}';
+  type Node = { attrs: Record<string,string>; children: Node[]; position: number[]; qname: string; tail: string | null; text: string | null };
+  const node = (tag: string, attrs: Node['attrs'], position: number[], text: Node['text'],
+    tail: Node['tail'], children: Node[] = []): Node => ({attrs,children,position,qname:q+tag,tail,text});
+  const nativeDate = (position: number[], tail: string | null) =>
+    node('date',{date:'1958-06-10'},position,'June 10, 1958',tail);
+  const firstNative = id(20);
+  const secondNative = id(21);
+  const forest = [
+    node('heading',{},[1],'Convention of ','\n',[nativeDate([1,0],null)]),
+    node('chapeau',{class:'indent0',style:'-uslm-lc:I11'},[2],'If the Convention of ',null,[nativeDate([2,0],', applies:')]),
+    node('paragraph',{class:'indent1',id:firstNative,identifier:first+'/1',style:'-uslm-lc:I12'},[3],null,'\n',[
+      node('num',{value:'1'},[3,0],'(1)',null),node('content',{},[3,1],' The plain rule.','\n'),
+    ]),
+    node('paragraph',{class:'indent1',id:secondNative,identifier:first+'/2',style:'-uslm-lc:I12'},[4],null,'\n',[
+      node('num',{value:'2'},[4,0],'(2)',null),node('content',{},[4,1],' Convention of ','\n',[nativeDate([4,1,0],', shall apply.')]),
+    ]),
+  ];
+  const xmlNode = (n: Node): string => {
+    const name = n.qname.slice(n.qname.indexOf('}') + 1);
+    const attrs = Object.entries(n.attrs).map(([k,v]) => ' '+k+'="'+v+'"').join('');
+    return '<'+name+attrs+'>'+(n.text ?? '')+n.children.map(xmlNode).join('')+'</'+name+'>'+(n.tail ?? '');
+  };
+  const call = (observed: Node[], independent: Node[] = forest, claimChapter = chapter) => {
+    const source = xml.replace('<heading>Fixture dated owner</heading><content>'+p+prefix+
+      '<date date="'+iso+'">'+date+'</date>'+tail+'</p></content>',observed.map(xmlNode).join(''));
+    const opts = { ...options,sourceSha256:sha(source) };
+    const inventory = JSON.stringify({ ...manifest,sourceSha256:opts.sourceSha256 });
+    const roster = sha(inventory);
+    const authority = { ...expected,sourceSha256:opts.sourceSha256,inventorySha256:roster,
+      ancestors: [['title',title,id(1)],['chapter',claimChapter,id(2)]],
+      operativeSha256:hash(independent),notesSha256:hash({ ...expectedNotes,wrapperSlot:6,memberSha256:opts.sourceSha256 }),
+      nativeForest: { profile:'dated-heading-chapeau-numbered-v1',publisherIds:[firstNative,secondNative],paragraphRoles:['plain','date'] } };
+    return traceOwnedTitleAdmission(source,opts,inventory,roster,undefined,undefined,fixtureProfile(authority));
+  };
+  const got = call(forest);
+  if (!got.ok) throw got.error;
+  expect(got.value.compositeOwner?.operative).toEqual({profile:'dated-heading-chapeau-numbered-v1',roots:forest});
+  expect(got.value.compositeOwner?.stageEligible).toBe(false);
+  const edit = (f: (nodes: Node[]) => void) => {const x=structuredClone(forest);f(x);return x;};
+  const differentISO = edit(x => { x[0]!.children[0]!.attrs.date = '1958-06-11'; });
+  refused(call(differentISO), 'Independent composite operative');
+  const invalid = edit(x => { x[0]!.children[0]!.attrs.date = '1958-02-31'; });
+  refused(call(invalid,invalid), 'Incompatible notice inline atom');
+  const switched = edit(x => { [x[2],x[3]] = [x[3]!,x[2]!]; });
+  refused(call(switched,switched), 'Native subsection identity or numbered position');
+  refused(call(forest,forest,title+'/ch4'), 'Composite owner identity or direct roles');
+  const noTail = edit(x => { x[1]!.children[0]!.tail = null; });
+  refused(call(noTail,noTail), 'Native subsection inline role or lexical placement');
+  const smallcaps = edit(x => { x[0]!.children[0]!.qname=q+'inline'; x[0]!.children[0]!.attrs={class:'small-caps'}; });
+  refused(call(smallcaps,smallcaps), 'Unsupported expanded name');
+});
+
+test('candidate native smallcaps headings share the exact heading role across both closed branch topologies', () => {
+  const q = '{http://xml.house.gov/schemas/uslm/1.0}';
+  type Node = { attrs: Record<string,string>; children: Node[]; position: number[]; qname: string; tail: string | null; text: string | null };
+  const node = (tag: string, attrs: Node['attrs'], position: number[], text: Node['text'],
+    tail: Node['tail'], children: Node[] = []): Node => ({attrs,children,position,qname:q+tag,tail,text});
+  const xmlNode = (n: Node): string => {
+    const name = n.qname.slice(n.qname.indexOf('}') + 1);
+    const attrs = Object.entries(n.attrs).map(([k,v]) => ' '+k+'="'+v+'"').join('');
+    return '<'+name+attrs+'>'+(n.text ?? '')+n.children.map(xmlNode).join('')+'</'+name+'>'+(n.tail ?? '');
+  };
+  for (const numbered of [false,true]) {
+    const profile = numbered ? 'smallcaps-numbered-chapeau-v1' : 'smallcaps-lettered-subsections-v1';
+    const labels = numbered ? ['1','2','3','4'] : ['a','b'];
+    const ids = labels.map((_,i) => id(20+i));
+    const lead = numbered ? [node('chapeau',{class:'indent0',style:'-uslm-lc:I11'},[2],'In this chapter:',null)] : [];
+    const branches = labels.map((label,i) => {
+      const slot = i + (numbered ? 3 : 2);
+      return node(numbered ? 'paragraph' : 'subsection',
+        {class:numbered?'indent1':'indent0',id:ids[i]!,identifier:first+'/'+label,style:numbered?'-uslm-lc:I12':'-uslm-lc:I11'},
+        [slot],null,'\n',[
+          node('num',{value:label},[slot,0],'('+label+')',null),
+          node('heading',{},[slot,1],' ',null,[node('inline',{class:'small-caps'},[slot,1,0],'Original '+label,'.—')]),
+          node('content',{},[slot,2],' The rule is ','\n',numbered && i===2
+            ? [node('ref',{href:'/us/usc/t18/s2246'},[slot,2,0],'section 2246',' applies.')] : []),
+        ]);
+    });
+    const forest = [node('heading',{},[1],'Native headings fixture',null),...lead,...branches];
+    const call = (data: Node[], expectedForest: Node[] = forest) => {
+      const src = xml.replace('<heading>Fixture dated owner</heading><content>'+p+prefix+
+        '<date date="'+iso+'">'+date+'</date>'+tail+'</p></content>',data.map(xmlNode).join(''));
+      const opts = { ...options,sourceSha256:sha(src) };
+      const inventory = JSON.stringify({ ...manifest,sourceSha256:opts.sourceSha256 });
+      const roster = sha(inventory);
+      const authority = { ...expected,sourceSha256:opts.sourceSha256,inventorySha256:roster,
+        operativeSha256:hash(expectedForest),notesSha256:hash({ ...expectedNotes,wrapperSlot:numbered?8:5,memberSha256:opts.sourceSha256 }),
+        nativeForest: {profile,publisherIds:ids,...(numbered?{paragraphRoles:['plain','plain','ref','plain']}: {})} };
+      return traceOwnedTitleAdmission(src,opts,inventory,roster,undefined,undefined,fixtureProfile(authority));
+    };
+    const actual = call(forest);
+    if (!actual.ok) throw actual.error;
+    expect(actual.value.compositeOwner?.operative).toEqual({profile,roots:forest});
+    expect(actual.value.compositeOwner?.stageEligible).toBe(false);
+    const leafAt = (data: Node[]) => data[numbered?2:1]!.children[1]!.children[0]!;
+    const badClass = structuredClone(forest); leafAt(badClass).attrs.class='smallCaps';
+    refused(call(badClass,badClass), 'Unsupported native smallcaps heading class');
+    const badLabel = structuredClone(forest); leafAt(badLabel).text='Other authored label';
+    refused(call(badLabel), 'Independent composite operative');
+    const badTail = structuredClone(forest); leafAt(badTail).tail='.— ';
+    refused(call(badTail,badTail), 'Unsupported native smallcaps heading placement');
+    const foreign = structuredClone(forest); leafAt(foreign).attrs.xmlns='urn:foreign';
+    refused(call(foreign,foreign), 'Unsupported expanded name');
+    if(numbered) {
+      const moved = structuredClone(forest);
+      const third = moved[4]!.children[2]!, fourth = moved[5]!.children[2]!;
+      [third.children,fourth.children] = [fourth.children,third.children];
+      refused(call(moved,moved), 'Native subsection inline role or lexical placement');
+    } else {
+      const extra = structuredClone(forest);
+      extra[1]!.children[2]!.children = [node('ref',{href:'/us/usc/t18/s2246'},[2,2,0],'section 2246',' applies.')];
+      refused(call(extra,extra), 'Unexpected native subsection lexical token');
+    }
+  }
+});
