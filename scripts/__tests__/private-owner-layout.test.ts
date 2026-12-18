@@ -812,7 +812,7 @@ it('readbacks the exact eight staged public Chapter 3 routes through Astro Conta
   });
   if (check.error) throw check.error;
   expect(check.status, check.stderr).toBe(0);
-  expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; no release');
+  expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release');
 }, 14_000);
 
 it('preserves the dated owner TIME and literal LF in one final compressed Astro file', () => {
