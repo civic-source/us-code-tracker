@@ -10,7 +10,10 @@
  * - Uses immutable release tagging (`publishImmutableReleaseTag`) without `git tag -f`.
  */
 
+import { createHash } from 'node:crypto';
 import { writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { err, ok, type Result } from '../packages/types/src/index.js';
+import { compileOwnedTitle, traceOwnedTitleAdmission } from '../packages/transformer/src/owned-title.js';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -170,6 +173,100 @@ export async function stageBatch(
   }
 
   return staged;
+}
+
+/**
+ * Opt-in companion to stageBatch for an independently pinned small regular
+ * member. Deliberately not a StagedTitleUpdate: nothing for the legacy
+ * transaction to commit and no publisher, source-text or release authority.
+ */
+export async function stageOwnedTitleCandidate(
+  rp: ReleasePointId,
+  paddedTitle: string,
+  scope: Readonly<{
+    memberName: string;
+    memberBytes: number;
+    sourceSha256: string;
+    generatedAt: string;
+    inventoryJson: string;
+    inventorySha256: string;
+  }>,
+  rateLimiter: TokenBucket,
+  fetcher: typeof downloadAndExtractXml,
+): Promise<Result<{
+  candidateOnly: true;
+  releaseEligible: false;
+  manifestSha256: string;
+  sourceSha256: string;
+  release: string;
+  sections: Array<{
+    publisherId: string; identifier: string; chapterIdentifier: string;
+    sourceStatus: 'active' | null; path: string; bodyMarkdown: string;
+  }>;
+}>> {
+  const { memberName, memberBytes, sourceSha256, generatedAt, inventoryJson, inventorySha256 } = scope;
+  const release = parseReleasePointStr(`pl/${rp.congress}/${rp.lawSegment ?? rp.law}`);
+  if (!release || release.label !== rp.label || release.law !== rp.law
+      || !/^(?:0[1-9]|[1-4][0-9]|5[0-24])$/.test(paddedTitle)
+      || memberName !== `usc${paddedTitle}.xml` || !Number.isSafeInteger(memberBytes)
+      || memberBytes <= 0 || memberBytes > 2 * 1024 * 1024
+      || !/^[0-9a-f]{64}$/.test(sourceSha256) || !/^[0-9a-f]{64}$/.test(inventorySha256)
+      || Buffer.byteLength(inventoryJson) > 128 * 1024
+      || createHash('sha256').update(inventoryJson).digest('hex') !== inventorySha256) {
+    return err(new Error('Unsupported or unpinned owned title scope'));
+  }
+  try {
+    const fetched = await fetcher(release, paddedTitle, rateLimiter, log);
+    if (fetched.kind !== 'ok' || Buffer.byteLength(fetched.xml) !== memberBytes
+        || createHash('sha256').update(fetched.xml).digest('hex') !== sourceSha256) {
+      return err(new Error('Pinned owned title member absent or changed'));
+    }
+    const options = { title: String(Number(paddedTitle)), release: release.label, generatedAt, sourceSha256 };
+    const trace = traceOwnedTitleAdmission(fetched.xml, options, inventoryJson, inventorySha256);
+    if (!trace.ok) return trace;
+    if (!trace.value.records.length || trace.value.records.some(record => record.state !== 'identity-only')) {
+      return err(new Error('Owned title has a held or empty ordinary cohort'));
+    }
+    // Trace just reconciled these exact external fields against actual source.
+    // Read that same pinned receipt again only for the field-by-field emitted join.
+    const expected = (JSON.parse(inventoryJson) as {
+      records: Array<{
+        publisherId: string; identifier: string; chapterIdentifier: string;
+        sourceStatus: 'active' | null; path: string;
+      }>;
+    }).records;
+    const compiled = compileOwnedTitle(fetched.xml, options);
+    if (!compiled.ok) return compiled;
+    if (compiled.value.notices.length || compiled.value.sections.length !== expected.length) {
+      return err(new Error('Owned title emitted roster differs'));
+    }
+    const sections = [];
+    let bodyBytes = 0;
+    for (const [i, row] of expected.entries()) {
+      const item = compiled.value.sections[i]!;
+      const rawStatus = item.owner.statusEvidence === 'unmarked' ? null : item.owner.status;
+      if (item.routeState !== 'chapter' || item.owner.status !== 'active' || item.path !== row.path
+          || item.owner.publisherId !== row.publisherId || item.owner.identifier !== row.identifier
+          || item.owner.chapterIdentifier !== row.chapterIdentifier || rawStatus !== row.sourceStatus) {
+        return err(new Error('Owned title emitted owner, path or status differs'));
+      }
+      // A heading, Credit or Notes alone is not evidence the compiler emitted a
+      // body. This presence check makes no claim about legal-text fidelity.
+      const beforeEditorial = item.bodyMarkdown.split(/^## (?:Source Credit|Notes)$/m, 1)[0] ?? '';
+      if (!beforeEditorial.split('\n').some(line => line.trim() && !/^\s*#{1,6}(?:\s|$)/.test(line))) {
+        return err(new Error('Owned title emitted empty body'));
+      }
+      bodyBytes += Buffer.byteLength(item.bodyMarkdown);
+      if (bodyBytes > 512 * 1024) return err(new Error('Bounded owned title body output'));
+      sections.push({ publisherId: item.owner.publisherId, identifier: item.owner.identifier,
+        chapterIdentifier: row.chapterIdentifier, sourceStatus: row.sourceStatus, path: item.path,
+        bodyMarkdown: item.bodyMarkdown });
+    }
+    return ok({ candidateOnly: true, releaseEligible: false, manifestSha256: inventorySha256,
+      sourceSha256, release: release.label, sections });
+  } catch (error: unknown) {
+    return err(error instanceof Error ? error : new Error('Owned title candidate failed'));
+  }
 }
 
 /**
