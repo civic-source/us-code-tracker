@@ -17,6 +17,27 @@ function keys(x:unknown,names:string):boolean {
 }
 function need(v:unknown,m:string): asserts v { if(!v) throw Error(m); }
 type ForestProof={modelSha256:string;memberSha256:string;positions:Position[]};
+function requireSingleDatedCredit(credit:Atom[], creditId:string, owner:string) {
+  need(Array.isArray(credit)&&credit.every(x=>x&&typeof x==='object')
+    &&credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
+    &&credit.filter(x=>x.kind==='locator').map(x=>typeof x.locator==='string'?x.locator.split('/')[2]:null).join(',')==='pl,stat'
+    &&creditId!==owner,'Exact dated Source Credit profile');
+}
+function renderCreditAtom(r:Atom):Node {
+  need(r&&text(r.text,8192),'Bounded source literal');
+  if(r.kind==='text'&&keys(r,'kind,text'))return t(r.text);
+  if(r.kind==='locator'&&keys(r,'kind,locator,text')&&token(r.locator,/^\/us\/(?:usc|pl|stat)(?:\/[A-Za-z0-9-]+){2,10}$/))
+    return e('span',{'data-source-locator':r.locator},[t(r.text)]);
+  if(r.kind==='date'&&keys(r,'iso,kind,text')&&token(r.iso,/^\d{4}-\d{2}-\d{2}$/,10)
+     &&Number.isFinite(Date.parse(r.iso))&&new Date(r.iso).toISOString().slice(0,10)===r.iso)
+    return e('time',{datetime:r.iso},[t(r.text)]);
+  throw Error('Unadmitted typed inline role');
+}
+function renderSingleDatedCredit(creditId:string, credit:Atom[]):Node {
+  need(Array.isArray(credit)&&credit.length>=1&&credit.length<=64,'Bounded atom roster');
+  return e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:creditId},
+    [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},credit.map(renderCreditAtom))]);
+}
 function renderForestNodes(blocks: Block[], root: string, ids: Set<string>, bookmarks: Set<string>,
   atoms: (runs: Atom[], lane: 'operative'|'credit'|'heading') => Node[], nativeChapter = false): Node[] {
   const tree=(rows:Block[],depth=0,parent=root,path:string[]=[]):Node[]=>{
@@ -103,23 +124,17 @@ function materializeIssuedForests(raw:Uint8Array,proof:ForestProof,creditMode:'s
         return e('span',{class:'publisher-inline-heading'},[t(r.text)]);
       }
       if(r.kind==='locator'&&lane!=='heading'&&keys(r,'kind,locator,text')&&token(r.locator,/^\/us\/(?:usc|pl|stat)(?:\/[A-Za-z0-9-]+){2,10}$/))return e('span',{'data-source-locator':r.locator},[t(r.text)]);
-      if(r.kind==='date'&&lane==='credit'&&keys(r,'iso,kind,text')&&token(r.iso,/^\d{4}-\d{2}-\d{2}$/,10)
-         &&Number.isFinite(Date.parse(r.iso))&&new Date(r.iso).toISOString().slice(0,10)===r.iso)return e('time',{datetime:r.iso},[t(r.text)]);
       throw Error('Unadmitted typed inline role');
       });
     };
     const ids=new Set<string>([o.owner,o.creditId]);
     const bookmarks=new Set<string>([o.owner,o.creditId,'source-credit','current-statute-body',...(chapterBranch?[chapterBranch.headingId]:[])]);
-    if(creditMode==='single-dated')need(Array.isArray(o.credit)&&o.credit.every(x=>x&&typeof x==='object')&&o.credit.filter(x=>x.kind!=='text').map(x=>x.kind).join(',')==='locator,date,locator'
-       &&o.credit.filter(x=>x?.kind==='locator').map(x=>typeof x.locator==='string'?x.locator.split('/')[2]:null).join(',')==='pl,stat'
-       &&o.creditId!==o.owner,'Exact dated Source Credit profile');
+    if(creditMode==='single-dated')requireSingleDatedCredit(o.credit,o.creditId,o.owner);
     const label=o.number+o.heading;
     need(label.trim()&&label.length<=240,'Candidate H1 label limit');
     const selected={role:'statute',owner:o.owner,identifier:o.identifier,memberSha256:proof.memberSha256,label};
     const content=[e('h1',{id:chapterBranch?.headingId??o.owner},[t(selected.label)]),...renderForestNodes(o.blocks,o.identifier,ids,bookmarks,atoms)];
-    if(creditMode==='single-dated')content.push(
-      e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:o.creditId},
-        [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},atoms(o.credit,'credit'))]));
+    if(creditMode==='single-dated')content.push(renderSingleDatedCredit(o.creditId,o.credit));
     return {payload:{route:a.route, selected, presentation:caps?'publisher-inline-smallcaps':undefined, content},
       creditId:o.creditId};
   });
@@ -356,4 +371,39 @@ export function adaptIssuedChapterNativeLegalForest(
       throw Error('Unadmitted chapter native inline role');
     },true)];
   return {edition:a.edition,payload:{route:a.route,selected,content},creditId:a.creditId,candidateOnly:true,stageEligible:false,releaseEligible:false};
+}
+
+/** Opt-in legal + one historic publication Credit; Notes and staging remain separate. */
+export function adaptIssuedChapterNativeDatedOwnerWithCredit(
+  raw:Uint8Array, scopeRaw:Uint8Array, expectedScopeSha256:string, expectedCreditLaneSha256:string,
+) {
+  // Snapshot once so the validated DTO and the later editorial read are the same bytes.
+  need(raw.length>0&&raw.length<=24*1024&&scopeRaw.length>0&&scopeRaw.length<=8192
+    &&token(expectedCreditLaneSha256,validPin,64),'Independent native Credit lane pin');
+  const dtoBytes=Uint8Array.from(raw),scopeBytes=Uint8Array.from(scopeRaw);
+  const legal=adaptIssuedChapterNativeLegalForest(dtoBytes,scopeBytes,expectedScopeSha256);
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  const scope=JSON.parse(decoder.decode(scopeBytes)) as {schema:string;creditId:string};
+  const dto=JSON.parse(decoder.decode(dtoBytes)) as {credit:{id:string;atoms:Array<{
+    kind:unknown;text:unknown;date?:unknown;locator?:unknown;
+  }>};owner:string};
+  const credit=dto.credit;
+  need(scope.schema==='usct.private-chapter-native-legal-forest-dated-numbered/v1'
+    &&keys(credit,'atoms,id')&&credit.id===scope.creditId&&credit.id===legal.creditId
+    &&Array.isArray(credit.atoms)&&credit.atoms.length===7,'Exact native single-publication Credit scope');
+  const kinds=['text','inert-locator','text','date','text','inert-locator','text'];
+  const atoms=credit.atoms.map<Atom>((atom,i)=>{
+    need(atom&&atom.kind===kinds[i]&&text(atom.text,8192),'Exact native Credit atom order');
+    if (atom.kind==='text'&&keys(atom,'kind,text')) return {kind:'text',text:atom.text};
+    if (atom.kind==='inert-locator'&&keys(atom,'kind,locator,text')&&typeof atom.locator==='string')
+      return {kind:'locator',locator:atom.locator,text:atom.text};
+    if (atom.kind==='date'&&keys(atom,'date,kind,text')&&typeof atom.date==='string')
+      return {kind:'date',iso:atom.date,text:atom.text};
+    throw Error('Exact native Credit atom fields');
+  });
+  requireSingleDatedCredit(atoms,credit.id,dto.owner);
+  const lane=renderSingleDatedCredit(credit.id,atoms);
+  need(createHash('sha256').update(JSON.stringify(lane)).digest('hex')===expectedCreditLaneSha256,
+    'Independent native Credit lane differs');
+  return {...legal,payload:{...legal.payload,content:[...legal.payload.content,lane]}};
 }
