@@ -32,11 +32,24 @@ const frame = chapterMixed ? 'capsule-chapter-statute-v1' : capsule.schema === "
   ? "capsule-chapter-statute-v1" : "capsule-statute-v1";
 if (Object.hasOwn(input, 'sourceNotesWrapper')) throw new Error('Untrusted source Notes prop');
 if (Object.hasOwn(input, 'sourceDatedHeading')) throw new Error('Untrusted source dated-heading prop');
+type DatedHeading = Readonly<{ route: string; edition: string; owner: string; identifier: string;
+  memberSha256: string; bookmark: string; lead: string; iso: string; literal: string; followingTail: '\n' }>;
 const installed = stagedNotes as SourceNotesGrant | {
   schema: 'usct.private-chapter-paired-notes-grants/v1'; grants: Record<string, SourceNotesGrant>;
+} | {
+  schema: 'usct.private-chapter-paired-notes-grants/v2'; grants: Record<string, SourceNotesGrant>;
+  datedHeadings: Record<string, DatedHeading>;
 } | null;
 const paired = installed !== null && 'schema' in installed;
-if (paired && (!chapterMixed || installed.schema !== 'usct.private-chapter-paired-notes-grants/v1'
+const dated = paired && installed.schema === 'usct.private-chapter-paired-notes-grants/v2';
+if (dated && (!installed.datedHeadings || !Object.keys(installed.datedHeadings).length
+  || !Object.keys(installed.datedHeadings).every(route => Object.hasOwn(capsule.bodies, route))
+  || (Object.hasOwn(installed.datedHeadings,input.route) && !installed.datedHeadings[input.route]))) {
+  throw new Error('Required independent dated heading roster differs');
+}
+const sourceDatedHeading = dated && Object.hasOwn(installed.datedHeadings,input.route)
+  ? installed.datedHeadings[input.route] : undefined;
+if (paired && (!chapterMixed || (!dated && installed.schema !== 'usct.private-chapter-paired-notes-grants/v1')
   || !installed.grants || Object.keys(installed.grants).length !== Object.keys(capsule.bodies).length
   || !Object.keys(capsule.bodies).every(route => Object.hasOwn(installed.grants, route)))) {
   throw new Error('Required independent paired Notes roster differs');
@@ -70,6 +83,8 @@ if (grant !== null && grant.route === input.route) {
   });
 }
 ---
-{sourceNotesWrapper
+{sourceDatedHeading && sourceNotesWrapper
+  ? <PrivateOwnerLayout {...input} readerFrame={frame} sourceNotesWrapper={sourceNotesWrapper} sourceDatedHeading={sourceDatedHeading} />
+  : sourceNotesWrapper
   ? <PrivateOwnerLayout {...input} readerFrame={frame} sourceNotesWrapper={sourceNotesWrapper} />
   : <PrivateOwnerLayout {...input} readerFrame={frame} />}

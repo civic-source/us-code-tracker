@@ -646,12 +646,15 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
 
 
 def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_receipt,
-                                   roster_raw, expected_roster, model_entries):
+                                   roster_raw, expected_roster, model_entries, *, for_installation=False):
     """Pure all-owner admission; the roster pin must come from independent scope."""
     title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent paired Notes roster")
-    roster = title_input_object(roster_raw, "schema rows", "paired Notes roster")
+    roster = title_input_object(
+        roster_raw, "schema rows datedHeadings" if for_installation else "schema rows", "paired Notes roster")
+    schema = ("usct.private-chapter-paired-notes-roster/v2" if for_installation
+              else "usct.private-chapter-paired-notes-roster/v1")
     need(capsule["schema"] == MIXED_CHAPTER_SCHEMA and context["schema"] == MIXED_AUTHORITY
-         and roster["schema"] == "usct.private-chapter-paired-notes-roster/v1"
+         and roster["schema"] == schema
          and type(roster["rows"]) is list and type(model_entries) is list
          and 1 <= len(roster["rows"]) == len(model_entries) == len(context["owners"]) <= 64,
          "incomplete paired Notes collection")
@@ -670,12 +673,54 @@ def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_recei
         need(type(row) is dict and row.keys() == fields
              and all(row[k] == owner[k] for k in ("route", "owner", "identifier", "bodySha256")),
              "wrong ordered independent paired Notes roster row")
-    return {
+    grants = {
         row["route"]: _admitted_source_notes(
             capsule, context, raw_receipt, expected_receipt, model_by_route[row["route"]], paired_row=row
         )
         for row in roster["rows"]
     }
+    if not for_installation:
+        return grants
+    headings = roster["datedHeadings"]
+    need(type(headings) is dict and 1 <= len(headings) <= len(grants) and headings.keys() <= grants.keys(),
+         "invalid independent dated heading roster")
+    installed = {}
+    fields = {"route", "owner", "identifier", "edition", "memberSha256", "bookmark", "lead",
+              "iso", "literal", "followingTail"}
+    from datetime import date
+    for route, record in capsule["bodies"].items():
+        body = record["content"]
+        root = body[0] if body and type(body[0]) is dict else {}
+        children = root.get("children")
+        contains_time = (root.get("tag") == "h1" and type(children) is list
+                         and any(type(n) is dict and n.get("tag") == "time" for n in children))
+        need((route in headings) == contains_time, "missing or unused independent native dated heading")
+        if not contains_time:
+            continue
+        expected = headings[route]
+        selected = record["selected"]
+        need(type(expected) is dict and expected.keys() == fields
+             and all(type(v) is str for v in expected.values())
+             and expected["route"] == route and expected["edition"] == record["edition"]
+             and all(expected[k] == selected[k] for k in ("owner", "identifier", "memberSha256"))
+             and re.fullmatch(r"[A-Za-z0-9_-]{1,192}", expected["bookmark"])
+             and expected["followingTail"] == "\n" and expected["lead"].strip() and expected["literal"].strip()
+             and expected["lead"] + expected["literal"] == selected["label"]
+             and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", expected["iso"]),
+             "unproved independent native dated heading")
+        try:
+            valid_date = date.fromisoformat(expected["iso"]).isoformat() == expected["iso"]
+        except ValueError:
+            valid_date = False
+        need(valid_date and body[:2] == [
+            {"tag":"h1", "attrs":{"id":expected["bookmark"]}, "children":[
+                {"text":expected["lead"]}, {"tag":"time", "attrs":{"datetime":expected["iso"]},
+                                           "children":[{"text":expected["literal"]}]}]},
+            {"text":"\n"},
+        ], "exact native dated heading or following tail differs")
+        installed[route] = expected
+    # Diagnostic result only: the normal CLI does not opt into v2 until physical readback is qualified.
+    return {"schema":"usct.private-chapter-paired-notes-grants/v2", "grants":grants, "datedHeadings":installed}
 
 
 def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model, *, paired_row=None):
