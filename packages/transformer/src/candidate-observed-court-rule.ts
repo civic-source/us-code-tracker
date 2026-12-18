@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
+import {
+  checkCourtRuleNative as check, leafCourtRuleNative as leaf, projectCourtRuleCredit,
+  type Native, type Content, type Attrs,
+} from './candidate-court-rule-credit.js';
 
 const USLM = '{http://xml.house.gov/schemas/uslm/1.0}';
 const UUID = /^id[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const SHA = /^[0-9a-f]{64}$/;
-type Attrs = Record<string, string>;
-type Native = { qname: string; attrs: Attrs; children: Native[]; text: string|null; tail: string|null };
-type Content = { text: string } | { tag: string; attrs: Attrs; children: Content[] };
 type Pin = {
   edition: `Online@${number}-${number}`; memberName: string; memberSha256: string;
   observationSha256: string;
   shape?: 'ordered-direct-subsections-and-inline-notes-v1';
+  creditProfile?: 'repeated-amendment-effective-credit-v1';
 };
 
 function need(ok: unknown, message: string): asserts ok {
@@ -28,6 +30,8 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
     'Unbound court-rule source observation');
   const extended = pin.shape === 'ordered-direct-subsections-and-inline-notes-v1';
   need(pin.shape === undefined || extended, 'Unsupported native court-rule projection profile');
+  const repeatedCredit = pin.creditProfile === 'repeated-amendment-effective-credit-v1';
+  need(pin.creditProfile === undefined || repeatedCredit, 'Unsupported native court-rule Credit profile');
   const observed = JSON.parse(raw) as {
     admitted: false; ancestry: Pick<Native, 'qname' | 'attrs'>[]; ordinal: number[]; owner: Native;
   };
@@ -57,18 +61,6 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
   const identifier = owner.attrs.identifier;
   need(identifier, 'Missing court-rule source identifier');
 
-  const check = (n: Native | undefined, name: string, keys: string[], tail: string|null) => {
-    need(n && n.qname === USLM + name &&
-      Object.keys(n.attrs).sort().join(' ') === [...keys].sort().join(' ') && n.tail === tail &&
-      Array.isArray(n.children), 'Unsupported native court-rule ' + name + ' shape');
-    return n;
-  };
-  const leaf = (n: Native | undefined, name: string, keys: string[], tail: string|null) => {
-    const item = check(n, name, keys, tail);
-    need(item.children.length === 0 && typeof item.text === 'string' && item.text.trim(),
-      'Unsupported native court-rule leaf ' + name);
-    return item.text as string;
-  };
   check(owner, 'courtRule', ['id','identifier','style'], null);
   need(owner.text === null && (extended ? owner.children.length >= 5 && owner.children.length <= 12
     : owner.children.length === 5), 'Unsupported native court-rule slots');
@@ -112,19 +104,7 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
       return node('section', {}, node('h2', {}, text(label), text(caption)), node('p', {}, text(words)));
     });
   }
-  const signature = check(credit, 'sourceCredit', ['id'], '\n');
-  const creditId = addId(signature.attrs.id);
-  need(typeof signature.text === 'string' && signature.text.trim() && signature.children.length === 2,
-    'Unsupported native court-rule Credit atoms');
-  const dates = signature.children.flatMap((item, i) => {
-    const tail = i === 0 ? ', eff. ' : '.)';
-    const literal = leaf(item, 'date', ['date'], tail);
-    const iso = item.attrs.date ?? '';
-    const instant = new Date(iso);
-    need(/^\d{4}-\d\d-\d\d$/.test(iso) && Number.isFinite(+instant) &&
-      instant.toISOString().slice(0, 10) === iso, 'Invalid native court-rule Credit date');
-    return [node('time', { datetime: iso }, text(literal)), text(tail)];
-  });
+  const { creditId, creditNode } = projectCourtRuleCredit(credit, repeatedCredit, addId);
   const notesNode = check(notes, 'notes', ['id','type'], '\n');
   const notesWrapper = addId(notesNode.attrs.id);
   need(notesNode.attrs.type === 'uscNote' && notesNode.text === '\n' && notesNode.children.length > 0 &&
@@ -159,7 +139,7 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
     content: [
       node('h1', {}, text(printed + ' '), text(caption)),
       node('div', { class: 'operative' }, ...law),
-      node('p', { class: 'source-credit' }, text(signature.text), ...dates),
+      creditNode,
       node('aside', { 'data-pagefind-ignore': '', 'aria-labelledby': 'source-notes' },
         node('h2', { id: 'source-notes' }, text('Source notes')), ...sections),
     ],
