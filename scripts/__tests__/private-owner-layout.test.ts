@@ -56,6 +56,59 @@ for(const props of a.cases) {
  try {out.push({html:await c.renderToString(Layout,{props, request:new Request('https://candidate.invalid'+props.base+props.route)})});}
  catch(e){out.push({error:e.message});}
 }
+if (a.routeFixture) {
+ const { routeSource, capsule, grants } = a.routeFixture;
+ const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
+ const capsulePath='../../inputs/capsule.json';
+ const notesPath='../../inputs/source-notes-grant.json';
+ const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
+ const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([\s\S]*?)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+ const metadata=route.code.match(routeMetadata);
+ if (route.diagnostics?.length || !metadata) throw Error('Unexpected staged route compiler metadata');
+ const modulePattern=/\{\s*module: (\$\$module[1-9][0-9]*),\s*specifier: "([^"]+)",\s*assert: \{\}\s*\}/g;
+ const aliases=new Map();
+ const inputs=new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],[notesPath,'stagedNotes']]);
+ for(const m of metadata[1].matchAll(modulePattern)) {
+   if (!inputs.has(m[2]) || aliases.has(m[1]) || [...aliases.values()].includes(m[2])) {
+     throw Error('Unexpected staged route metadata module');
+   }
+   aliases.set(m[1],m[2]);
+ }
+ if (metadata[1].replace(modulePattern,'').replace(/[\s,]/g,'') || ![...aliases.values()].includes(layoutPath)) {
+   throw Error('Unexpected staged route metadata module roster');
+ }
+ const pairs=Object.entries(grants);
+ const brief=e=>String(e?.message ?? e).replace(/data:[^\s)'"]+/g,'<module>').slice(0,240);
+ for (const grant of [grants, Object.fromEntries(pairs.slice(1)),
+                       {...grants, [pairs[0][0]]:null}]) {
+   const modules=new Map([[layoutPath,asModule(code)],
+     [capsulePath,asModule('export default '+JSON.stringify(capsule)+';')],
+     [notesPath,asModule('export default '+JSON.stringify({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant})+';')]]);
+   const bindingSeen=new Set(),aliasSeen=new Set();
+   let runtimeCount=0;
+   const linked=strip(route.code,routeMetadata).replace(/^import ([^\n]+) from "(.*?)";$/gm,(whole,binding,specifier)=>{
+     if(specifier===internalURL && binding.startsWith('{')) {runtimeCount++;return whole;}
+     if(inputs.get(specifier)===binding && !bindingSeen.has(specifier)) bindingSeen.add(specifier);
+     else if(binding.startsWith('* as ') && aliases.get(binding.slice(5))===specifier && !aliasSeen.has(binding)) aliasSeen.add(binding);
+     else throw Error('Unexpected staged route static import');
+     return 'import '+binding+' from "'+modules.get(specifier)+'";';
+   });
+   if(bindingSeen.size!==inputs.size || aliasSeen.size!==aliases.size || runtimeCount!==1
+      || (linked.match(/^import\b/gm) ?? []).length!==runtimeCount+bindingSeen.size+aliasSeen.size) {
+     throw Error('Unexpected staged route static import roster');
+   }
+   let rendered, paths;
+   try {rendered=await import(asModule(linked));}
+   catch(e) {throw Error('Staged route import: '+brief(e));}
+   try {paths=rendered.getStaticPaths();}
+   catch(e) {throw Error('Staged route getStaticPaths: '+brief(e));}
+   for(const {props} of paths) {
+     try {out.push({html:await c.renderToString(rendered.default,{props,
+                    request:new Request('https://candidate.invalid'+props.input.base+props.input.route)})});}
+     catch(e){out.push({error:brief(e)});}
+   }
+ }
+}
 console.log(JSON.stringify(out));
 `;
 
@@ -568,3 +621,40 @@ it.each(title27CliCases)('keeps Title 27 CLI modes disjoint: %s', (_name, schema
   expect(run.stdout).toBe('');
   expect(run.stderr).toMatch(diagnostic);
 });
+
+it('renders the exact staged paired Notes route through the Astro container', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const prep = spawnSync('python3', ['-I', '-S', '-BO', fixture, collector, '--container-inputs'], {
+    encoding: 'utf8', timeout: 4500,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const routeFixture = JSON.parse(prep.stdout.trimEnd().split('\n').at(-1)!) as {
+    capsule: { bodies: Record<string, { selected: { owner: string } }> };
+    grants: Record<string, { wrapper: string }>;
+  };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [],
+      routeFixture: { ...routeFixture, routeSource }, web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const [ordinary, mixed, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  for (const [index, rendered] of [ordinary, mixed].entries()) {
+    const [route, body] = Object.entries(routeFixture.capsule.bodies)[index]!;
+    expect(rendered?.html).toContain(`data-publisher-id="${body.selected.owner}"`);
+    expect(rendered?.html).toContain(`data-served-path="${base}${route}"`);
+    expect(rendered?.html).toContain(`id="${routeFixture.grants[route]!.wrapper}"`);
+    expect(rendered?.html).toContain('data-editorial-lane="notes" data-pagefind-ignore="all"');
+  }
+  expect(ordinary?.html).toContain('datetime="2026-03-05"');
+  expect(ordinary?.html).not.toContain('data-editorial-notes');
+  expect(mixed?.html).toContain('data-editorial-notes');
+  expect(red.map(x => x.error)).toEqual([
+    'Required independent paired Notes roster differs', 'Required independent paired Notes roster differs',
+    'Required paired Notes owner grant differs', undefined,
+  ]);
+}, 12_000);
