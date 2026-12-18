@@ -323,3 +323,55 @@ refused(lambda:admit_set(entries,roster_raw+b" ",H(roster_raw+b" ")), "invalid c
 for rows in ([mp,op],[op,op],[op,{**mp,"owner":op["owner"]}],[op,{**mp,"owner ":mp["owner"]}]):
     changed=W({**roster_value,"rows":rows})
     refused(lambda:admit_set(entries,changed,H(changed)),"wrong ordered independent paired Notes roster row")
+
+# The direct verifier must reject malformed grants before using the root at all.
+for bad in (None, {**admit(ordinary,op),"route":r}):
+    wrong={**admit_set(entries),routes[0]:bad}
+    refused(lambda:g["read_dist"](object(),pc,paired_grants=wrong),"exact physical owner grants")
+
+# Ordinary ignore is nonempty: only the mixed inner wrapper may minimize empty markers.
+ordinary_route=routes[0]
+ordinary_prefix=(prefix.replace(selectors[r]["owner"],selectors[ordinary_route]["owner"])
+                 .replace(selectors[r]["identifier"],selectors[ordinary_route]["identifier"])
+                 .replace(BASE+r,BASE+ordinary_route).replace("Fixture 2","Fixture 1"))
+ordinary_html=markup(pc["bodies"][ordinary_route]["content"][2])
+def physical_ordinary(lane):
+    return g["check_chapter_output"]((ordinary_prefix+lane+suffix).encode("utf-8"),ordinary_route,pc,
+                                     paired_grant=admit(ordinary,op))
+physical_ordinary(ordinary_html)
+refused(lambda:physical_ordinary(ordinary_html.replace('data-pagefind-ignore="all"','data-pagefind-ignore')),
+        "physical ordinary paired Notes tree differs")
+
+# Explicit maintainer integration only; ordinary pnpm test does not require namespaces.
+# python3 -I -S -BO <this fixture> <absolute maintained collector> --actual-private-astro
+if sys.argv[2:] == ["--actual-private-astro"]:
+    import json
+    from pathlib import Path
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="paired-chapter-astro-") as tmp:
+        root=Path(tmp)
+        inputs={"context":W(pa),"receipt":receipt,"roster":roster_raw,
+                "models":W({"schema":"usct.private-chapter-paired-notes-models/v1",
+                            "entries":[{"route":route,"model":raw.decode("utf-8")} for route,raw in entries]})}
+        for name, raw in inputs.items():
+            (root/name).write_bytes(raw)
+        scratch=root/"scratch"
+        scratch.mkdir(mode=0o700)
+        argv=[sys.executable,"-I","-S","-BO",str(Path(sys.argv[1]).resolve()),
+              "--capsule-sha256",H(W(pc)),"--context-sha256",H(inputs["context"]),
+              "--chapter-context",str(root/"context"),"--scratch-dir",str(scratch),
+              "--source-notes-receipt",str(root/"receipt"),"--source-notes-receipt-sha256",H(receipt),
+              "--paired-notes-roster",str(root/"roster"),"--paired-notes-models",str(root/"models"),
+              "--paired-notes-roster-sha256"]
+        wrong=subprocess.run([*argv,"0"*64],input=W(pc),capture_output=True,timeout=55)
+        need(wrong.returncode==1 and not wrong.stdout and not list(scratch.iterdir())
+             and b"roster byte envelope" in wrong.stderr,"wrong detached pin reached staging")
+        result=subprocess.run([*argv,expected_roster],input=W(pc),capture_output=True,timeout=55)
+        need(result.returncode==0,result.stderr.decode("utf-8",errors="replace"))
+        physical=json.loads(result.stdout)
+        need(physical["privateDryOnly"] is True and physical["releaseEligible"] is False
+             and physical["completeSite"] is False
+             and set(physical["files"])=={path+"index.html" for path in (*routes,BROWSE)},
+             "exact private three-page physical Astro readback differs")

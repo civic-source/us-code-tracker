@@ -1164,7 +1164,7 @@ def mixed_note_dom_events(tree):
     return note_events(out)
 
 
-def check_chapter_output(raw, route, capsule, *, title_boundary=False):
+def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
@@ -1172,7 +1172,7 @@ def check_chapter_output(raw, route, capsule, *, title_boundary=False):
     mixed_scope = type(mixed) is dict and mixed["route"] == route
     page = ChapterGraphPage(raw, plain_nav_labels=route == path,
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
-                            mixed_note_lane=mixed_scope, title_boundary=title_boundary)
+                            mixed_note_lane=mixed_scope or paired_grant is not None, title_boundary=title_boundary)
     if mixed_scope:
         actual = note_events(page.note_events)
         expected = mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]])
@@ -1187,6 +1187,9 @@ def check_chapter_output(raw, route, capsule, *, title_boundary=False):
                         attrs[marker] = ""
                 actual[i] = (*observed[:2], attrs)
         need(actual == expected, "physical mixed Notes tree differs")
+    if paired_grant is not None and not mixed_scope:
+        wanted = capsule["bodies"][route]["content"][paired_grant["position"]]
+        need(note_events(page.note_events) == mixed_note_dom_events(wanted), "physical ordinary paired Notes tree differs")
     need(page.edition_markers == [browse["edition"]], "missing, duplicate or wrong physical candidate edition")
     need(page.robot_markers == ["noindex,nofollow"], "missing, duplicate or wrong physical private robots marker")
     if route == path:
@@ -1287,10 +1290,14 @@ def check_title_graph_files(files, prepared):
             "completeTitleSourceReadback": False}
 
 
-def read_dist(root, capsule):
+def read_dist(root, capsule, *, paired_grants=None):
+    chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
+    if paired_grants is not None:
+        need(chapter and type(paired_grants) is dict and paired_grants.keys() == capsule["bodies"].keys()
+             and all(type(grant) is dict and grant.get("route") == route for route, grant in paired_grants.items()),
+             "paired Notes readback requires exact physical owner grants")
     dist = root / "dist"
     need(dist.is_dir() and not dist.is_symlink(), "missing or redirected output root")
-    chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
     expected = {p+"index.html" for p in capsule["bodies"]}
     if chapter:
         expected.add(capsule["browse"]["route"] + "index.html")
@@ -1313,7 +1320,10 @@ def read_dist(root, capsule):
                  and b'name="accepted-release"' not in raw and b'rel="canonical"' not in raw,
                  "output exceeds private reader role")
             if chapter:
-                check_chapter_output(raw, rel.removesuffix("index.html"), capsule)
+                route = rel.removesuffix("index.html")
+                check_chapter_output(raw, route, capsule,
+                                     paired_grant=(None if paired_grants is None or route == capsule["browse"]["route"]
+                                                   else paired_grants[route]))
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
@@ -1343,12 +1353,22 @@ def main():
     p.add_argument("--source-notes-receipt", type=Path)
     p.add_argument("--source-notes-receipt-sha256")
     p.add_argument("--source-notes-model", type=Path)
+    p.add_argument("--paired-notes-roster", type=Path)
+    p.add_argument("--paired-notes-roster-sha256")
+    p.add_argument("--paired-notes-models", type=Path)
     p.add_argument("--prepare-only", action="store_true")
     args = p.parse_args()
     stage = None
     success = False
     try:
         notes_args = (args.source_notes_receipt, args.source_notes_receipt_sha256, args.source_notes_model)
+        paired_args = (args.paired_notes_roster, args.paired_notes_roster_sha256, args.paired_notes_models)
+        paired = any(x is not None for x in paired_args)
+        if paired:
+            need(all(x is not None for x in paired_args) and args.chapter_context is not None
+                 and args.source_notes_model is None and args.source_notes_receipt is not None
+                 and args.source_notes_receipt_sha256 is not None and not args.prepare_only,
+                 "paired Notes render requires all independent inputs and no scalar model")
         if args.prepare_only:
             need(args.chapter_context is not None and all(x is not None for x in notes_args),
                  "prepare-only requires an independently qualified chapter and source Notes grant")
@@ -1358,13 +1378,31 @@ def main():
                                 lettered=args.lettered_title27, source_chapter=source)
         grant = None
         source_model = None
-        if any(x is not None for x in notes_args):
+        if paired:
+            bundle_raw = notes_input(args.paired_notes_models, CAP)
+            bundle = title_input_object(bundle_raw, "schema entries", "paired Notes model bundle")
+            need(bundle["schema"] == "usct.private-chapter-paired-notes-models/v1"
+                 and type(bundle["entries"]) is list and 1 <= len(bundle["entries"]) <= 64
+                 and all(type(x) is dict and x.keys() == {"route", "model"} and type(x["model"]) is str
+                         for x in bundle["entries"]), "invalid paired Notes model bundle")
+            grants = _admitted_paired_chapter_notes(
+                capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
+                args.source_notes_receipt_sha256, notes_input(args.paired_notes_roster, 64 * 1024),
+                args.paired_notes_roster_sha256, [(x["route"], x["model"].encode("utf-8")) for x in bundle["entries"]])
+            grant = {"schema": "usct.private-chapter-paired-notes-grants/v1", "grants": grants}
+        elif any(x is not None for x in notes_args):
             need(all(x is not None for x in notes_args) and source is not None,
                  "source Notes admission requires all independent chapter inputs")
             source_model = notes_input(args.source_notes_model, 8 * 1024)
             grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
                                           args.source_notes_receipt_sha256, source_model)
-        require_chapter_role_grant(capsule, grant)
+        require_chapter_role_grant(capsule, grants[capsule["mixedOwnedNotes"]["route"]] if paired else grant)
+        if paired:
+            need(args.scratch_dir.is_absolute() and args.scratch_dir.resolve(strict=True) == args.scratch_dir,
+                 "paired Notes scratch must be a canonical absolute directory")
+            parent = args.scratch_dir.lstat()
+            need(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid()
+                 and stat.S_IMODE(parent.st_mode) == 0o700, "paired Notes scratch must be owned and mode 0700")
         scratch = args.scratch_dir.resolve(strict=True)
         need(scratch.is_dir() and not scratch.is_relative_to(REPO) and not REPO.is_relative_to(scratch),
              "scratch must be outside the checkout")
@@ -1391,7 +1429,7 @@ def main():
         else:
             paths_for(stage, raw, chapter=source is not None, source_notes=grant)
             build(stage)
-            output = read_dist(stage, capsule)
+            output = read_dist(stage, capsule, paired_grants=grants if paired else None)
             print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
                               "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
                               "contextSha256": args.context_sha256, "stage": str(stage), "files": output},

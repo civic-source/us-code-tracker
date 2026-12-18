@@ -31,14 +31,26 @@ const frame = chapterMixed ? 'capsule-chapter-statute-v1' : capsule.schema === "
   ? "capsule-lettered-statute-v1" : capsule.schema === "usct.private-reader-chapter-capsule/v1"
   ? "capsule-chapter-statute-v1" : "capsule-statute-v1";
 if (Object.hasOwn(input, 'sourceNotesWrapper')) throw new Error('Untrusted source Notes prop');
-const grant = stagedNotes as SourceNotesGrant | null;
+const installed = stagedNotes as SourceNotesGrant | {
+  schema: 'usct.private-chapter-paired-notes-grants/v1'; grants: Record<string, SourceNotesGrant>;
+} | null;
+const paired = installed !== null && 'schema' in installed;
+if (paired && (!chapterMixed || installed.schema !== 'usct.private-chapter-paired-notes-grants/v1'
+  || !installed.grants || Object.keys(installed.grants).length !== Object.keys(capsule.bodies).length
+  || !Object.keys(capsule.bodies).every(route => Object.hasOwn(installed.grants, route)))) {
+  throw new Error('Required independent paired Notes roster differs');
+}
+const grant = paired ? installed.grants[input.route] : installed;
+if (paired && (!grant || grant.route !== input.route)) throw new Error('Required paired Notes owner grant differs');
 const mixed = chapterMixed && declaration?.route === input.route;
 if (chapterMixed && (!declaration || declaration.profile !== 'chapter-owned-mixed-notes-v1'
   || !Object.hasOwn(capsule.bodies, declaration.route)
   || (mixed && (!grant || grant.route !== input.route || grant.profile !== declaration.profile
     || grant.owner !== declaration.owner || grant.wrapper !== declaration.wrapper || grant.position !== declaration.position
     || grant.notesLaneSha256 !== declaration.expectedNotesLaneSha256))
-  || (!mixed && grant?.route === input.route))) throw new Error('Required independent chapter mixed Notes grant differs');
+  || (!mixed && (paired ? grant?.profile !== undefined || grant?.notesLaneSha256 !== undefined : grant?.route === input.route)))) {
+  throw new Error('Required independent chapter mixed Notes grant differs');
+}
 if (!chapterMixed && grant?.profile !== undefined) throw new Error('Versioned mixed Notes grant outside chapter scope');
 let sourceNotesWrapper: Readonly<{ token: symbol; position: number; wrapper: unknown }> | undefined;
 if (grant !== null && grant.route === input.route) {
