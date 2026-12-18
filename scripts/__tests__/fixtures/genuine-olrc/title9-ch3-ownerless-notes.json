@@ -1,0 +1,236 @@
+{
+  "provenance": {
+    "edition": "PL 119-154",
+    "zip": "https://uscode.house.gov/download/releasepoints/us/pl/119/154/xml_usc09%40119-154.zip",
+    "member": "usc09.xml",
+    "memberBytes": 109532,
+    "memberSha256": "817af17f4d426b6fa4a3c561cb4a22591cb6ff53f7c7ca5101ca4a587589ca2e",
+    "representation": "Selected expanded-QName source tree and ordered character data, not a complete member or a publication receipt."
+  },
+  "native": {
+    "chapterLabels": [
+      {
+        "attrs": {
+          "value": "3"
+        },
+        "children": [
+          "CHAPTER 3—"
+        ],
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|num"
+      },
+      {
+        "attrs": {},
+        "children": [
+          "INTER-AMERICAN CONVENTION ON INTERNATIONAL COMMERCIAL ARBITRATION"
+        ],
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|heading"
+      }
+    ],
+    "chapterNotesAncestry": [
+      {
+        "id": null,
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|uscDoc"
+      },
+      {
+        "id": null,
+        "identifier": null,
+        "ordinal": 1,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|main"
+      },
+      {
+        "id": "id7c9e5670-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|title"
+      },
+      {
+        "id": "id7ca5820d-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9/ch3",
+        "ordinal": 8,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|chapter"
+      },
+      {
+        "id": "id7ca5820f-76cd-11f0-b8ae-e369934592a4",
+        "identifier": null,
+        "ordinal": 3,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|notes"
+      }
+    ],
+    "chapterSourceAncestry": [
+      {
+        "id": null,
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|uscDoc"
+      },
+      {
+        "id": null,
+        "identifier": null,
+        "ordinal": 1,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|main"
+      },
+      {
+        "id": "id7c9e5670-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|title"
+      },
+      {
+        "id": "id7ca5820d-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9/ch3",
+        "ordinal": 8,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|chapter"
+      }
+    ],
+    "nativeNotes": {
+      "attrs": {
+        "id": "id7ca5820f-76cd-11f0-b8ae-e369934592a4",
+        "type": "uscNote"
+      },
+      "children": [
+        "\n",
+        {
+          "attrs": {
+            "id": "id7ca58210-76cd-11f0-b8ae-e369934592a4",
+            "role": "crossHeading",
+            "style": "-uslm-lc:I74",
+            "topic": "editorialNotes"
+          },
+          "children": [
+            {
+              "attrs": {
+                "class": "centered"
+              },
+              "children": [
+                {
+                  "attrs": {},
+                  "children": [
+                    "Editorial Notes"
+                  ],
+                  "qname": "http://xml.house.gov/schemas/uslm/1.0|b"
+                }
+              ],
+              "qname": "http://xml.house.gov/schemas/uslm/1.0|heading"
+            }
+          ],
+          "qname": "http://xml.house.gov/schemas/uslm/1.0|note"
+        },
+        "\n",
+        {
+          "attrs": {
+            "id": "id7ca58211-76cd-11f0-b8ae-e369934592a4",
+            "style": "-uslm-lc:I74",
+            "topic": "amendments"
+          },
+          "children": [
+            {
+              "attrs": {
+                "class": "centered smallCaps"
+              },
+              "children": [
+                "Amendments"
+              ],
+              "qname": "http://xml.house.gov/schemas/uslm/1.0|heading"
+            },
+            {
+              "attrs": {
+                "class": "indent0",
+                "style": "-uslm-lc:I21"
+              },
+              "children": [
+                "2022—",
+                {
+                  "attrs": {
+                    "href": "/us/pl/117/90/s2/b/2/B"
+                  },
+                  "children": [
+                    "Pub. L. 117–90, § 2(b)(2)(B)"
+                  ],
+                  "qname": "http://xml.house.gov/schemas/uslm/1.0|ref"
+                },
+                ", ",
+                {
+                  "attrs": {
+                    "date": "2022-03-03"
+                  },
+                  "children": [
+                    "Mar. 3, 2022"
+                  ],
+                  "qname": "http://xml.house.gov/schemas/uslm/1.0|date"
+                },
+                ", ",
+                {
+                  "attrs": {
+                    "href": "/us/stat/136/27"
+                  },
+                  "children": [
+                    "136 Stat. 27"
+                  ],
+                  "qname": "http://xml.house.gov/schemas/uslm/1.0|ref"
+                },
+                ", substituted “Application” for “Chapter 1; residual application” in item 307."
+              ],
+              "qname": "http://xml.house.gov/schemas/uslm/1.0|p"
+            },
+            "\n"
+          ],
+          "qname": "http://xml.house.gov/schemas/uslm/1.0|note"
+        },
+        "\n"
+      ],
+      "qname": "http://xml.house.gov/schemas/uslm/1.0|notes"
+    },
+    "section303Labels": [
+      {
+        "attrs": {
+          "value": "303"
+        },
+        "children": [
+          "§ 303."
+        ],
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|num"
+      },
+      {
+        "attrs": {},
+        "children": [
+          " Order to compel arbitration; appointment of arbitrators; locale"
+        ],
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|heading"
+      }
+    ],
+    "section303NativeAncestry": [
+      {
+        "id": null,
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|uscDoc"
+      },
+      {
+        "id": null,
+        "identifier": null,
+        "ordinal": 1,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|main"
+      },
+      {
+        "id": "id7c9e5670-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9",
+        "ordinal": 0,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|title"
+      },
+      {
+        "id": "id7ca5820d-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9/ch3",
+        "ordinal": 8,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|chapter"
+      },
+      {
+        "id": "id7ca5821c-76cd-11f0-b8ae-e369934592a4",
+        "identifier": "/us/usc/t9/s303",
+        "ordinal": 6,
+        "qname": "http://xml.house.gov/schemas/uslm/1.0|section"
+      }
+    ]
+  }
+}

@@ -548,3 +548,16 @@ test('prepares an externally pinned title graph from individually valid chapter 
   if (out.error) throw out.error;
   expect(out.status, [out.stdout, out.stderr].join('\n')).toBe(0);
 }, 15_000);
+
+test('preserves the public OLRC Title 9 Chapter 3 ownerless Notes model', () => {
+  const fixture = fileURLToPath(new URL('./title9-ch3-public-source-fixture.py', import.meta.url));
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-ownerless-notes.json', import.meta.url));
+  const out = spawnSync('python3', ['-I', '-S', '-BO', fixture, collector, witness], {
+    encoding: 'utf8', timeout: 5000,
+  });
+  if (out.error) throw out.error;
+  expect(out.status, out.stderr).toBe(0);
+  expect(out.stderr).toBe('');
+  expect(out.stdout.trim()).toBe('public Title 9 Chapter 3 Notes model and five mutations; no routes or rendering');
+});
