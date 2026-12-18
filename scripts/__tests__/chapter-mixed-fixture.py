@@ -342,9 +342,44 @@ physical_ordinary(ordinary_html)
 refused(lambda:physical_ordinary(ordinary_html.replace('data-pagefind-ignore="all"','data-pagefind-ignore')),
         "physical ordinary paired Notes tree differs")
 
+# Separately pinned synthetic expected role; never derived from a mutated candidate body.
+date_route=routes[0]
+dated_scope={"route":date_route,"edition":nav["edition"],"owner":ordinary["owner"],
+             "identifier":ordinary["identifier"],"memberSha256":MEMBER,"bookmark":"fixture-date",
+             "lead":"Fixture ","iso":"2026-03-05","literal":"1","followingTail":"\n"}
+native_heading=node("h1",{"id":"fixture-date"},txt("Fixture "),
+                    node("time",{"datetime":"2026-03-05"},txt("1")))
+def install_dated(head, tail, roles, correct_pin=True, *, include_capsule=False):
+    candidate, scope=copy.deepcopy(pc),copy.deepcopy(pa)
+    candidate["bodies"][date_route]["content"][:1]=[head,txt(tail)]
+    scope["owners"][0]["bodySha256"]=H(W(candidate["bodies"][date_route]["content"]))
+    roster=W({"schema":"usct.private-chapter-paired-notes-roster/v2",
+              "rows":[{**op,"bodySha256":scope["owners"][0]["bodySha256"]},mp],"datedHeadings":roles})
+    parsed=parse(candidate,scope)
+    envelope=g["_admitted_paired_chapter_notes"](parsed,scope,receipt,H(receipt),
+        roster,H(roster) if correct_pin else "0"*64,entries,for_installation=True)
+    return (parsed,envelope) if include_capsule else envelope
+dated_roles={date_route:dated_scope}
+installed_dated=install_dated(native_heading,"\n",dated_roles)
+need(installed_dated["datedHeadings"]==dated_roles and installed_dated["grants"][date_route]["position"]==3,
+     "wrong independently installed dated role or Notes position")
+# Updated test-only enclosing body/context hashes cannot replace the fixed expected heading.
+for bad in (node("h1",{"id":"fixture-date"},txt("Fixture "),node("time",{"datetime":"2026-03-06"},txt("1"))),
+            {**native_heading,"attrs":{"id":"not-the-bookmark"}}):
+    refused(lambda:install_dated(bad,"\n",dated_roles),"exact native dated heading or following tail differs")
+refused(lambda:install_dated(native_heading," ",dated_roles),"exact native dated heading or following tail differs")
+refused(lambda:install_dated(native_heading,"\n",{date_route:{**dated_scope,"owner":mixed["owner"]}}),
+        "unproved independent native dated heading")
+refused(lambda:install_dated(native_heading,"\n",{}),"invalid independent dated heading roster")
+refused(lambda:install_dated(native_heading,"\n",dated_roles,False),"roster byte envelope")
+
 # Test-only in-memory transport for the exact route Astro container.
 if sys.argv[2:] == ["--container-inputs"]:
     print(W({"capsule":pc,"grants":admit_set(entries)}).decode("utf-8"))
+
+if sys.argv[2:] == ["--container-dated-inputs"]:
+    dated_capsule,dated_envelope=install_dated(native_heading,"\n",dated_roles,include_capsule=True)
+    print(W({"capsule":dated_capsule,"envelope":dated_envelope,"datedRoute":date_route}).decode("utf-8"))
 
 # Explicit maintainer integration only; ordinary pnpm test does not require namespaces.
 # python3 -I -S -BO <this fixture> <absolute maintained collector> --actual-private-astro

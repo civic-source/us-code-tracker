@@ -57,7 +57,7 @@ for(const props of a.cases) {
  catch(e){out.push({error:e.message});}
 }
 if (a.routeFixture) {
- const { routeSource, capsule, grants } = a.routeFixture;
+ const { routeSource, capsule, grants, envelope, datedRoute } = a.routeFixture;
  const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
  const capsulePath='../../inputs/capsule.json';
  const notesPath='../../inputs/source-notes-grant.json';
@@ -79,11 +79,15 @@ if (a.routeFixture) {
  }
  const pairs=Object.entries(grants);
  const brief=e=>String(e?.message ?? e).replace(/data:[^\s)'"]+/g,'<module>').slice(0,240);
- for (const grant of [grants, Object.fromEntries(pairs.slice(1)),
-                       {...grants, [pairs[0][0]]:null}]) {
+ const fixtures=envelope ? [envelope,
+   {schema:'usct.private-chapter-paired-notes-grants/v1',grants:envelope.grants},
+   {...envelope,datedHeadings:{...envelope.datedHeadings,[datedRoute]:null}}]
+   : [grants,Object.fromEntries(pairs.slice(1)),{...grants,[pairs[0][0]]:null}]
+       .map(grant=>({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant}));
+ for (const staged of fixtures) {
    const modules=new Map([[layoutPath,asModule(code)],
      [capsulePath,asModule('export default '+JSON.stringify(capsule)+';')],
-     [notesPath,asModule('export default '+JSON.stringify({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant})+';')]]);
+     [notesPath,asModule('export default '+JSON.stringify(staged)+';')]]);
    const bindingSeen=new Set(),aliasSeen=new Set();
    let runtimeCount=0;
    const linked=strip(route.code,routeMetadata).replace(/^import ([^\n]+) from "(.*?)";$/gm,(whole,binding,specifier)=>{
@@ -696,4 +700,36 @@ it('renders the exact staged paired Notes route through the Astro container', ()
     'Required independent paired Notes roster differs', 'Required independent paired Notes roster differs',
     'Required paired Notes owner grant differs', undefined,
   ]);
+}, 12_000);
+
+it('renders the installed v2 dated owner with the exact direct TIME and following LF', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const fixture = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const prep = spawnSync('python3', ['-I', '-S', '-BO', fixture, collector, '--container-dated-inputs'], {
+    encoding: 'utf8', timeout: 4500,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr).toBe(0);
+  const routeFixture = JSON.parse(prep.stdout.trimEnd().split('\n').at(-1)!) as {
+    datedRoute: string; envelope: { grants: Record<string,{position:number;wrapper:string}> };
+  };
+  expect(routeFixture.envelope.grants[routeFixture.datedRoute]?.position).toBe(3);
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [],
+      routeFixture: { ...routeFixture, grants: routeFixture.envelope.grants, routeSource },
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const [ordinary, mixed, missing, mixedV1, refused, mixedV2] = JSON.parse(result.stdout) as
+    Array<{ html?: string; error?: string }>;
+  expect(ordinary?.html).toContain('<h1 id="fixture-date">Fixture <time datetime="2026-03-05">1</time></h1>\n');
+  expect(ordinary?.html).toContain(`id="${routeFixture.envelope.grants[routeFixture.datedRoute]!.wrapper}"`);
+  expect(mixed?.html).toBe(mixedV1?.html);
+  expect(mixed?.html).toBe(mixedV2?.html);
+  expect(mixed?.html).toContain('data-editorial-notes');
+  expect(missing?.error).toBe('Unsupported candidate heading structure');
+  expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
