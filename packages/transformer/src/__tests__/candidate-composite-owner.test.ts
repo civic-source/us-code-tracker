@@ -276,3 +276,65 @@ test('candidate ordered native subsections require source UUID slots, official n
   refused(call(aa.replace('<num value="a">', '<num value="b">') + bb, hash(wrongNumber)), 'original label or body');
   refused(call(aa.replace('</content>\n', '</content>\n ') + bb), 'Independent composite operative or Credit roles differ');
 });
+
+test('candidate native subsection inline slots retain separately pinned date, inert code locator, and tails', () => {
+  const uslm = '{http://xml.house.gov/schemas/uslm/1.0}';
+  const roles = ['date', 'ref'] as const;
+  const markers = ['a', 'b'] as const;
+  const ids = [id(20), id(21)];
+  type Node = { attrs: Record<string, string>; children: Node[]; position: number[]; qname: string; tail: string | null; text: string | null };
+  const forest: Node[] = markers.map((letter, i) => {
+    const slot = 2 + i;
+    const native: Node = {
+      attrs: i === 0 ? { date: '1988-07-01' } : { href: '/us/usc/t5/s553' }, children: [], position: [slot,1,0],
+      qname: uslm + roles[i], tail: i === 0 ? '.' : ', applies.', text: i === 0 ? 'July 1, 1988' : 'section 553',
+    };
+    return {
+      attrs: { class: 'indent0', id: ids[i]!, identifier: first + '/' + letter, style: '-uslm-lc:I11' },
+      children: [
+        { attrs: { value: letter }, children: [], position: [slot,0], qname: uslm+'num', tail: null, text: '('+letter+')' },
+        { attrs: {}, children: [native], position: [slot,1], qname: uslm+'content', tail: '\n', text: ' Applicable on ' },
+      ], position: [slot], qname: uslm+'subsection', tail: '\n', text: null,
+    };
+  });
+  const xmlNode = (n: Node): string => {
+    const name = n.qname.slice(n.qname.indexOf('}') + 1);
+    const attrs = Object.entries(n.attrs).map(([k,v]) => ' '+k+'="'+v+'"').join('');
+    return '<'+name+attrs+'>'+(n.text ?? '')+n.children.map(xmlNode).join('')+'</'+name+'>'+(n.tail ?? '');
+  };
+  const call = (observed: Node[], independent: Node[] = forest) => {
+    const source = xml.replace('<content>'+p+prefix+'<date date="'+iso+'">'+date+'</date>'+tail+'</p></content>',
+      observed.map(xmlNode).join(''));
+    const sourceOptions = { ...options, sourceSha256: sha(source) };
+    const inventory = JSON.stringify({ ...manifest,sourceSha256: sourceOptions.sourceSha256 });
+    const roster = sha(inventory);
+    const authority = { ...expected,sourceSha256: sourceOptions.sourceSha256,inventorySha256: roster,
+      operativeSha256: hash(independent),notesSha256: hash({ ...expectedNotes, wrapperSlot: 5, memberSha256: sourceOptions.sourceSha256 }),
+      nativeForest: { profile: 'ordered-two-subsections-inline-v1', publisherIds: ids, inlineRoles: roles } };
+    return traceOwnedTitleAdmission(source,sourceOptions,inventory,roster,undefined,undefined,fixtureProfile(authority));
+  };
+  const got = call(forest);
+  if (!got.ok) throw got.error;
+  expect(got.value.compositeOwner?.operative).toEqual({ profile: 'ordered-two-subsections-inline-v1', roots: forest });
+  expect(got.value.compositeOwner?.releaseEligible).toBe(false);
+  const dateLeaf = (f: Node[]) => f[0]!.children[1]!.children[0]!;
+  const refLeaf = (f: Node[]) => f[1]!.children[1]!.children[0]!;
+  const changed = structuredClone(forest);
+  dateLeaf(changed).attrs.date = '1988-07-02';
+  refused(call(changed), 'Independent composite operative');
+  const uri = structuredClone(forest);
+  refLeaf(uri).attrs.href = '/us/usc/t5/s554';
+  refused(call(uri), 'Independent composite operative');
+  const invalid = structuredClone(forest);
+  dateLeaf(invalid).attrs.date = '1988-02-31';
+  refused(call(invalid,invalid), 'Incompatible notice inline atom');
+  const wrongRole = structuredClone(forest);
+  wrongRole[0]!.children[1]!.children[0] = refLeaf(wrongRole);
+  refused(call(wrongRole,wrongRole), 'Native subsection inline role or lexical placement differs');
+  const noTail = structuredClone(forest);
+  dateLeaf(noTail).tail = null;
+  refused(call(noTail,noTail), 'Native subsection inline role or lexical placement differs');
+  const foreign = structuredClone(forest);
+  dateLeaf(foreign).attrs.xmlns = 'urn:foreign';
+  refused(call(foreign,foreign), 'Unsupported expanded name');
+});

@@ -91,7 +91,7 @@ function validateTypedNoticeNamespace(nodes: unknown[], parent: Scope, depth = 0
 const ORDERED_NOTES_TYPED = new Set(['notes', 'note', 'heading', 'b', 'p', 'ref', 'date', 'quotedContent']);
 export type TypedOwnerNamespaceScope =
   | { profile: 'notice'; owner: string }
-  | { profile: 'private-composite-owner-v1'; owner: string; nativeForest?: 'ordered-two-subsections-v1' }
+  | { profile: 'private-composite-owner-v1'; owner: string; nativeForest?: 'ordered-two-subsections-v1' | 'ordered-two-subsections-inline-v1' }
   | { profile: 'operative' | 'complete-ordered-notes'; owners: ReadonlySet<string> }
   | { profile: 'partial-editorial-quotes' };
 const EDITORIAL_QUOTE_TYPED = new Set(['ref', 'date', 'quotedContent', 'inline', 'paragraph', 'num', 'content']);
@@ -156,7 +156,7 @@ function scan(nodes: unknown[], parent: Scope, accepted: ReadonlySet<string>, ty
         case 'private-composite-owner-v1':
           if (owner === typed.owner) {
             const direct = element.children.filter((child) => getElementName(child));
-            const forest = typed.nativeForest === 'ordered-two-subsections-v1';
+            const forest = typed.nativeForest !== undefined;
             const order = forest ? 'num,heading,subsection,subsection,sourceCredit,notes' : 'num,heading,content,sourceCredit,notes';
             if (direct.map((child) => splitQName(getElementName(child) ?? '')[1]).join(',') !== order) {
               throw new Error('Unexpected direct composite owner roles');

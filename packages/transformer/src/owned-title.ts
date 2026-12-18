@@ -726,7 +726,10 @@ function qualifyTypedOperative(entry: SourceEntry, owner: SourceOwner, receipt: 
 }
 
 
-type CompositeNativeForest = { profile: 'ordered-two-subsections-v1'; publisherIds: [string, string] };
+type NativeOperativeInline = 'date' | 'ref';
+type CompositeNativeForest =
+  | { profile: 'ordered-two-subsections-v1'; publisherIds: [string, string] }
+  | { profile: 'ordered-two-subsections-inline-v1'; publisherIds: [string, string]; inlineRoles: [NativeOperativeInline, NativeOperativeInline] };
 type CompositeNativeNode = {
   attrs: Record<string, string>; children: CompositeNativeNode[]; position: number[];
   qname: string; tail: string | null; text: string | null;
@@ -760,14 +763,24 @@ function readCompositeOwnerExpected(pair: QuoteTitleAuthority, options: OwnedTit
     'operativeSha256','creditSha256','notesSha256', ...(hasMixed ? ['mixed'] : []), ...(hasForest ? ['nativeForest'] : [])]);
   let nativeForest: CompositeNativeForest | undefined;
   if (hasForest) {
-    const v = exactObject(r.nativeForest, ['profile','publisherIds']);
+    const inline = r.nativeForest !== null && typeof r.nativeForest === 'object'
+      && 'profile' in r.nativeForest && r.nativeForest.profile === 'ordered-two-subsections-inline-v1';
+    const v = exactObject(r.nativeForest, ['profile','publisherIds', ...(inline ? ['inlineRoles'] : [])]);
     const ids = v.publisherIds;
-    if (v.profile !== 'ordered-two-subsections-v1' || !Array.isArray(ids) || ids.length !== 2
+    if ((!inline && v.profile !== 'ordered-two-subsections-v1') || !Array.isArray(ids) || ids.length !== 2
         || typeof ids[0] !== 'string' || typeof ids[1] !== 'string' || ids[0] === ids[1]
         || !completeNoteId.test(ids[0]) || !completeNoteId.test(ids[1]) || ids.includes(r.owner)) {
       throw new Error('Unsupported independently pinned native subsection identities');
     }
-    nativeForest = { profile: v.profile, publisherIds: [ids[0], ids[1]] };
+    if (inline) {
+      const roles = v.inlineRoles;
+      const isRole = (v: unknown): v is NativeOperativeInline => v === 'date' || v === 'ref';
+      if (!Array.isArray(roles) || roles.length !== 2 || !isRole(roles[0]) || !isRole(roles[1])) {
+        throw new Error('Unsupported independently pinned native subsection inline roles');
+      }
+      nativeForest = { profile: 'ordered-two-subsections-inline-v1', publisherIds: [ids[0], ids[1]],
+        inlineRoles: [roles[0], roles[1]] };
+    } else nativeForest = { profile: 'ordered-two-subsections-v1', publisherIds: [ids[0], ids[1]] };
   }
   let mixed: CompositeExpected['mixed'];
   if (hasMixed) {
@@ -810,15 +823,15 @@ function compositeNativeSubsections(root: Element, identifier: string, expected:
     }
     return text;
   };
-  const slots = (element: Element) => {
+  const slots = (element: Element, onlySpace = true) => {
     const children = element.children;
     const edges = children.flatMap((child, index) => {
       const tag = getElementName(child);
       return tag ? [{tag,index,el:one([child],tag)}] : [];
     });
-    const lead = lex(children.slice(0, edges[0]?.index), true);
+    const lead = lex(children.slice(0, edges[0]?.index), onlySpace);
     const items = edges.map((edge,i) => ({...edge,
-      tail:lex(children.slice(edge.index + 1, edges[i + 1]?.index), true)}));
+      tail:lex(children.slice(edge.index + 1, edges[i + 1]?.index), onlySpace)}));
     return {lead,items};
   };
   const attributes = (el: Element, expectedKeys: string): Record<string, string> => {
@@ -844,14 +857,38 @@ function compositeNativeSubsections(root: Element, identifier: string, expected:
     const numAttrs = attributes(num.el, '@_value');
     const numText = lex(num.el.children, false);
     const bodyAttrs = attributes(body.el, '');
-    const bodyText = lex(body.el.children, false);
+    let bodyText: string | null;
+    const bodyInline: CompositeNativeNode[] = [];
+    if (expected.profile === 'ordered-two-subsections-inline-v1') {
+      const role = expected.inlineRoles[i];
+      const inline = slots(body.el, false);
+      const leaf = inline.items[0];
+      if (inline.items.length !== 1 || !leaf || leaf.tag !== role || !inline.lead?.trim() || !leaf.tail) {
+        throw new Error('Native subsection inline role or lexical placement differs');
+      }
+      const atoms = noticeAtoms(body.el, [role]);
+      const [prefix, atom, suffix] = atoms;
+      if (atoms.length !== 3 || prefix?.kind !== 'text' || suffix?.kind !== 'text'
+          || prefix.text !== inline.lead || suffix.text !== leaf.tail || !atom || atom.kind === 'text'
+          || Buffer.byteLength(atom.text) > 8192) {
+        throw new Error('Native subsection inline atom or literal tail differs');
+      }
+      if (atom.kind === 'inert-locator' && !/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/.test(atom.locator)) {
+        throw new Error('Unsupported native subsection inert locator');
+      }
+      bodyText = inline.lead;
+      bodyInline.push({
+        attrs: atom.kind === 'date' ? {date:atom.date} : {href:atom.locator},
+        children:[], position:[slot,1,0], qname:uslm+role, tail:leaf.tail, text:atom.text,
+      });
+    } else bodyText = lex(body.el.children, false);
     if (numAttrs.value !== label || numText !== '(' + label + ')' || !bodyText?.trim()) {
       throw new Error('Native subsection original label or body differs');
     }
     return {
       attrs:a, children:[
         {attrs:numAttrs,children:[],position:[slot,0],qname:uslm+'num',tail:num.tail,text:numText},
-        {attrs:bodyAttrs,children:[],position:[slot,1],qname:uslm+'content',tail:body.tail,text:bodyText},
+        {attrs:bodyAttrs,children:bodyInline,position:[slot,1],qname:uslm+'content',tail:body.tail,text:bodyText},
       ], position:[slot],qname:uslm+'subsection',tail:edge.tail,text:branch.lead,
     };
   });
