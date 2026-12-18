@@ -390,3 +390,35 @@ test.each(nativePublicExpected)('preserves public OLRC §$section native law and
   expect(() => forest.adaptIssuedChapterNativeLegalForest(Buffer.from(changed), scope, expected.scope))
     .toThrow('Independent native DTO pin');
 });
+
+test('composes exact public §305 single-publication Credit without changing native law', () => {
+  const row = nativeTitle9.cases.find(item => item.section === 305)!;
+  const scope = Buffer.from(JSON.stringify(row.scope));
+  const raw = Buffer.from(JSON.stringify(row.dto));
+  const scopePin = 'ca08dd472c4e07f49397b8b39455d365696f46111383060ffebd94863ad8750d';
+  const lanePin = '8b9257e13d3815e263ecb4311a63b6a00ec8973dd5cc72d7db237d014980dc41';
+  const expectedCreditWire = "{\"tag\":\"div\",\"attrs\":{\"data-editorial-lane\":\"credit\",\"data-pagefind-ignore\":\"all\",\"id\":\"id7ca5822b-76cd-11f0-b8ae-e369934592a4\"},\"children\":[{\"tag\":\"h2\",\"attrs\":{\"id\":\"source-credit\"},\"children\":[{\"text\":\"Source Credit\"}]},{\"tag\":\"p\",\"attrs\":{},\"children\":[{\"text\":\"(Added \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/pl/101/369/s1\"},\"children\":[{\"text\":\"Pub. L. 101–369, § 1\"}]},{\"text\":\", \"},{\"tag\":\"time\",\"attrs\":{\"datetime\":\"1990-08-15\"},\"children\":[{\"text\":\"Aug. 15, 1990\"}]},{\"text\":\", \"},{\"tag\":\"span\",\"attrs\":{\"data-source-locator\":\"/us/stat/104/449\"},\"children\":[{\"text\":\"104 Stat. 449\"}]},{\"text\":\".)\"}]}]}";
+  const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+  expect(hash(expectedCreditWire)).toBe(lanePin);
+  const law = forest.adaptIssuedChapterNativeLegalForest(raw,scope,scopePin);
+  const composed = forest.adaptIssuedChapterNativeDatedOwnerWithCredit(raw,scope,scopePin,lanePin);
+  expect(composed.payload.content.slice(0,-1)).toEqual(law.payload.content);
+  expect(hash(JSON.stringify(law.payload.content))).toBe('27647d78734a36e73e2eb53ac9a04036b90420977cde2bf1a406e0fef231de4a');
+  expect(JSON.stringify(composed.payload.content.at(-1))).toBe(expectedCreditWire);
+  expect(JSON.stringify(composed.payload.content)).not.toMatch(/"href"|Effective Date|data-editorial-lane":"notes/);
+  expect(composed.stageEligible).toBe(false);
+  expect(composed.releaseEligible).toBe(false);
+  for (const [from,to] of [
+    [row.scope.owner, 'id7ca5822f-76cd-11f0-b8ae-e369934592a4'],
+    [row.scope.creditId, 'id7ca58237-76cd-11f0-b8ae-e369934592a4'],
+    ['"date":"1990-08-15"','"date":"1990-08-16"'],
+    ['"kind":"inert-locator"','"kind":"text"'],
+  ] as const) {
+    const changed = raw.toString().replace(from,to);
+    expect(changed).not.toBe(raw.toString());
+    expect(() => forest.adaptIssuedChapterNativeDatedOwnerWithCredit(Buffer.from(changed),scope,scopePin,lanePin))
+      .toThrow('Independent native DTO pin');
+  }
+  expect(() => forest.adaptIssuedChapterNativeDatedOwnerWithCredit(raw,scope,scopePin,'0'.repeat(64)))
+    .toThrow('Independent native Credit lane differs');
+});
