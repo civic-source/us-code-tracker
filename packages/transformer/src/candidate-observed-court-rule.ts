@@ -9,6 +9,7 @@ type Content = { text: string } | { tag: string; attrs: Attrs; children: Content
 type Pin = {
   edition: `Online@${number}-${number}`; memberName: string; memberSha256: string;
   observationSha256: string;
+  shape?: 'ordered-direct-subsections-and-inline-notes-v1';
 };
 
 function need(ok: unknown, message: string): asserts ok {
@@ -25,6 +26,8 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
     SHA.test(pin.observationSha256) && Buffer.byteLength(raw) <= 16_384 &&
     createHash('sha256').update(raw, 'utf8').digest('hex') === pin.observationSha256,
     'Unbound court-rule source observation');
+  const extended = pin.shape === 'ordered-direct-subsections-and-inline-notes-v1';
+  need(pin.shape === undefined || extended, 'Unsupported native court-rule projection profile');
   const observed = JSON.parse(raw) as {
     admitted: false; ancestry: Pick<Native, 'qname' | 'attrs'>[]; ordinal: number[]; owner: Native;
   };
@@ -67,20 +70,48 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
     return item.text as string;
   };
   check(owner, 'courtRule', ['id','identifier','style'], null);
-  need(owner.text === null && owner.children.length === 5, 'Unsupported native court-rule slots');
-  const [num, heading, operative, credit, notes] = owner.children;
+  need(owner.text === null && (extended ? owner.children.length >= 5 && owner.children.length <= 12
+    : owner.children.length === 5), 'Unsupported native court-rule slots');
+  const [num, heading] = owner.children;
+  const operatives = owner.children.slice(2, -2);
+  const [credit, notes] = owner.children.slice(-2);
   const printed = leaf(num, 'num', ['value'], null);
   const caption = leaf(heading, 'heading', [], null);
   need(num && /^[0-9]+$/.test(num.attrs.value ?? '') &&
     identifier === rules.attrs.identifier + '/rule' + num.attrs.value,
     'Wrong court-rule number binding');
-  const law = check(operative, 'content', [], null);
-  need(law.text === '\n' && law.children.length === 1, 'Unsupported native court-rule operative content');
   const prose = (p: Native|undefined, style: string) => {
     const words = leaf(p, 'p', ['class','style'], '\n');
     need(p?.attrs.class === 'indent0' && p.attrs.style === style, 'Unsupported native court-rule paragraph style');
     return node('p', {}, text(words));
   };
+  const subsections: { publisherId: string; identifier: string; label: string }[] = [];
+  const first = operatives[0];
+  let law: Content[];
+  if (operatives.length === 1 && first?.qname === USLM + 'content') {
+    const flat = check(first, 'content', [], null);
+    need(flat.text === '\n' && flat.children.length === 1, 'Unsupported native court-rule operative content');
+    law = [prose(flat.children[0], '-uslm-lc:I11')];
+  } else {
+    need(extended && operatives.length >= 2, 'Unsupported native court-rule operative content');
+    law = operatives.map((nativePart, index) => {
+      const part = check(nativePart, 'subsection', ['class','id','identifier','style'], '\n');
+      need(part.text === null && part.attrs.class === 'indent0' && part.attrs.style === '-uslm-lc:I11' &&
+        part.children.length === 3, 'Unsupported native court-rule subsection structure');
+      const letter = String.fromCharCode(97 + index);
+      const expectedIdentifier = identifier + '/' + letter;
+      const [number, title, body] = part.children;
+      const label = leaf(number, 'num', ['value'], null);
+      need(number?.attrs.value === letter && label === '(' + letter + ')' &&
+        part.attrs.identifier === expectedIdentifier, 'Wrong native court-rule subsection order or identity');
+      const caption = leaf(title, 'heading', [], null);
+      const words = leaf(body, 'content', [], '\n');
+      subsections.push({ publisherId: addId(part.attrs.id), identifier: expectedIdentifier, label });
+      // No synthesized anchors or link targets. Source-only formatting LF is
+      // verified by the grammar; visible lexical leading space is not trimmed.
+      return node('section', {}, node('h2', {}, text(label), text(caption)), node('p', {}, text(words)));
+    });
+  }
   const signature = check(credit, 'sourceCredit', ['id'], '\n');
   const creditId = addId(signature.attrs.id);
   need(typeof signature.text === 'string' && signature.text.trim() && signature.children.length === 2,
@@ -99,6 +130,20 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
   need(notesNode.attrs.type === 'uscNote' && notesNode.text === '\n' && notesNode.children.length > 0 &&
     notesNode.children.length <= 8, 'Unsupported native court-rule Notes wrapper');
   const noteIds: string[] = [];
+  const noteProse = (p: Native) => {
+    if (!extended || p.children.length === 0) return prose(p, '-uslm-lc:I21');
+    const para = check(p, 'p', ['class','style'], '\n');
+    need(para.attrs.class === 'indent0' && para.attrs.style === '-uslm-lc:I21' &&
+      para.children.length <= 8 && (para.text === null || typeof para.text === 'string'),
+      'Unsupported native court-rule inline Notes paragraph');
+    const content = para.text === null ? [] : [text(para.text)];
+    for (const child of para.children) {
+      need(typeof child.tail === 'string' && child.tail.length > 0, 'Missing native court-rule italic tail');
+      const words = leaf(child, 'i', [], child.tail);
+      content.push(node('i', {}, text(words)), text(child.tail));
+    }
+    return node('p', {}, ...content);
+  };
   const sections = notesNode.children.map(item => {
     const note = check(item, 'note', ['id','style','topic'], '\n');
     noteIds.push(addId(note.attrs.id));
@@ -106,14 +151,14 @@ export function projectObservedPlainCourtRule(raw: string, pin: Pin) {
     const titleText = leaf(head, 'heading', ['class'], null);
     need(note.attrs.topic === 'miscellaneous' && note.text === null && head?.attrs.class === 'centered smallCaps' &&
       paragraphs.length > 0 && paragraphs.length <= 8, 'Unsupported native court-rule Notes topic');
-    return node('section', {}, node('h3', {}, text(titleText)), ...paragraphs.map(p => prose(p, '-uslm-lc:I21')));
+    return node('section', {}, node('h3', {}, text(titleText)), ...paragraphs.map(noteProse));
   });
   return {
     candidateOnly: true as const, releaseEligible: false as const,
-    source: { ...pin, publisherId, identifier, ordinal: [...observed.ordinal], contextOwner, creditId, notesWrapper, noteIds },
+    source: { ...pin, publisherId, identifier, ordinal: [...observed.ordinal], contextOwner, creditId, notesWrapper, noteIds, ...(extended ? { subsections } : {}) },
     content: [
       node('h1', {}, text(printed + ' '), text(caption)),
-      node('div', { class: 'operative' }, prose(law.children[0], '-uslm-lc:I11')),
+      node('div', { class: 'operative' }, ...law),
       node('p', { class: 'source-credit' }, text(signature.text), ...dates),
       node('aside', { 'data-pagefind-ignore': '', 'aria-labelledby': 'source-notes' },
         node('h2', { id: 'source-notes' }, text('Source notes')), ...sections),
