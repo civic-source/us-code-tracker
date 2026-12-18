@@ -119,6 +119,7 @@ if (a.routeFixture) {
      [notesPath,asModule('export default '+JSON.stringify(staged)+';')]]));
    for(const {props} of paths) {
      try {out.push({html:await c.renderToString(rendered.default,{props,
+                    ...(publicChapterOnly ? {partial:false} : {}),
                     request:new Request('https://candidate.invalid'+props.input.base+props.input.route)})});}
      catch(e){out.push({error:brief(e)});}
    }
@@ -143,7 +144,7 @@ if (a.routeFixture) {
      throw Error('Unexpected staged public Chapter 3 browse route');
    }
    const {props}=paths[0];
-   try {out.push({html:await c.renderToString(rendered.default,{props,
+   try {out.push({html:await c.renderToString(rendered.default,{props,partial:false,
                  request:new Request('https://candidate.invalid'+props.browse.base+props.browse.route)})});}
    catch(e){out.push({error:brief(e)});}
  }
@@ -800,6 +801,10 @@ it('readbacks the exact eight staged public Chapter 3 routes through Astro Conta
   const allRoutes = [...routes, 'browse/title-9/chapter-3/'];
   expect(output).toHaveLength(8);
   expect(output.map(x => x.error)).toEqual(Array(8).fill(undefined));
+  for (const { html } of output) {
+    expect(html).toMatch(/^<!doctype html>/i);
+    expect(html?.match(/<!doctype html>/gi)).toHaveLength(1);
+  }
   const pages = Object.fromEntries(allRoutes.map((r, i) => [r, output[i]!.html]));
   const check = spawnSync('python3', [...args, '--public-ch3-container-readback', witness], {
     encoding: 'utf8', timeout: 2500, maxBuffer: 128 * 1024,
