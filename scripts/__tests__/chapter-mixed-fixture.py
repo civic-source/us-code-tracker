@@ -239,3 +239,66 @@ for bad_quote, reason in (
     ([*quote_core, quote(inside_five),*tail],"invalid Effective Date quote"),
 ):
     refused(lambda:project(statutory_model(bad_quote)),reason)
+
+# Pure source admission for an explicit paired row; these witnesses are synthetic.
+# Pin the selected row separately from the receipt supplied to the existing admission gate.
+def source_model(route, content):
+    return {**content, "owner":selectors[route]["owner"], "identifier":selectors[route]["identifier"],
+            "edition":"PL 120-2", "memberSha256":MEMBER, "chapterIdentifier":CHAPTER,
+            "chapterId":uid(2), "titleId":uid(1), "wrapperSlot":4}
+
+def source_receipt(*models):
+    return g["source_notes_model_wire"]({
+        "schema":"usct.owned-complete-ordered-notes/v1", "edition":"PL 120-2",
+        "memberSha256":MEMBER, "inventorySha256":"e"*64, "title":"3",
+        "owners":[{"owner":m["owner"], "projectionSha256":H(g["source_notes_model_wire"](m))} for m in models],
+    })
+
+def paired_row(scope, route, model, mode):
+    return {"mode":mode, "route":route, "owner":model["owner"], "identifier":model["identifier"],
+            "wrapper":model["wrapper"], "sourceWrapperSlot":model["wrapperSlot"],
+            "sourceModelSha256":H(g["source_notes_model_wire"](model)),
+            "bodySha256":next(row["bodySha256"] for row in scope["owners"] if row["route"]==route)}
+
+tx=lambda text:{"kind":"text","text":text}
+loc=lambda locator:{"kind":"locator","text":"Synthetic citation","locator":locator}
+d={"kind":"date","text":"March 5","iso":"2026-03-05"}
+mixed_atoms=(None,[tx("See "),loc("/us/pl/120/2"),tx(".")],None,
+             [tx("See "),loc("/us/pl/120/2"),tx(", "),d,tx(", "),loc("/us/pl/120/2/s3"),
+              tx(", "),loc("/us/usc/t3/s8"),tx(".")],one_date)
+mixed=source_model(r,{"wrapper":wrap,"notes":[
+    {"id":uid(i+31),"topic":topic,"publisherRole":"crossHeading" if i in (0,2) else None,
+     "heading":{"level":3 if i in (0,2) else 4,"text":names[i],"strong":i in (0,2)},
+     "paragraph":mixed_atoms[i]} for i,topic in enumerate(roles)]})
+ordinary=source_model(routes[0],statutory_model(one_date))
+pc,pa=copy.deepcopy(new),copy.deepcopy(authority)
+mixed_body=pc["bodies"][r]["content"]
+mixed_body[2]=g["mixed_chapter_projection"](mixed)
+pc["bodies"][routes[0]]["content"].append(expected_statutory_lane(one_expected))
+for row in pa["owners"]:
+    row["bodySha256"]=H(W(pc["bodies"][row["route"]]["content"]))
+receipt=source_receipt(ordinary,mixed)
+pc["mixedOwnedNotes"].update(sourceNotesModelSha256=H(g["source_notes_model_wire"](mixed)),
+                             expectedNotesLaneSha256=H(W(mixed_body[2])))
+pa["mixedOwnedNotes"]={**pc["mixedOwnedNotes"],"sourceNotesReceiptSha256":H(receipt)}
+pc=parse(pc,pa)
+mp=paired_row(pa,r,mixed,"mixed")
+op=paired_row(pa,routes[0],ordinary,"ordinary")
+def admit(model, row, raw_receipt=receipt):
+    return g["_admitted_source_notes"](pc,pa,raw_receipt,H(raw_receipt),
+                                       g["source_notes_model_wire"](model),paired_row=row)
+need(admit(mixed,mp)==g["admitted_source_notes"](pc,pa,receipt,H(receipt),g["source_notes_model_wire"](mixed)),
+     "legacy mixed grant changed")
+need(admit(ordinary,op)=={"route":routes[0],"edition":nav["edition"],"owner":ordinary["owner"],
+     "memberSha256":MEMBER,"identifier":ordinary["identifier"],"position":2,"wrapper":ordinary["wrapper"]},
+     "wrong ordinary paired owner or placement")
+foreign={**mixed,"owner":ordinary["owner"],"identifier":ordinary["identifier"]}
+# Same entire Notes subtree; even a coherently repinned foreign model/receipt cannot borrow the held mixed row.
+refused(lambda:admit(foreign,mp,source_receipt(foreign,mixed)),"wrong independent paired Notes row")
+refused(lambda:admit(mixed,{**mp,"mode":"ordinary"}),"wrong independent paired Notes mode")
+refused(lambda:admit(mixed,{**mp,"mode":True}),"wrong independent paired Notes mode")
+refused(lambda:admit(mixed,{**mp,"sourceModelSha256":"0"*64}),"wrong independent paired Notes row")
+refused(lambda:admit(mixed,{**mp,"bodySha256":"0"*64}),"wrong independent paired Notes row")
+refused(lambda:admit(mixed,{**mp,"sourceWrapperSlot":True}),"wrong independent paired Notes row")
+refused(lambda:admit(mixed,mp,source_receipt(mixed,mixed)),"not uniquely bound")
+refused(lambda:admit(mixed,mp,source_receipt(ordinary)),"not uniquely bound")
