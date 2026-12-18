@@ -67,6 +67,40 @@ function sourceTitle(xml: string, options: OwnedTitleOptions, candidate?: Candid
   return title;
 }
 
+/**
+ * Observes direct publisher editorial role slots after sourceTitle authenticates the pinned
+ * document. Ordinals count all direct elements, not text, comments, or processing instructions.
+ * This is neither a Notes projection nor a claim of owner or cross-edition equivalence.
+ */
+export function observeOwnedTitleDirectEditorialRoles(xml: string, options: OwnedTitleOptions): Result<{
+  candidateOnly: true;
+  releaseEligible: false;
+  title: string;
+  release: string;
+  sourceSha256: string;
+  roles: Array<{ elementOrdinal: number; role: 'note' | 'notes' }>;
+}> {
+  try {
+    if (Buffer.byteLength(xml) > TRACE_MAX_BYTES) throw new Error('Bounded title-admission byte limit');
+    const title = sourceTitle(xml, options);
+    const roles: Array<{ elementOrdinal: number; role: 'note' | 'notes' }> = [];
+    let elementOrdinal = 0;
+    for (const node of title.children) {
+      const name = getElementName(node);
+      if (!name || name.startsWith('#') || name.startsWith('?')) continue;
+      if (name === 'note' || name === 'notes') {
+        if (roles.length >= 1024) throw new Error('Bounded direct editorial role limit');
+        roles.push({ elementOrdinal, role: name });
+      }
+      elementOrdinal += 1;
+    }
+    return ok({ candidateOnly: true, releaseEligible: false, title: options.title, release: options.release,
+      sourceSha256: options.sourceSha256, roles });
+  } catch (error: unknown) {
+    return err(error instanceof Error ? error : new Error(String(error)));
+  }
+}
+
 function sectionOwner(el: Element, title: string, chapter: Chapter | null): SourceOwner {
   const identifier = el.attrs['@_identifier'] ?? '';
   const publisherId = el.attrs['@_id'] ?? '';
