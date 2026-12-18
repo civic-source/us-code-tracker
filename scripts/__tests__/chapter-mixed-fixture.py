@@ -52,10 +52,23 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
             or list(pages) != [*caps["bodies"], browse_route]):
         raise ValueError("public Chapter 3 eight-route output roster differs")
     observed_owner_edges = []
-    for route in caps["bodies"]:
+    for position, route in enumerate(caps["bodies"]):
         html = pages[route].encode()
-        g["check_chapter_output"](html, route, caps, check_credit=True,
-            paired_grant=envelope["grants"][route], dated_heading=envelope["datedHeadings"].get(route))
+        options = dict(check_credit=True, require_no_search_body=True,
+                       paired_grant=envelope["grants"][route],
+                       dated_heading=envelope["datedHeadings"].get(route))
+        g["check_chapter_output"](html, route, caps, **options)
+        if position == 0:
+            if html.count(b"<article ") != 1:
+                raise ValueError("expected one real owner article for the search-marker negative")
+            invalid = html.replace(b"<article ", b'<article data-pagefind-body="" ', 1)
+            try:
+                g["check_chapter_output"](invalid, route, caps, **options)
+            except g["Refused"] as error:
+                if str(error) != "private paired chapter output carried an unapproved Pagefind root":
+                    raise
+            else:
+                raise ValueError("physical readback admitted an unapproved Pagefind root")
         page = g["ChapterGraphPage"](html)
         if page.links != [(True, browse["base"] + browse_route)]:
             raise ValueError("unexpected public Chapter 3 owner link")
@@ -70,7 +83,7 @@ if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--pu
             or browse_page.links != [(True, browse["base"] + route) for route in ordered_routes]
             or len(observed_owner_edges) != 7 or len(browse_page.links) != 7):
         raise ValueError("public Chapter 3 physical reciprocal edge graph differs")
-    print("eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; no release")
+    print("eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release")
     raise SystemExit(0)
 
 BASE="/us-code-tracker/"

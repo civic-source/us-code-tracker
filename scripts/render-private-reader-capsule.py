@@ -1352,7 +1352,7 @@ def credit_events(events):
 
 
 def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None,
-                         dated_heading=None, check_credit=False):
+                         dated_heading=None, check_credit=False, require_no_search_body=False):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
@@ -1368,6 +1368,8 @@ def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_gr
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
                             mixed_note_lane=mixed_scope or paired_grant is not None, title_boundary=title_boundary,
                             dated_heading=dated_heading, dated_next_tag=next_tag, check_credit=check_credit)
+    if require_no_search_body:
+        need(not page.index, "private paired chapter output carried an unapproved Pagefind root")
     if check_credit:
         elements = [n for n in capsule["bodies"][route]["content"] if type(n) is dict and "tag" in n]
         lanes = [(position, node) for position, node in enumerate(elements)
@@ -1555,11 +1557,12 @@ def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
                  "output exceeds private reader role")
             if chapter:
                 route = rel.removesuffix("index.html")
+                is_paired_owner = paired_v2 and route in capsule["bodies"]
                 check_chapter_output(raw, route, capsule,
                                      paired_grant=(None if paired_grants is None or route == capsule["browse"]["route"]
                                                    else paired_grants[route]),
                                      dated_heading=headings.get(route),
-                                     check_credit=paired_v2 and route in capsule["bodies"])
+                                     check_credit=is_paired_owner, require_no_search_body=is_paired_owner)
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
