@@ -6,27 +6,45 @@ import re
 import stat
 import sys
 
+current_fixture = len(sys.argv) == 4 and sys.argv[1] == '--latest-source-tape'
 bookmark_fixture = len(sys.argv) == 3 and sys.argv[2] == '--candidate-bookmarks'
-if not bookmark_fixture and len(sys.argv) != 2:
-    raise ValueError('invalid private appendix test invocation')
-fixture_bytes, fixture_digest = (
-    (3656, 'fb6c7d9eea5a0ca1e6a15b92c092660d9f60e723a69ac6ee31279f13f51337a0') if bookmark_fixture else
-    (2757, 'ecfabcf6c62ca8e7fcce4e55e0fc0db12022ee9a48384179b4a69277daf7e9d5')
-)
+if current_fixture:
+    model_path = os.path.join(os.path.dirname(__file__), 'rule2_current_source_dom.py')
+    model_fd = os.open(model_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(model_fd, 'rb') as model_file:
+        before = os.fstat(model_file.fileno())
+        model_code = model_file.read(5771)
+        after = os.fstat(model_file.fileno())
+        stamp_model = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mode, st.st_nlink, st.st_ctime_ns, st.st_mtime_ns)
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or
+                before.st_size != 5770 or len(model_code) != 5770 or stamp_model(before) != stamp_model(after) or
+                hashlib.sha256(model_code).hexdigest() != 'caa6cb9a29d9dc16526f2aad5691dd54a5c205d64116ad0bb7a2872c3b85c397'):
+            raise ValueError('wrong current Rule 2 source-readback helper')
+    module = {'__name__':'_pinned_rule2_current_source_dom'}
+    exec(compile(model_code, '<pinned-rule2-current-source-dom>', 'exec'), module)
+    BASE, EDITION = module['BASE'], module['EDITION']
+    expected = module['load'](sys.argv[2:])
+else:
+    if not bookmark_fixture and len(sys.argv) != 2:
+        raise ValueError('invalid private appendix test invocation')
+    fixture_bytes, fixture_digest = (
+        (3656, 'fb6c7d9eea5a0ca1e6a15b92c092660d9f60e723a69ac6ee31279f13f51337a0') if bookmark_fixture else
+        (2757, 'ecfabcf6c62ca8e7fcce4e55e0fc0db12022ee9a48384179b4a69277daf7e9d5')
+    )
 
-fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-with os.fdopen(fd, 'rb') as source_file:
-    before = os.fstat(source_file.fileno())
-    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != fixture_bytes:
-        raise ValueError('wrong Rule 2 source fixture type or size')
-    source = source_file.read(fixture_bytes + 1)
-    after = os.fstat(source_file.fileno())
-    stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns, st.st_mtime_ns)
-    if stamp(before) != stamp(after):
-        raise ValueError('Rule 2 source fixture changed')
-if len(source) != fixture_bytes or hashlib.sha256(source).hexdigest() != fixture_digest:
-    raise ValueError('wrong independent Rule 2 typed witness')
-expected = json.loads(source)
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as source_file:
+        before = os.fstat(source_file.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != fixture_bytes:
+            raise ValueError('wrong Rule 2 source fixture type or size')
+        source = source_file.read(fixture_bytes + 1)
+        after = os.fstat(source_file.fileno())
+        stamp = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_ctime_ns, st.st_mtime_ns)
+        if stamp(before) != stamp(after):
+            raise ValueError('Rule 2 source fixture changed')
+    if len(source) != fixture_bytes or hashlib.sha256(source).hexdigest() != fixture_digest:
+        raise ValueError('wrong independent Rule 2 typed witness')
+    expected = json.loads(source)
 raw = sys.stdin.buffer.read(16385)
 if not 0 < len(raw) <= 16384 or not raw.lower().startswith(b'<!doctype html>'):
     raise ValueError('invalid Rule 2 physical output envelope')
@@ -43,6 +61,9 @@ class RulePage(HTMLParser):
         self.robots = []
         self.document_elements = []
         self.ids = []
+        self.shell = []
+        self.title_text = ''
+        self.header_text = ''
 
     def handle_decl(self, decl):
         if self.stack or self.document_elements or self.doctype or decl.lower() != 'doctype html':
@@ -57,7 +78,12 @@ class RulePage(HTMLParser):
         ):
             raise ValueError('unapproved physical search/link/visibility surface')
         ancestry = tuple(row[0] for row in self.stack)
-        if bookmark_fixture and 'id' in attrs:
+        if current_fixture and (any(k in attrs for k in ('inert','popover','aria-hidden','srcset','action','formaction','poster','ping','cite','xlink:href'))
+                or any(k.startswith('data-pagefind') and k != 'data-pagefind-ignore' for k in attrs)):
+            raise ValueError('unexpected latest Rule 2 attribute')
+        if current_fixture and (not self.stack or self.stack[-1][1] is None) and tag != 'article':
+            self.shell.append((tag, ancestry, attrs))
+        if (bookmark_fixture or current_fixture) and 'id' in attrs:
             self.ids.append(attrs['id'])
         if tag in {'html', 'head', 'body', 'main'}:
             if tag in {'html', 'body', 'main'} and any(k in attrs for k in ('hidden','aria-hidden','inert','popover')):
@@ -86,11 +112,33 @@ class RulePage(HTMLParser):
             raise ValueError('unexpected self-closing element')
         self.handle_starttag(tag, attrs)
 
+    def handle_comment(self, _data):
+        if current_fixture:
+            raise ValueError('unexpected latest Rule 2 comment')
+
+    def handle_pi(self, _data):
+        if current_fixture:
+            raise ValueError('unexpected latest Rule 2 processing instruction')
+
+    def unknown_decl(self, _data):
+        if current_fixture:
+            raise ValueError('unexpected latest Rule 2 markup declaration')
+
     def handle_endtag(self, tag):
+        if current_fixture and tag in self.void:
+            raise ValueError('unexpected latest Rule 2 void ending')
         if tag not in self.void and (not self.stack or self.stack.pop()[0] != tag):
             raise ValueError('unbalanced private rule HTML')
 
     def handle_data(self, text):
+        if current_fixture and (not self.stack or self.stack[-1][1] is None):
+            path = tuple(row[0] for row in self.stack)
+            if path == ('html','head','title'):
+                self.title_text += text
+            elif path == ('html','body','header','p'):
+                self.header_text += text
+            elif not re.fullmatch(r'[ \t\r\n]*', text):
+                raise ValueError('unexpected text outside latest Rule 2 owner')
         if self.stack and (entry := self.stack[-1][1]) is not None:
             children = entry['children']
             if children and 'text' in children[-1]:
@@ -118,7 +166,7 @@ def normalize(nodes, parent):
             if attrs.get('data-pagefind-ignore', False) is None:
                 attrs['data-pagefind-ignore'] = ''
             children = normalize(n['children'], n['tag'])
-            if n['tag'] == 'h1':
+            if n['tag'] == 'h1' and not current_fixture:
                 # The existing compressed shell may join the num/heading
                 # separator. Restrict comparison normalization to this H1.
                 if not all('text' in a for a in children):
@@ -146,6 +194,22 @@ if page.stack or page.article is None or page.article['attrs'] != {
     raise ValueError('wrong physical Rule 2 owner or ignored context')
 article = normalize(page.article['children'], 'article')
 oracle = normalize(expected['content'], 'article')
+if current_fixture:
+    if (page.ids != ['source-notes'] or page.title_text != expected['title'] or
+            page.header_text != expected['headerText'] or page.shell != [
+            ('html', (), {'lang':'en'}),
+            ('head', ('html',), {}),
+            ('meta', ('html','head'), {'charset':'utf-8'}),
+            ('meta', ('html','head'), {'name':'robots','content':'noindex,nofollow'}),
+            ('meta', ('html','head'), {'name':'base-url','content':BASE}),
+            ('meta', ('html','head'), {'name':'candidate-edition','content':EDITION}),
+            ('title', ('html','head'), {}),
+            ('body', ('html',), {'data-candidate-build':'private-proof'}),
+            ('header', ('html','body'), {}),
+            ('p', ('html','body','header'), {}),
+            ('main', ('html','body'), {}),
+    ]):
+        raise ValueError('wrong exact latest Rule 2 edition shell or ID census')
 if bookmark_fixture:
     if page.ids != ['subsec-a', 'subsec-b', 'source-notes']:
         raise ValueError('wrong physical candidate bookmark census')
@@ -155,7 +219,9 @@ if bookmark_fixture:
         raise ValueError('wrong physical candidate Credit lane')
 if article != oracle:
     raise ValueError('physical Rule 2 operative Credit or ordered Notes differs')
-if bookmark_fixture:
+if current_fixture:
+    print('exact latest private Rule 2 source-derived physical readback; no search or release')
+elif bookmark_fixture:
     print('exact owned Appendix candidate bookmark semantic DOM; lexical law/Credit/Notes; no search or release')
 else:
     print('exact owned Appendix Rule 2 semantic DOM; lexical law/Credit/Notes; no search or release')

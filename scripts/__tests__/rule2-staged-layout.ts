@@ -52,3 +52,26 @@ export function stagedRule2Layout(source: string): string {
   ].join('\n'));
   return staged;
 }
+
+/** One current retained fixture; never a maintained app or generic edition grant. */
+export function stagedLatestRule2Layout(source: string): string {
+  let staged = stagedRule2Layout(source);
+  if (createHash('sha256').update(staged).digest('hex') !==
+      '2bc1d94eb2cfaa00a3c9404577c6bc383819fa29bdfcadacbae05e848e852cb1') {
+    throw new Error('Historical staged Rule 2 layout drift');
+  }
+  const once = (at: string, to: string) => {
+    if (staged.split(at).length !== 2) throw new Error('Latest Rule 2 staged layout boundary drift');
+    staged = staged.replace(at, () => to);
+  };
+  const edition = "if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');";
+  const allowed = "const latestRule2Route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';\nconst latestRule2 = appendixOwnerProofRequested && edition === 'pl-119-162not155' && route === latestRule2Route\n  && selected?.identifier === '/us/usc/t18a/courtRules/Crim/rule2'\n  && selected?.memberSha256 === '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388';";
+  once(edition, allowed + '\n' + edition.replace('if (!', 'if (!latestRule2 && !'));
+  const bound = "          || (!/^appendix\\/pl-[0-9]+-[0-9]+\\/title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key) && !decimal)) {";
+  once(bound, bound.replace('&& !decimal))', '&& !decimal && !(latestRule2 && key === latestRule2Route)))'));
+  if (createHash('sha256').update(staged).digest('hex') !==
+      'f8edad73cccf6bd22f36c5564a355dc5f12075fa1f83d2894f107a499a9817d6') {
+    throw new Error('Latest staged Rule 2 layout drift');
+  }
+  return staged;
+}
