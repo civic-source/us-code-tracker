@@ -642,6 +642,14 @@ def source_notes_lane(model):
 
 
 def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model):
+    return _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model)
+
+
+def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model, *, paired_row=None):
+    """Paired rows come only from independently verified scope, not model or receipt.
+
+    No CLI or renderer installs a paired row in this change.
+    """
     need(type(context) is dict and capsule["schema"] in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
          and 0 < len(raw_receipt) <= 64 * 1024 and 0 < len(raw_model) <= 8 * 1024
          and SHA256.fullmatch(expected_receipt) and digest(raw_receipt) == expected_receipt,
@@ -681,6 +689,17 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
          and digest(wire(record["content"])) == row["bodySha256"], "source Notes rendered owner differs")
     mixed = capsule["schema"] == MIXED_CHAPTER_SCHEMA
     seal = mixed_chapter_contract(capsule,context) if mixed else None
+    if paired_row is not None:
+        need(mixed and type(paired_row) is dict and paired_row.keys() == {
+            "mode", "route", "owner", "identifier", "wrapper", "sourceWrapperSlot",
+            "sourceModelSha256", "bodySha256",
+        } and paired_row["route"] == route and paired_row["owner"] == model["owner"]
+             and paired_row["identifier"] == model["identifier"] and paired_row["wrapper"] == model["wrapper"]
+             and type(paired_row["sourceWrapperSlot"]) is int and paired_row["sourceWrapperSlot"] == model["wrapperSlot"]
+             and paired_row["sourceModelSha256"] == digest(raw_model)
+             and paired_row["bodySha256"] == row["bodySha256"], "wrong independent paired Notes row")
+        mixed = seal["route"] == route
+        need(paired_row["mode"] == ("mixed" if mixed else "ordinary"), "wrong independent paired Notes mode")
     if mixed:
         need(seal["route"] == route and seal["owner"] == model["owner"]
              and seal["wrapper"] == model["wrapper"] and seal["sourceWrapperSlot"] == model["wrapperSlot"]
