@@ -159,3 +159,177 @@ test('chapter native legal-only adapter preserves source a/b text and reviewed b
   const wrong = wire({ ...original, heading: { ...original.heading, id: '-303-unapproved' } });
   expect(() => forest.adaptIssuedChapterNativeLegalForest(dtoRaw, wrong, scopePin)).toThrow('Independent chapter native scope pin');
 });
+
+test('chapter native inline scope retains exact date and inert locator slots, without broadening existing scope', () => {
+  const ownerId = (n: number) => 'id00000000-0000-0000-0000-' + String(n).padStart(12,'0');
+  const identifier = '/us/usc/t9/s900';
+  const member = 'a'.repeat(64), inv = 'b'.repeat(64);
+  const sourceQName = '{http://xml.house.gov/schemas/uslm/1.0}';
+  const roots = ['a','b'].map((letter,i) => {
+    const slot = i+2;
+    const leaf = i===0
+      ? {attrs:{date:'1988-07-01'},children:[],position:[slot,1,0],qname:sourceQName+'date',tail:'.',text:'July 1, 1988'}
+      : {attrs:{href:'/us/usc/t5/s553'},children:[],position:[slot,1,0],qname:sourceQName+'ref',tail:', applies.',text:'section 553'};
+    return {
+      attrs:{class:'indent0',id:ownerId(slot+4),identifier:identifier+'/'+letter,style:'-uslm-lc:I11'},
+      children:[
+        {attrs:{value:letter},children:[],position:[slot,0],qname:sourceQName+'num',tail:null,text:'('+letter+')'},
+        {attrs:{},children:[leaf],position:[slot,1],qname:sourceQName+'content',tail:'\n',text:' Source lead '},
+      ],position:[slot],qname:sourceQName+'subsection',tail:'\n',text:null,
+    };
+  });
+  const dto = {profile:'private-composite-owner-v1',owner:ownerId(3),identifier,path:'statutes/title-9/chapter-3/section-900.md',
+    operative:{profile:'ordered-two-subsections-inline-v1',roots},credit:{id:ownerId(4)},notes:{
+      owner:ownerId(3),identifier,edition:'PL 119-154',memberSha256:member,titleId:ownerId(1),chapterId:ownerId(2),chapterIdentifier:'/us/usc/t9/ch3',
+    },candidateOnly:true,releaseEligible:false,stageEligible:false};
+  const scope = {schema:'usct.private-chapter-native-legal-forest-inline/v1',edition:dto.notes.edition,memberSha256:member,
+    inventorySha256:inv,operativeSha256:hash(wire(roots)),dtoSha256:hash(wire(dto)),creditId:dto.credit.id,owner:dto.owner,
+    identifier,route:'statute/title-9/chapter-3/section-900/',ancestors:[
+      ['title','/us/usc/t9',ownerId(1)],['chapter','/us/usc/t9/ch3',ownerId(2)],
+    ],sourceLabel:{number:'§\u202f900.',heading:' Fixture inline native record'},heading:{id:'-900-fixture',text:'§ 900. Fixture inline native record'},
+    bookmarks:roots.map((item,i)=>({id:i===0?'subsec-a':'subsec-b',slot:item.position,owner:item.attrs.id})),
+    expectedExternalHrefs:[],stageEligible:false,releaseEligible:false,inlineRoles:['date','ref']};
+  // Test-only scope, not an issued role or authority.
+  const raw=wire(dto), b=wire(scope), p=hash(b);
+  const got = forest.adaptIssuedChapterNativeLegalForest(raw,b,p);
+  expect(got.payload.content).toStrictEqual([
+    {tag:'h1',attrs:{id:'-900-fixture'},children:[{text:'§ 900. Fixture inline native record'}]},
+    {tag:'ul',attrs:{},children:[
+      {tag:'li',attrs:{id:'subsec-a'},children:[
+        {tag:'strong',attrs:{},children:[{text:'(a)'}]}, {text:' Source lead '},
+        {tag:'time',attrs:{datetime:'1988-07-01'},children:[{text:'July 1, 1988'}]}, {text:'.'}, {text:'\n'},
+      ]}, {text:'\n'},
+      {tag:'li',attrs:{id:'subsec-b'},children:[
+        {tag:'strong',attrs:{},children:[{text:'(b)'}]}, {text:' Source lead '},
+        {tag:'span',attrs:{'data-source-locator':'/us/usc/t5/s553'},children:[{text:'section 553'}]}, {text:', applies.'}, {text:'\n'},
+      ]}, {text:'\n'},
+    ]},
+  ]);
+  expect(got).toMatchObject({candidateOnly:true,stageEligible:false,releaseEligible:false});
+  const plainScope=wire({...scope,schema:'usct.private-chapter-native-legal-forest/v1',inlineRoles:undefined});
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(raw,plainScope,hash(plainScope)))
+    .toThrow('Exact authenticated native legal DTO scope');
+  // Coherently pin the changed DTO, operative roots and scope so the ordered profile itself must refuse.
+  const denyDuplicate = (keep: 0 | 1, role: 'date' | 'ref') => {
+    const duplicate=structuredClone(dto);
+    const other=duplicate.operative.roots[1-keep]!.children[1]!.children;
+    const replacement=structuredClone(duplicate.operative.roots[keep]!.children[1]!.children[0]!);
+    replacement.position=other[0]!.position;
+    other[0]=replacement;
+    const changed=wire(duplicate);
+    const bound=wire({...scope,inlineRoles:[role,role],dtoSha256:hash(changed),
+      operativeSha256:hash(wire(duplicate.operative.roots))});
+    expect(() => forest.adaptIssuedChapterNativeLegalForest(changed,bound,hash(bound)))
+      .toThrow('Exact independently pinned native inline roles');
+  };
+  denyDuplicate(0,'date');
+  denyDuplicate(1,'ref');
+  const moved=structuredClone(dto);
+  moved.operative.roots[0]!.children[1]!.children[0]!.position=[3,1,0];
+  const w=wire(moved), control=wire({...scope,dtoSha256:hash(w),operativeSha256:hash(wire(moved.operative.roots))});
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(w,control,hash(control))).toThrow('Exact native source QName, position or role');
+  const wrongDate=Buffer.from(raw.toString().replace('1988-07-01','1988-07-02'));
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(wrongDate,b,p)).toThrow('Independent native DTO pin');
+});
+
+test('dated numbered chapter scope keeps source time and chapeau separate from historical bookmarks', () => {
+  const q='{http://xml.house.gov/schemas/uslm/1.0}';
+  const node=(tag:string,position:number[],attrs:Record<string,string>,text:string|null,
+    tail:string|null,children:unknown[]=[])=>({attrs,children,position,qname:q+tag,tail,text});
+  const id=(n:number)=>'id00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+  const identifier='/us/usc/t9/s900', member='a'.repeat(64), iso='1958-06-10', words='June 10, 1958';
+  const date=(position:number[],tail:string|null)=>node('date',position,{date:iso},words,tail);
+  const head=node('heading',[1],{},' Example ending ', '\n',[date([1,0],null)]);
+  const lead=node('chapeau',[2],{class:'indent0',style:'-uslm-lc:I11'},'Effective ',null,[date([2,0],':')]);
+  const para=(n:number)=>node('paragraph',[n+2],{class:'indent1',style:'-uslm-lc:I12',id:id(n+4),
+    identifier:identifier+'/'+n},null,'\n',[node('num',[n+2,0],{value:String(n)},'('+n+')',null),
+    node('content',[n+2,1],{},' Before ', '\n',n===2?[date([4,1,0],'.')]:[])]);
+  const roots=[head,lead,para(1),para(2)];
+  const dto={profile:'private-composite-owner-v1',owner:id(3),identifier,path:'statutes/title-9/chapter-3/section-900.md',
+    operative:{profile:'dated-heading-chapeau-numbered-v1',roots},credit:{id:id(4)},notes:{
+      owner:id(3),identifier,edition:'PL 119-154',memberSha256:member,titleId:id(1),chapterId:id(2),chapterIdentifier:'/us/usc/t9/ch3',
+    },candidateOnly:true,releaseEligible:false,stageEligible:false};
+  const scope={schema:'usct.private-chapter-native-legal-forest-dated-numbered/v1',edition:dto.notes.edition,memberSha256:member,
+    inventorySha256:'b'.repeat(64),operativeSha256:hash(wire(roots)),dtoSha256:hash(wire(dto)),creditId:dto.credit.id,
+    owner:dto.owner,identifier,route:'statute/title-9/chapter-3/section-900/',ancestors:[
+      ['title','/us/usc/t9',id(1)],['chapter','/us/usc/t9/ch3',id(2)],
+    ],sourceLabel:{number:'§\u202f900.',heading:' Example ending '+words},
+    heading:{id:'-900-'+('historic-'.repeat(16))+'bookmark',text:'§ 900. Example ending '+words},
+    bookmarks:[{id:'subsec-1',slot:[3],owner:id(5)},{id:'subsec-2',slot:[4],owner:id(6)}],
+    sourceHeadingSha256:hash(wire(head)),expectedExternalHrefs:[],stageEligible:false,releaseEligible:false};
+  const raw=wire(dto), b=wire(scope), p=hash(b);
+  const got=forest.adaptIssuedChapterNativeLegalForest(raw,b,p);
+  const time={tag:'time',attrs:{datetime:iso},children:[{text:words}]};
+  expect(got.payload.content).toStrictEqual([
+    {tag:'h1',attrs:{id:scope.heading.id},children:[{text:'§ 900. Example ending '},time]}, {text:'\n'},
+    {tag:'p',attrs:{},children:[{text:'Effective '},time,{text:':'}]},
+    {tag:'ul',attrs:{},children:[
+      {tag:'li',attrs:{id:'subsec-1'},children:[{tag:'strong',attrs:{},children:[{text:'(1)'}]},{text:' Before '},{text:'\n'}]},
+      {text:'\n'},
+      {tag:'li',attrs:{id:'subsec-2'},children:[{tag:'strong',attrs:{},children:[{text:'(2)'}]},{text:' Before '},
+        time,{text:'.'},{text:'\n'}]}, {text:'\n'},
+    ]},
+  ]);
+  const wrong=Buffer.from(raw.toString().replace(iso,'1958-06-11'));
+  const expectedDto=JSON.parse(wrong.toString()) as typeof dto;
+  const coherent=wire({...scope,dtoSha256:hash(wrong),operativeSha256:hash(wire(expectedDto.operative.roots))});
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(wrong,coherent,hash(coherent)))
+    .toThrow('Exact independent dated source heading');
+  const wrongBookmark=wire({...scope,heading:{...scope.heading,id:'-900-shortened'}});
+  expect(() => forest.adaptIssuedChapterNativeLegalForest(raw,wrongBookmark,p))
+    .toThrow('Independent chapter native scope pin');
+});
+
+test('flat chapter scopes admit only one authored paragraph and no provision bookmarks', () => {
+  const id=(n:number)=>'id00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+  const identifier='/us/usc/t9/s900', member='a'.repeat(64);
+  const text=(value:string)=>({kind:'text',text:value});
+  const day={kind:'date',date:'1958-06-10',text:'June 10, 1958'};
+  const head={id:'-900-fixture',text:'§ 900. Fixture'};
+  const dto={profile:'private-composite-owner-v1',owner:id(3),identifier,path:'statutes/title-9/chapter-3/section-900.md',
+    operative:[text('Before '),day,text(', after.')],credit:{id:id(4)},notes:{
+      owner:id(3),identifier,edition:'PL 119-154',memberSha256:member,titleId:id(1),chapterId:id(2),chapterIdentifier:'/us/usc/t9/ch3',
+    },candidateOnly:true,stageEligible:false,releaseEligible:false};
+  const scope={schema:'usct.private-chapter-flat-legal-date/v1',edition:dto.notes.edition,memberSha256:member,
+    inventorySha256:'b'.repeat(64),creditId:dto.credit.id,owner:dto.owner,identifier,route:'statute/title-9/chapter-3/section-900/',
+    ancestors:[['title','/us/usc/t9',id(1)],['chapter','/us/usc/t9/ch3',id(2)]],sourceLabel:{number:'§\u202f900.',heading:' Fixture'},
+    heading:head,bookmarks:[],expectedExternalHrefs:[],stageEligible:false,releaseEligible:false};
+  const w=(operative:unknown,scopeChanges:Record<string,unknown>={})=>{
+    const raw=wire({...dto,operative}), wrapped=wire({...scope,...scopeChanges,dtoSha256:hash(raw),operativeSha256:hash(wire(operative))});
+    return {raw,wrapped,pin:hash(wrapped)};
+  };
+  const call=(input:ReturnType<typeof w>)=>forest.adaptIssuedChapterNativeLegalForest(input.raw,input.wrapped,input.pin);
+  const scoped=w(dto.operative);
+  expect(call(scoped).payload.content).toStrictEqual([
+    {tag:'h1',attrs:{id:head.id},children:[{text:head.text}]},
+    {tag:'p',attrs:{},children:[{text:'Before '},{tag:'time',attrs:{datetime:day.date},children:[{text:day.text}]},{text:', after.'}]},
+  ]);
+  expect(call(w([text('Before only.')],{schema:'usct.private-chapter-flat-legal-plain/v1'})).payload.content).toStrictEqual([
+    {tag:'h1',attrs:{id:head.id},children:[{text:head.text}]},
+    {tag:'p',attrs:{},children:[{text:'Before only.'}]},
+  ]);
+  const mixedRolePins={creditArtifactSha256:'c'.repeat(64),expectedNotesLaneSha256:'d'.repeat(64)};
+  const mixed={profile:'two-publication-mixed-notes-v1',...mixedRolePins};
+  const mixedRaw=wire({...dto,operative:[text('Before only.')],mixed});
+  const flatMixed={...scope,schema:'usct.private-chapter-flat-legal-plain-mixed/v1',mixedRolePins,
+    dtoSha256:hash(mixedRaw),operativeSha256:hash(wire([text('Before only.')]))};
+  const mixedScope=wire(flatMixed);
+  expect(forest.adaptIssuedChapterNativeLegalForest(mixedRaw,mixedScope,hash(mixedScope)).payload.content)
+    .toStrictEqual(call(w([text('Before only.')],{schema:'usct.private-chapter-flat-legal-plain/v1'})).payload.content);
+  const mismatched=wire({...flatMixed,mixedRolePins:{...mixedRolePins,expectedNotesLaneSha256:'e'.repeat(64)}});
+  expect(()=>forest.adaptIssuedChapterNativeLegalForest(mixedRaw,mismatched,hash(mismatched)))
+    .toThrow('Exact authenticated native legal DTO scope');
+  const noScopeRole=wire({...flatMixed,schema:'usct.private-chapter-flat-legal-plain/v1',mixedRolePins:undefined});
+  expect(()=>forest.adaptIssuedChapterNativeLegalForest(mixedRaw,noScopeRole,hash(noScopeRole)))
+    .toThrow('Exact authenticated native legal DTO scope');
+  const moved=w([dto.operative[0],dto.operative[2],day]);
+  expect(()=>call(moved)).toThrow('Exact flat operative date role');
+  const malformed=w([dto.operative[0],{...day,date:'1958-02-30'},dto.operative[2]]);
+  expect(()=>call(malformed)).toThrow('Exact flat operative date role');
+  const wrongISO=w([dto.operative[0],{...day,date:'1958-06-11'},dto.operative[2]]);
+  expect(()=>forest.adaptIssuedChapterNativeLegalForest(wrongISO.raw,scoped.wrapped,scoped.pin)).toThrow('Independent native DTO pin');
+  expect(()=>call(w(dto.operative,{owner:id(5)}))).toThrow('Exact authenticated native legal DTO scope');
+  expect(()=>call(w(dto.operative,{bookmarks:[{id:'subsec-a',owner:id(6),slot:[2]}]}))).toThrow('Independent native bookmark count');
+  expect(()=>call(w([...dto.operative,text('Extra')]))).toThrow('Exact authenticated flat legal DTO scope');
+  expect(()=>call(w([text('Before '),{...day,href:'/us/usc/t9/s9'},text(', after.')]))).toThrow('Exact flat operative date role');
+});
