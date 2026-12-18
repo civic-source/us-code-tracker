@@ -356,8 +356,8 @@ def install_dated(head, tail, roles, correct_pin=True, *, include_capsule=False)
     roster=W({"schema":"usct.private-chapter-paired-notes-roster/v2",
               "rows":[{**op,"bodySha256":scope["owners"][0]["bodySha256"]},mp],"datedHeadings":roles})
     parsed=parse(candidate,scope)
-    envelope=g["_admitted_paired_chapter_notes"](parsed,scope,receipt,H(receipt),
-        roster,H(roster) if correct_pin else "0"*64,entries,for_installation=True)
+    envelope=g["_paired_notes_installation"](parsed,scope,receipt,H(receipt),
+        roster,H(roster) if correct_pin else "0"*64,entries)
     return (parsed,envelope) if include_capsule else envelope
 dated_roles={date_route:dated_scope}
 installed_dated=install_dated(native_heading,"\n",dated_roles)
@@ -372,6 +372,44 @@ refused(lambda:install_dated(native_heading,"\n",{date_route:{**dated_scope,"own
         "unproved independent native dated heading")
 refused(lambda:install_dated(native_heading,"\n",{}),"invalid independent dated heading roster")
 refused(lambda:install_dated(native_heading,"\n",dated_roles,False),"roster byte envelope")
+
+
+# Existing CLI transport's pure schema-selection edge, then the same parser used by read_dist.
+v1=g["_paired_notes_installation"](pc,pa,receipt,H(receipt),roster_raw,expected_roster,entries)
+need(W(v1)==W({"schema":"usct.private-chapter-paired-notes-grants/v1","grants":admit_set(entries)}),
+     "old paired Notes installation bytes changed")
+dated_capsule,dated_installation=install_dated(native_heading,"\n",dated_roles,include_capsule=True)
+dated_prefix=(prefix.replace(selectors[r]["owner"],selectors[date_route]["owner"])
+              .replace(selectors[r]["identifier"],selectors[date_route]["identifier"]).replace(BASE+r, BASE+date_route)
+              .split("<h1>")[0])
+dated_page=dated_prefix+''.join(map(markup,dated_capsule["bodies"][date_route]["content"]))+suffix
+def dated_physical(page):
+    g["check_chapter_output"](page.encode("utf-8"),date_route,dated_capsule,
+        paired_grant=dated_installation["grants"][date_route],
+        dated_heading=dated_installation["datedHeadings"][date_route])
+dated_physical(dated_page)
+for before,after in (('<time datetime="2026-03-05">1</time>',"1"),
+                     ('datetime="2026-03-05"','datetime="2026-03-06"'),
+                     ('id="fixture-date"','id="wrong"'),("</h1>\n<p>","</h1> <p>")):
+    need(before in dated_page,"wrong raw mutation fixture")
+    refused(lambda:dated_physical(dated_page.replace(before,after,1)),"physical native dated heading")
+for marker in ("<?invisible?>", "<!DOCTYPE hidden>", "<![CDATA[hidden]]>", "<!--hidden-->"):
+    refused(lambda:dated_physical(dated_page.replace("</time>",marker+"</time>",1)),
+            "unexpected markup in or immediately after native dated heading")
+for marker in ("<!--extra-->", "<?extra?>"):
+    refused(lambda:dated_physical(dated_page.replace("</h1>\n","</h1>\n"+marker,1)),
+            "unexpected markup in or immediately after native dated heading")
+refused(lambda:dated_physical(dated_page.replace("</h1>\n<p>","</h1>\n\n<p>",1)),
+        "following body token differs")
+refused(lambda:dated_physical(dated_page.replace("</h1>\n<p>Synthetic operative text.</p>",
+                                              "</h1>\n<div>Synthetic operative text.</div>",1)),
+        "following body token differs")
+wrong=dict(dated_installation)
+without=dict(wrong);del without["datedHeadings"]
+refused(lambda:g["read_dist"](object(),dated_capsule,paired_installation=without),"missing exact installed")
+wrong["datedHeadings"]={date_route:{**dated_scope,"iso":"2026-03-06"}}
+refused(lambda:g["read_dist"](object(),dated_capsule,paired_installation=wrong),"exact native dated heading")
+refused(lambda:g["read_dist"](object(),dated_capsule,paired_installation=v1),"missing physical dated heading")
 
 # Test-only in-memory transport for the exact route Astro container.
 if sys.argv[2:] == ["--container-inputs"]:

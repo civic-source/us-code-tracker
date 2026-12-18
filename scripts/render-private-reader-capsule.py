@@ -645,6 +645,20 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
     return _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model)
 
 
+def _paired_notes_installation(capsule, context, raw_receipt, expected_receipt,
+                               roster_raw, expected_roster, model_entries):
+    title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent paired Notes roster")
+    value = json.loads(roster_raw)
+    need(type(value) is dict, "invalid canonical paired Notes roster")
+    version = value.get("schema")
+    args = (capsule, context, raw_receipt, expected_receipt, roster_raw, expected_roster, model_entries)
+    if version == "usct.private-chapter-paired-notes-roster/v2":
+        return _admitted_paired_chapter_notes(*args, for_installation=True)
+    need(version == "usct.private-chapter-paired-notes-roster/v1", "unknown paired Notes roster version")
+    return {"schema": "usct.private-chapter-paired-notes-grants/v1",
+            "grants": _admitted_paired_chapter_notes(*args)}
+
+
 def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_receipt,
                                    roster_raw, expected_roster, model_entries, *, for_installation=False):
     """Pure all-owner admission; the roster pin must come from independent scope."""
@@ -681,7 +695,11 @@ def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_recei
     }
     if not for_installation:
         return grants
-    headings = roster["datedHeadings"]
+    return {"schema":"usct.private-chapter-paired-notes-grants/v2", "grants":grants,
+            "datedHeadings":_validated_dated_headings(capsule, grants, roster["datedHeadings"])}
+
+
+def _validated_dated_headings(capsule, grants, headings):
     need(type(headings) is dict and 1 <= len(headings) <= len(grants) and headings.keys() <= grants.keys(),
          "invalid independent dated heading roster")
     installed = {}
@@ -719,8 +737,7 @@ def _admitted_paired_chapter_notes(capsule, context, raw_receipt, expected_recei
             {"text":"\n"},
         ], "exact native dated heading or following tail differs")
         installed[route] = expected
-    # Diagnostic result only: the normal CLI does not opt into v2 until physical readback is qualified.
-    return {"schema":"usct.private-chapter-paired-notes-grants/v2", "grants":grants, "datedHeadings":installed}
+    return installed
 
 
 def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model, *, paired_row=None):
@@ -986,7 +1003,7 @@ class ChapterGraphPage(HTMLParser):
             "link", "meta", "param", "source", "track", "wbr"}
 
     def __init__(self, raw, *, plain_nav_labels=False, chapter_note_id=None, mixed_note_lane=False,
-                 title_boundary=False, nav_count=1):
+                 title_boundary=False, nav_count=1, dated_heading=None, dated_next_tag=None):
         super().__init__(convert_charrefs=True)
         self.plain_nav_labels = plain_nav_labels
         self.chapter_note_id = chapter_note_id
@@ -1009,6 +1026,16 @@ class ChapterGraphPage(HTMLParser):
         self.h1_count = 0
         self.h1_in_reader_body = False
         self.h1 = []
+        self.dated_heading = dated_heading
+        self.heading_events = []
+        self.heading_lf = False
+        self.heading_next_offset = None
+        self.dated_next_tag = dated_next_tag
+        if dated_heading is not None:
+            self.heading_source = raw.decode('utf-8')
+            self.heading_lines = [0]
+            for newline in re.finditer("\n", self.heading_source):
+                self.heading_lines.append(newline.end())
         need(raw.lower().startswith(b"<!doctype html>"), "chapter output lacks standards doctype")
         self.feed(raw.decode('utf-8'))
         self.close()
@@ -1047,6 +1074,14 @@ class ChapterGraphPage(HTMLParser):
         hidden = any("hidden" in f or "inert" in f or "popover" in f or f.get("aria-hidden") == "true"
                      for _, f in [*self.stack, (tag, a)])
         nodes = [t for t, _ in self.stack]
+        if self.heading_next_offset is not None:
+            line, column = self.getpos()
+            need(self.heading_lines[line-1] + column == self.heading_next_offset
+                 and tag == self.dated_next_tag and tag not in self.VOID
+                 and nodes == ["html", "body", "main", "article", "div"],
+                 "physical native dated heading following body token differs")
+            self.heading_next_offset = None
+            self.heading_lf = True
         need(not (self.plain_nav_labels and "nav" in nodes and "a" in nodes),
              "chapter browse navigation requires a direct text link label")
         if self.mixed_note_lane and a.get("data-editorial-lane") == "notes":
@@ -1069,6 +1104,12 @@ class ChapterGraphPage(HTMLParser):
         if tag == "main":
             need(nodes == ["html", "body"] and not hidden, "chapter main is not a visible document child")
             self.mains += 1
+        if self.dated_heading is not None and (tag == "h1" or "h1" in nodes):
+            if tag == "h1":
+                need(nodes == ["html", "body", "main", "article", "div"]
+                     and len(self.reader_bodies) == 1 and self.stack[-1][1] is self.reader_bodies[0],
+                     "native dated heading moved outside exact owner body")
+            self.heading_events.append(("start", tag, a))
         if tag == "h1":
             need("main" in nodes and not hidden, "chapter heading is not in visible main")
             self.h1_count += 1
@@ -1108,6 +1149,23 @@ class ChapterGraphPage(HTMLParser):
         if tag not in self.VOID:
             self.stack.append((tag, a))
 
+    def _reject_dated_non_element(self):
+        need(self.heading_next_offset is None
+             and (self.dated_heading is None or not any(tag == "h1" for tag, _ in self.stack)),
+             "unexpected markup in or immediately after native dated heading")
+
+    def handle_comment(self, data):
+        self._reject_dated_non_element()
+
+    def handle_pi(self, data):
+        self._reject_dated_non_element()
+
+    def handle_decl(self, decl):
+        self._reject_dated_non_element()
+
+    def unknown_decl(self, data):
+        self._reject_dated_non_element()
+
     def handle_data(self, data):
         if self.note_depth is not None:
             self.note_events.append(("text", data))
@@ -1115,9 +1173,19 @@ class ChapterGraphPage(HTMLParser):
             self.link_labels[-1].append(data)
         if any(tag == "h1" for tag, _ in self.stack):
             self.h1.append(data)
+            if self.dated_heading is not None:
+                self.heading_events.append(("text", data))
 
     def handle_endtag(self, tag):
         need(tag not in self.VOID and self.stack and self.stack[-1][0] == tag, "unbalanced chapter output")
+        if self.dated_heading is not None and any(node == "h1" for node, _ in self.stack):
+            self.heading_events.append(("end", tag))
+            if tag == "h1":
+                line, column = self.getpos()
+                end = self.heading_lines[line-1] + column
+                need(self.heading_source.startswith("</h1>\n", end),
+                     "physical native dated heading or following LF differs")
+                self.heading_next_offset = end + len("</h1>\n")
         self.stack.pop()
         if self.note_depth is not None:
             self.note_events.append(("end", tag))
@@ -1209,15 +1277,28 @@ def mixed_note_dom_events(tree):
     return note_events(out)
 
 
-def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None):
+def check_chapter_output(raw, route, capsule, *, title_boundary=False, paired_grant=None, dated_heading=None):
     browse = capsule["browse"]
     path = browse["route"]
     chapter_notes = browse["content"] if route == path else None
     mixed = capsule.get("mixedOwnedNotes")
     mixed_scope = type(mixed) is dict and mixed["route"] == route
+    next_tag = None
+    if dated_heading is not None:
+        content = capsule["bodies"][route]["content"]
+        need(len(content) > 2 and type(content[2]) is dict and type(content[2].get("tag")) is str,
+             "physical native dated heading requires the exact next body element")
+        next_tag = content[2]["tag"]
     page = ChapterGraphPage(raw, plain_nav_labels=route == path,
                             chapter_note_id=chapter_notes["id"] if chapter_notes is not None else None,
-                            mixed_note_lane=mixed_scope or paired_grant is not None, title_boundary=title_boundary)
+                            mixed_note_lane=mixed_scope or paired_grant is not None, title_boundary=title_boundary,
+                            dated_heading=dated_heading, dated_next_tag=next_tag)
+    if dated_heading is not None:
+        need(page.heading_lf and page.heading_events == [
+            ("start", "h1", {"id": dated_heading["bookmark"]}), ("text", dated_heading["lead"]),
+            ("start", "time", {"datetime": dated_heading["iso"]}), ("text", dated_heading["literal"]),
+            ("end", "time"), ("end", "h1"),
+        ], "physical native dated heading or following LF differs")
     if mixed_scope:
         actual = note_events(page.note_events)
         expected = mixed_note_dom_events(capsule["bodies"][route]["content"][mixed["position"]])
@@ -1335,8 +1416,29 @@ def check_title_graph_files(files, prepared):
             "completeTitleSourceReadback": False}
 
 
-def read_dist(root, capsule, *, paired_grants=None):
+def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
     chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
+    headings = {}
+    if paired_installation is not None:
+        need(paired_grants is None and type(paired_installation) is dict, "ambiguous paired Notes installation")
+        version = paired_installation.get("schema")
+        if version == "usct.private-chapter-paired-notes-grants/v2":
+            need(paired_installation.keys() == {"schema", "grants", "datedHeadings"},
+                 "missing exact installed dated heading evidence")
+            headings = paired_installation["datedHeadings"]
+        else:
+            need(version == "usct.private-chapter-paired-notes-grants/v1"
+                 and paired_installation.keys() == {"schema", "grants"}, "unknown paired Notes installation")
+        paired_grants = paired_installation["grants"]
+        need(type(paired_grants) is dict, "missing exact installed paired Notes grants")
+        if version == "usct.private-chapter-paired-notes-grants/v2":
+            headings = _validated_dated_headings(capsule, paired_grants, headings)
+        else:
+            for record in capsule["bodies"].values():
+                first = record["content"][0] if record["content"] else None
+                need(not (type(first) is dict and first.get("tag") == "h1"
+                          and any(type(n) is dict and n.get("tag") == "time" for n in first["children"])),
+                     "missing physical dated heading authority")
     if paired_grants is not None:
         need(chapter and type(paired_grants) is dict and paired_grants.keys() == capsule["bodies"].keys()
              and all(type(grant) is dict and grant.get("route") == route for route, grant in paired_grants.items()),
@@ -1368,7 +1470,8 @@ def read_dist(root, capsule, *, paired_grants=None):
                 route = rel.removesuffix("index.html")
                 check_chapter_output(raw, route, capsule,
                                      paired_grant=(None if paired_grants is None or route == capsule["browse"]["route"]
-                                                   else paired_grants[route]))
+                                                   else paired_grants[route]),
+                                     dated_heading=headings.get(route))
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
@@ -1430,11 +1533,11 @@ def main():
                  and type(bundle["entries"]) is list and 1 <= len(bundle["entries"]) <= 64
                  and all(type(x) is dict and x.keys() == {"route", "model"} and type(x["model"]) is str
                          for x in bundle["entries"]), "invalid paired Notes model bundle")
-            grants = _admitted_paired_chapter_notes(
+            grant = _paired_notes_installation(
                 capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
                 args.source_notes_receipt_sha256, notes_input(args.paired_notes_roster, 64 * 1024),
                 args.paired_notes_roster_sha256, [(x["route"], x["model"].encode("utf-8")) for x in bundle["entries"]])
-            grant = {"schema": "usct.private-chapter-paired-notes-grants/v1", "grants": grants}
+            grants = grant["grants"]
         elif any(x is not None for x in notes_args):
             need(all(x is not None for x in notes_args) and source is not None,
                  "source Notes admission requires all independent chapter inputs")
@@ -1474,7 +1577,7 @@ def main():
         else:
             paths_for(stage, raw, chapter=source is not None, source_notes=grant)
             build(stage)
-            output = read_dist(stage, capsule, paired_grants=grants if paired else None)
+            output = read_dist(stage, capsule, paired_installation=grant if paired else None)
             print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
                               "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
                               "contextSha256": args.context_sha256, "stage": str(stage), "files": output},
