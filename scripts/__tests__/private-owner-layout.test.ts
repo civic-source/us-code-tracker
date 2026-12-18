@@ -58,29 +58,54 @@ for(const props of a.cases) {
 }
 if (a.routeFixture) {
  const { routeSource, capsule, grants } = a.routeFixture;
- const routeImport = 'from "../../components/candidate/PrivateOwnerLayout.astro";';
- const inject = (src, statement, value) => {
-   if (src.split(statement).length !== 2) throw Error('Unexpected staged route JSON import');
-   return src.replace(statement, value);
- };
- const layoutUrl=asModule(code);
- const routeMetadata = /export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[\{\s*module: \$\$module1,\s*specifier: "\.\.\/\.\.\/components\/candidate\/PrivateOwnerLayout\.astro",\s*assert: \{\}\s*\}\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+ const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
+ const capsulePath='../../inputs/capsule.json';
+ const notesPath='../../inputs/source-notes-grant.json';
+ const route=await transform(routeSource,{filename:'private-reader-capsule-route.astro',internalURL});
+ const routeMetadata=/export const \$\$metadata = \$\$createMetadata\("[^"]+", \{\s*modules: \[([^\n]*)\],\s*hydratedComponents: \[\],\s*clientOnlyComponents: \[\],\s*hydrationDirectives: new Set\(\[\]\),\s*hoisted: \[\]\s*\}\);\n/;
+ const metadata=route.code.match(routeMetadata);
+ if (route.diagnostics?.length || !metadata) throw Error('Unexpected staged route compiler metadata');
+ const modulePattern=/\{\s*module: (\$\$module[1-9][0-9]*),\s*specifier: "([^"]+)",\s*assert: \{\}\s*\}/g;
+ const aliases=new Map();
+ const inputs=new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],[notesPath,'stagedNotes']]);
+ for(const m of metadata[1].matchAll(modulePattern)) {
+   if (!inputs.has(m[2]) || aliases.has(m[1]) || [...aliases.values()].includes(m[2])) {
+     throw Error('Unexpected staged route metadata module');
+   }
+   aliases.set(m[1],m[2]);
+ }
+ if (metadata[1].replace(modulePattern,'').replace(/[\s,]/g,'') || ![...aliases.values()].includes(layoutPath)) {
+   throw Error('Unexpected staged route metadata module roster');
+ }
  const pairs=Object.entries(grants);
+ const brief=e=>String(e?.message ?? e).replace(/data:[^\s)'"]+/g,'<module>').slice(0,240);
  for (const grant of [grants, Object.fromEntries(pairs.slice(1)),
                        {...grants, [pairs[0][0]]:null}]) {
-   const input=inject(inject(routeSource,"import capsule from '../../inputs/capsule.json';",
-                       'const capsule = '+JSON.stringify(capsule)+';'),
-                      "import stagedNotes from '../../inputs/source-notes-grant.json';",
-                      'const stagedNotes = '+JSON.stringify({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant})+';');
-   const route=await transform(input,{filename:'private-reader-capsule-route.astro',internalURL});
-   if (route.diagnostics?.length || !routeMetadata.test(route.code) || route.code.split(routeImport).length!==3
-       || (route.code.match(/^import [^\n]+/gm) ?? []).length!==3) throw Error('Unexpected staged route compiler imports');
-   const rendered=await import(asModule(strip(route.code,routeMetadata)
-     .replaceAll(routeImport,'from "'+layoutUrl+'";')+'\n// fixture '+out.length));
-   for(const {props} of rendered.getStaticPaths()) {
+   const modules=new Map([[layoutPath,asModule(code)],
+     [capsulePath,asModule('export default '+JSON.stringify(capsule)+';')],
+     [notesPath,asModule('export default '+JSON.stringify({schema:'usct.private-chapter-paired-notes-grants/v1',grants:grant})+';')]]);
+   const bindingSeen=new Set(),aliasSeen=new Set();
+   let runtimeCount=0;
+   const linked=strip(route.code,routeMetadata).replace(/^import ([^\n]+) from "(.*?)";$/gm,(whole,binding,specifier)=>{
+     if(specifier===internalURL && binding.startsWith('{')) {runtimeCount++;return whole;}
+     if(inputs.get(specifier)===binding && !bindingSeen.has(specifier)) bindingSeen.add(specifier);
+     else if(binding.startsWith('* as ') && aliases.get(binding.slice(5))===specifier && !aliasSeen.has(binding)) aliasSeen.add(binding);
+     else throw Error('Unexpected staged route static import');
+     return 'import '+binding+' from "'+modules.get(specifier)+'";';
+   });
+   if(bindingSeen.size!==inputs.size || aliasSeen.size!==aliases.size || runtimeCount!==1
+      || (linked.match(/^import\b/gm) ?? []).length!==runtimeCount+bindingSeen.size+aliasSeen.size) {
+     throw Error('Unexpected staged route static import roster');
+   }
+   let rendered, paths;
+   try {rendered=await import(asModule(linked));}
+   catch(e) {throw Error('Staged route import: '+brief(e));}
+   try {paths=rendered.getStaticPaths();}
+   catch(e) {throw Error('Staged route getStaticPaths: '+brief(e));}
+   for(const {props} of paths) {
      try {out.push({html:await c.renderToString(rendered.default,{props,
                     request:new Request('https://candidate.invalid'+props.input.base+props.input.route)})});}
-     catch(e){out.push({error:e.message});}
+     catch(e){out.push({error:brief(e)});}
    }
  }
 }
