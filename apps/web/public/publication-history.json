@@ -80,5 +80,19 @@
     "validationPassed": true,
     "requiredScopesComplete": true,
     "manifestDigest": "b850f996acf45e5bd7fffe2cbbe4ddd5a246b28b10136937f7ac6bf75fcdf7aa"
+  },
+  {
+    "schemaVersion": "usct.publication-receipt/v1",
+    "publicationId": "pub-pl-119-154-f7c92652aacc",
+    "acceptedDataCommitSha": "f7c92652aaccbf57886441da7784b4521c4fd010",
+    "acceptedDataTag": "pl-119-154",
+    "trackerSubmodulePinSha": "f7c92652aaccbf57886441da7784b4521c4fd010",
+    "trackerBuildCommitSha": "65836e94251e09b46fb6e3253a1ef002826f3bc0",
+    "predecessorPublicationId": "pub-pl-119-142-7297bf86fe00",
+    "predecessorDataCommitSha": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
+    "promotedAt": "2026-12-13T22:56:50.877Z",
+    "validationPassed": true,
+    "requiredScopesComplete": true,
+    "manifestDigest": "5b405f09a60ea2255f419bf2c26de837200fff7e8afb54ae7bb84426a546ef79"
   }
 ]
