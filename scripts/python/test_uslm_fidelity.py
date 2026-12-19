@@ -2,15 +2,45 @@
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from uslm_fidelity import verify
+from uslm_fidelity import prepare_source, verify, verify_prepared
 
 
 XML = '<uscDoc><section identifier="/test/section"><num>1.</num><heading>Example</heading><subsection><num>(a)</num><heading>General.—</heading><chapeau>Start—</chapeau><paragraph><num>(1)</num><content>First.</content></paragraph><continuation>shall not stop.</continuation></subsection><sourceCredit>(Source.)</sourceCredit><notes><note><heading>Editorial</heading><p>Note.</p></note></notes></section></uscDoc>'
 HTML = '<h1>1. Example</h1><ul><li><p><strong>(a)</strong> General.— Start—</p><ul><li><strong>(1)</strong> First.</li></ul><p>shall not stop.</p></li></ul><h2>Source Credit</h2><p>(Source.)</p><h2>Notes</h2><p>Editorial Note.</p>'
+
+# One-owner USLM reduction retaining only genuine subsection (b), not a full section.
+# OLRC release 119-162not155, selected usc15.xml: 30,947,616 bytes,
+# SHA-256 dd5666580068bbafc6aa037f8936fd2f62c71bad625de9bd447f9feebba9d154.
+# https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_usc15%40119-162not155.zip
+# The retained decoded (b) tree is pinned separately from this reduced XML.
+TITLE15_NOTICE_SOURCE = (
+    "<uscDoc xmlns=\"http://xml.house.gov/schemas/uslm/1.0\" identifier=\"/us/usc/t15\">"
+    "<meta>"
+    "<docPublicationName>Online@119-162not155</docPublicationName>"
+    "</meta>"
+    "<main>"
+    "<title id=\"id9c1dfba0-fa34-11f1-bdec-ca0c7877b61c\" identifier=\"/us/usc/t15\">"
+    "<chapter id=\"id9db34293-fa34-11f1-bdec-ca0c7877b61c\" identifier=\"/us/usc/t15/ch15B\" style=\"-uslm-lc:I81\">"
+    "<section id=\"id9db823a1-fa34-11f1-bdec-ca0c7877b61c\" identifier=\"/us/usc/t15/s717t–1\" style=\"-uslm-lc:I80\">"
+    "<num value=\"717t–1\">§ 717t–1.</num>"
+    "<heading> Civil penalty authority</heading>"
+    "<subsection id=\"id9db823a3-fa34-11f1-bdec-ca0c7877b61c\" identifier=\"/us/usc/t15/s717t–1/b\" class=\"indent2 firstIndent-2\" style=\"-uslm-lc:I19\">"
+    "<num value=\"b\" class=\"bold\">(b)</num>"
+    "<heading class=\"bold\"> Notice</heading>"
+    "<content>"
+    "<p style=\"-uslm-lc:I11\" class=\"indent0\">The penalty shall be assessed by the Commission after notice and opportunity for public hearing.</p>\n</content>\n</subsection>\n</section>"
+    "</chapter>"
+    "</title>"
+    "</main>"
+    "</uscDoc>"
+)
+TITLE15_NOTICE_REDUCTION_SHA = "0d99183a87c36895ef708686c6fa1f593797b465d0819ed39656c2af60ea2b25"
+TITLE15_NOTICE_NATIVE_TREE_SHA = "ddead704862afb50c3fa92fe074fdac05f03d8bf41b8fbc8e5e64946c8fcdc51"
 
 
 class SourceFidelityControls(unittest.TestCase):
@@ -32,6 +62,52 @@ class SourceFidelityControls(unittest.TestCase):
 
     def test_valid_lanes_and_parent_paths(self):
         self.assertTrue(self.check()["accepted"])
+
+
+    def test_title15_notice_refuses_other_edition_paragraph_under_same_metadata(self):
+        identifier = "/us/usc/t15/s717t–1"  # U+2013 is part of the native identifier.
+        owner = "id9db823a1-fa34-11f1-bdec-ca0c7877b61c"
+        member = "dd5666580068bbafc6aa037f8936fd2f62c71bad625de9bd447f9feebba9d154"
+        source = self.directory / "title15-reduction.xml"
+        page = self.directory / "title15-fixture.html"
+        source.write_text(TITLE15_NOTICE_SOURCE, encoding="utf-8")
+        prepared = prepare_source(source, TITLE15_NOTICE_REDUCTION_SHA)
+        section = prepared.section(identifier, publisher_id=owner)
+        ns = "{http://xml.house.gov/schemas/uslm/1.0}"
+        self.assertEqual(prepared.document.findtext(f"{ns}meta/{ns}docPublicationName"), "Online@119-162not155")
+        notice, = section.findall(ns + "subsection")
+        self.assertEqual(notice.get("identifier"), identifier + "/b")
+
+        def native(node):
+            return [node.tag, node.attrib, node.text, [native(child) for child in node], node.tail]
+
+        decoded = json.dumps(native(notice), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(decoded).hexdigest(), TITLE15_NOTICE_NATIVE_TREE_SHA)
+        latest = "The penalty shall be assessed by the Commission after notice and opportunity for public hearing."
+        # GovInfo Natural Gas Act compilation, p. 23, §22(b), separately read:
+        # https://www.govinfo.gov/content/pkg/COMPS-868/pdf/COMPS-868.pdf#page=23
+        substituted = (
+            "The penalty shall be assessed by the Commission after notice and opportunity for public hearing, "
+            "in accordance with the same procedures as are applicable under section 31(d) of the Federal Power Act "
+            "(16 U.S.C. 823b(d)) in the case of civil penalties assessed under section 31 of that Act (16 U.S.C. 823b)."
+        )
+
+        def check(paragraph):
+            page.write_text(
+                '<!doctype html><html><head><meta name="candidate-edition" content="pl-119-162not155"></head>'
+                f'<body><article data-publisher-identifier="{identifier}" data-publisher-id="{owner}" '
+                f'data-source-sha256="{member}"><div id="current-statute-body">'
+                '<h1>§ 717t–1. Civil penalty authority</h1><ul><li><strong>(b)</strong> Notice'
+                f'<p>{paragraph}</p></li></ul></div></article></body></html>', encoding="utf-8",
+            )
+            return verify_prepared(prepared, identifier, page, fragment=False)
+
+        positive, negative = check(latest), check(substituted)
+        self.assertTrue(positive["accepted"], positive["issues"])
+        self.assertEqual(positive["html_kind"], "statute_page")
+        self.assertFalse(negative["accepted"])
+        self.assertEqual([(i["lane"], i["reason"]) for i in negative["issues"]],
+                         [("operative", "text_mismatch")])
 
     def test_whole_page_requires_exact_statute_root(self):
         self.assertTrue(self.check(html=f'<html><body><div id="current-statute-body">{HTML}</div></body></html>',
