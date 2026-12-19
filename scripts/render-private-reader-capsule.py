@@ -1650,23 +1650,27 @@ def main():
             parent = scratch.lstat()
             need(parent.st_uid == os.geteuid() and stat.S_IMODE(parent.st_mode) == 0o700,
                  "prepare-only scratch must be owned and mode 0700")
+        if args.prepare_only or paired:
+            # Both chapter modes consume the same bounded, held-FD checkout snapshot.
             payloads = prepare_payloads(raw, grant)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
-        if args.prepare_only:
+        if payloads is not None:
             for relative, data in payloads.items():
                 put(stage, relative, data)
-            output = prepared_files(stage, payloads)
+            staged_inputs = prepared_files(stage, payloads)
+        if args.prepare_only:
             print(json.dumps({"schema": "usct.private-reader-chapter-input-stage/v1",
                               "privateDryOnly": True, "releaseEligible": False, "completeSite": False,
                               "rendered": False, "ownershipReceipt": False, "searchEligible": False,
                               "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
-                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output,
-                              "stageFilesSha256": digest(wire(output)),
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": staged_inputs,
+                              "stageFilesSha256": digest(wire(staged_inputs)),
                               "sourceNotesReceiptSha256": args.source_notes_receipt_sha256,
                               "sourceNotesModelSha256": digest(source_model)},
                              sort_keys=True))
         else:
-            paths_for(stage, raw, chapter=source is not None, source_notes=grant)
+            if payloads is None:
+                paths_for(stage, raw, chapter=source is not None, source_notes=grant)
             build(stage)
             output = read_dist(stage, capsule, paired_installation=grant if paired else None)
             print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,
