@@ -61,3 +61,58 @@ describe('bounded candidate title admission and typed nested notice', () => {
     expect(badSource.ok ? '' : badSource.error.message).toMatch(/source digest mismatch/);
   });
 });
+
+it('joins ordered ordinary source owners by their own IDs and actual native chapter parent', () => {
+  const scope = { title: '9', release: 'PL 119-162not155', generatedAt: '2026-12-18T00:00:00.000Z' };
+  const id1 = 'id00000000-0000-4000-8000-000000000001';
+  const id2 = 'id00000000-0000-4000-8000-000000000002';
+  const section = (id: string, n: string) =>
+    `<section id="${id}" identifier="/us/usc/t9/s${n}"><num value="${n}">${n}</num>`
+    + '<heading>Equal heading</heading><content><p>Equal body.</p></content></section>';
+  const a = section(id1, '10'), b = section(id2, '11');
+  const source = (one: string, two: string) =>
+    '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta>'
+    + '<docPublicationName>Online@119-162not155</docPublicationName></meta>'
+    + '<main><title identifier="/us/usc/t9"><num value="9">9</num>'
+    + '<chapter identifier="/us/usc/t9/ch1"><num value="1">1</num>' + one + '</chapter>'
+    + '<chapter identifier="/us/usc/t9/ch2"><num value="2">2</num>' + two + '</chapter>'
+    + '</title></main></uscDoc>';
+  const records = [
+    { publisherId: id1, identifier: '/us/usc/t9/s10', chapterIdentifier: '/us/usc/t9/ch1',
+      label: '10', sourceStatus: null, disposition: 'chapter', members: null,
+      path: 'statutes/title-9/chapter-1/section-10.md' },
+    { publisherId: id2, identifier: '/us/usc/t9/s11', chapterIdentifier: '/us/usc/t9/ch1',
+      label: '11', sourceStatus: null, disposition: 'chapter', members: null,
+      path: 'statutes/title-9/chapter-1/section-11.md' },
+  ];
+  const check = (xml: string) => {
+    const sourceSha256 = sha(xml);
+    const inventory = JSON.stringify({
+      schema: 'usct.publisher-owner-inventory/v1', title: scope.title, release: scope.release, sourceSha256, records,
+    });
+    // Re-pin transport only in negatives; the independent owner facts above do not change.
+    return traceOwnedTitleAdmission(xml, { ...scope, sourceSha256 }, inventory, sha(inventory));
+  };
+  const good = source(a + b, '');
+  const compiled = compileOwnedTitle(good, { ...scope, sourceSha256: sha(good) });
+  if (!compiled.ok) throw compiled.error;
+  expect(compiled.value.sections.map(s => [s.owner.publisherId, s.path]))
+    .toEqual(records.map(r => [r.publisherId, r.path]));
+  const joined = check(good);
+  if (!joined.ok) throw joined.error;
+  expect(joined.value.records).toEqual(records.map(r => ({
+    publisherId: r.publisherId, identifier: r.identifier, state: 'identity-only', reason: null,
+  })));
+  expect(joined.value.releaseEligible).toBe(false);
+  for (const [bad, ordinal] of [
+    [source(b + a, ''), 0],
+    [source(a, b), 1],
+    [source(section(id2, '10') + section(id1, '11'), ''), 0],
+  ] as const) {
+    const result = check(bad);
+    expect(result.ok ? '' : result.error.message)
+      .toBe(`Independent manifest owner identity or role mismatch at ordinal ${ordinal}`);
+  }
+  const foreign = check(source(a + b.replace('<section ', '<section xmlns="urn:foreign" '), ''));
+  expect(foreign.ok ? '' : foreign.error.message).toMatch(/Expected USLM namespace/);
+});

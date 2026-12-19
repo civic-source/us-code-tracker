@@ -228,14 +228,24 @@ function* sections(nodes: unknown[], ctx: Context, candidate?: CandidateAncestry
   }
 }
 
+// Pure placement shared by the recovered whole-title compile and the checked
+// inventory join. A SourceEntry still only comes from the authenticated walk.
+function sourceEntryPlacement(owner: SourceOwner, chapter: Chapter | null, title: string, titleNumber: string) {
+  const prefix = `${title}/s`;
+  const label = owner.identifier.slice(prefix.length);
+  const grouped = COORDINATE.test(label) && label === owner.label ? null : group(owner, prefix);
+  const chapterNumber = chapter?.number.replaceAll('–', '-');
+  const path = !grouped && chapterNumber
+    ? buildSectionPath(titleNumber, chapterNumber, label.replaceAll('–', '-')) : null;
+  return { grouped, path, disposition: grouped?.kind ?? (chapterNumber ? 'chapter' : 'chapterless') };
+}
+
 function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOptions, state: TitleState): void {
   const owner = sectionOwner(entry.element, title, entry.chapter);
   if (state.ids.has(owner.publisherId)) throw new Error(`Duplicate publisher id: ${owner.publisherId}`);
   state.ids.add(owner.publisherId);
-  const prefix = `${title}/s`;
-  const label = owner.identifier.slice(prefix.length);
-  if (!COORDINATE.test(label) || label !== owner.label) {
-    const grouped = group(owner, prefix);
+  const { grouped, path } = sourceEntryPlacement(owner, entry.chapter, title, options.title);
+  if (grouped) {
     const noticeKey = JSON.stringify([grouped.chapterIdentifier, grouped.identifier]);
     if (state.noticesSeen.has(noticeKey)) throw new Error(`Duplicate notice identity: ${grouped.identifier}`);
     state.noticesSeen.add(noticeKey);
@@ -243,12 +253,10 @@ function entryToOutput(entry: SourceEntry, title: string, options: OwnedTitleOpt
     return;
   }
   const bodyMarkdown = generateSectionBody(entry.element.children);
-  if (!entry.chapter) {
+  if (path === null) {
     state.sections.push({ owner, path: null, routeState: 'chapterless', bodyMarkdown });
     return;
   }
-  const chapter = entry.chapter.number.replaceAll('–', '-');
-  const path = buildSectionPath(options.title, chapter, label.replaceAll('–', '-'));
   const routeKey = path.toLowerCase();
   if (state.destinations.has(routeKey)) throw new Error(`Duplicate statute destination: ${path}`);
   state.destinations.add(routeKey);
@@ -453,7 +461,6 @@ export function traceOwnedTitleAdmission(
     const title = sourceTitle(xml, options, undefined, scope);
     if (!notePins) checkTraceIds(title);
     const identifier = `/us/usc/t${options.title}`;
-    const prefix = `${identifier}/s`;
     const records: OwnedTitleAdmissionTrace['records'] = [];
     const paths = new Set<string>();
     const atomic = new Set<string>();
@@ -464,12 +471,8 @@ export function traceOwnedTitleAdmission(
       const index = records.length;
       if (index >= manifest.records.length) throw new Error('Additional publisher owner outside manifest');
       const expected = exactObject(manifest.records[index], TRACE_FIELDS);
-      const label = source.identifier.slice(prefix.length);
-      const grouped = COORDINATE.test(label) && label === source.label ? null : group(source, prefix);
-      const chapter = entry.chapter?.number.replaceAll('–', '-');
       // Recompute only to compare the preexisting external inventory; never output a route.
-      const path = !grouped && chapter ? buildSectionPath(options.title, chapter, label.replaceAll('–', '-')) : null;
-      const disposition = grouped?.kind ?? (chapter ? 'chapter' : 'chapterless');
+      const { grouped, path, disposition } = sourceEntryPlacement(source, entry.chapter, identifier, options.title);
       const members = grouped?.members ?? null;
       const actual = {
         publisherId: source.publisherId, identifier: source.identifier, chapterIdentifier: source.chapterIdentifier,

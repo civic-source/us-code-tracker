@@ -445,7 +445,7 @@ export class OlrcFetcher implements IUsCodeFetcher {
       const current = parseCurrentRelease(currentHtmlRes.value);
       if (current) {
         const alreadyIncluded = historicalPoints.some(
-          (p) => p.publicLaw === current.publicLaw
+          (p) => p.congress === current.congress && p.law === current.law
         );
         if (!alreadyIncluded) {
           historicalPoints.push({
