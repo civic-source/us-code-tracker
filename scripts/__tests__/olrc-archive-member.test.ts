@@ -27,3 +27,55 @@ open(sys.argv[1],'wb').write(b.getvalue())`, archive, memberName]);
   if (!result.ok) throw result.error;
   expect(result.value.toString()).toBe('<uscDoc/>');
 });
+
+it('opts into one exact member in a mixed archive through the real Python helper', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'olrc-member-selected-'));
+  roots.push(root);
+  const archivePath = join(root, 'source.zip');
+  const body = Buffer.from('<uscDoc/>');
+  const { stdout } = await exec('python3', ['-c', `import sys,zipfile,zlib
+member=b'<uscDoc/>'
+with zipfile.ZipFile(sys.argv[1],'w',compression=zipfile.ZIP_DEFLATED) as z:
+ z.writestr('usc09.xml',member)
+ z.writestr('usc50A.xml',b'<appendix/>')
+print(format(zlib.crc32(member),'08x'))`, archivePath]);
+  const expectedCrc = stdout.trim();
+  expect(expectedCrc).toMatch(/^[a-f0-9]{8}$/);
+  const options = { archivePath, archivePin: pin(await readFile(archivePath)),
+    memberPin: { name: 'usc09.xml', ...pin(body) } };
+  const legacy = await extractArchiveMember(options);
+  expect(legacy.ok).toBe(false);
+  if (!legacy.ok) expect(legacy.error.message).toMatch(/Unexpected or duplicate archive members/);
+
+  const selected = await extractArchiveMember({ ...options,
+    selection: { archiveEntries: 2, memberCrc32: expectedCrc } });
+  if (!selected.ok) throw selected.error;
+  expect(selected.value).toEqual(body);
+
+  const wrongCrc = expectedCrc === '00000000' ? '00000001' : '00000000';
+  const crc = await extractArchiveMember({ ...options,
+    selection: { archiveEntries: 2, memberCrc32: wrongCrc } });
+  expect(crc.ok).toBe(false);
+  if (!crc.ok) expect(crc.error.message).toMatch(/Selected member CRC pin mismatch/);
+
+  const count = await extractArchiveMember({ ...options,
+    selection: { archiveEntries: 3, memberCrc32: expectedCrc } });
+  expect(count.ok).toBe(false);
+  if (!count.ok) expect(count.error.message).toMatch(/Unsupported or oversized selected archive directory/);
+});
+
+it('refuses malformed selection before the child can open the archive path', async () => {
+  const options = { archivePath: '', archivePin: pin(Buffer.from('archive')),
+    memberPin: { name: 'usc09.xml', ...pin(Buffer.from('<uscDoc/>')) } };
+  for (const selection of [
+    { archiveEntries: 1, memberCrc32: '00000000' },
+    { archiveEntries: 65, memberCrc32: '00000000' },
+    { archiveEntries: 2.5, memberCrc32: '00000000' },
+    { archiveEntries: 2, memberCrc32: 'ABCD1234' },
+    { archiveEntries: 2, memberCrc32: 'abcdef0' },
+  ]) {
+    const result = await extractArchiveMember({ ...options, selection });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toBe('Invalid selected archive/member pins');
+  }
+});
