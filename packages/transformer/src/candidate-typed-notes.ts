@@ -432,3 +432,51 @@ export function projectMixedOrderedNotesChildren(nodes: unknown[], profile?: 'ed
   need(new Set([wrapperId, ...notes.map((part) => part.id)]).size === notes.length + 1, 'duplicate publisher mixed Notes ID');
   return {wrapper:wrapperId,notes};
 }
+
+type ReferencesInTextNote = Omit<CandidateNote, 'topic' | 'paragraph'> & {
+  topic: 'referencesInText';
+  paragraph: LiteralNoteRun[];
+};
+type EditorialReferencesNotes = {
+  wrapper: string;
+  notes: [CandidateNote, ReferencesInTextNote];
+};
+
+/** Opt-in structural Notes projection, not a source or renderer admission grant. */
+export function projectOrderedEditorialReferencesNotesChildren(nodes: unknown[]): EditorialReferencesNotes {
+  need(!nodes.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
+    'foreign Notes wrapper');
+  const wrapper = only(find(nodes, 'notes'), 'candidate source Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
+  const blocks = structural(wrapper.children, true);
+  need(blocks.length === 2, 'unexpected Editorial Notes and References in Text order');
+  const editorial = note(blocks[0], 'editorialNotes', true);
+  const references = element(blocks[1], 'note');
+  const refId = id(references);
+  attr(references, { '@_id': refId, '@_topic': 'referencesInText', '@_style': '-uslm-lc:I75' });
+  need(new Set([wrapperId, editorial.id, refId]).size === 3, 'duplicate publisher editorial ID');
+  const parts = structural(references.children, true);
+  need(parts.length === 2, 'unexpected References in Text block count');
+  const h = element(parts[0], 'heading');
+  attr(h, { '@_class': 'centered smallCaps' });
+  const p = element(parts[1], 'p');
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  const body = p.children;
+  need(body.length === 11, 'unexpected References in Text inline roles');
+  const pl = element(body[3], 'ref');
+  const publicLaw = pl.attrs['@_href'] ?? '';
+  attr(pl, { '@_href': publicLaw });
+  need(/^\/us\/pl\/[1-9]\d*\/[1-9]\d*\/s[1-9]\d*\/[a-z]$/.test(publicLaw),
+    'unsupported References in Text public law subdivision locator');
+  const paragraph: LiteralNoteRun[] = [
+    { kind: 'text', text: literal([body[0]]) }, sourceLocator(body[1], 'usc'),
+    { kind: 'text', text: literal([body[2]]) }, { kind: 'locator', locator: publicLaw, text: literal(pl.children) },
+    { kind: 'text', text: literal([body[4]]) }, sourceDate(body[5]),
+    { kind: 'text', text: literal([body[6]]) }, sourceLocator(body[7], 'stat'),
+    { kind: 'text', text: literal([body[8]]) }, sourceLocator(body[9], 'usc'),
+    { kind: 'text', text: literal([body[10]]) },
+  ];
+  return { wrapper: wrapperId, notes: [editorial, { id: refId, topic: 'referencesInText',
+    publisherRole: null, heading: { level: 4, text: literal(h.children), strong: false }, paragraph }] };
+}
