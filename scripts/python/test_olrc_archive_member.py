@@ -142,6 +142,29 @@ class MemberSelection(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Unsupported compression'):
                     extract_member(BytesIO(mixed), NAME, len(BODY), PIN, 2, crc32(BODY), verify_only=True)
 
+        for error in (None, OSError('synthetic read fault')):
+            calls = []
+
+            class BrokenReader:
+                def read(self, size):
+                    calls.append(size)
+                    if error is not None:
+                        raise error
+                    return b'oversized'  # Deliberately break this tiny reader's read-size contract.
+
+            def swallowing_observer(read):
+                with self.assertRaisesRegex((OSError, ValueError), 'read fault|Unexpected member bytes'):
+                    read(1)
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, 'stream already failed'):
+                        read(BLOCK)
+                return object()
+
+            with self.assertRaisesRegex(ValueError, 'did not reach authenticated member EOF'):
+                olrc_archive_member._consume_member_stream(BrokenReader(), 1, digest, crc,
+                                                          _observer=swallowing_observer)
+            self.assertEqual(calls, [1])
+
     def test_verify_only_stable_receipt_and_no_partial_output(self):
         body = b'<uscDoc>' + b'x' * (2 * BLOCK + 3) + b'</uscDoc>'
         digest = hashlib.sha256(body).hexdigest()
@@ -208,6 +231,49 @@ class MemberSelection(unittest.TestCase):
                     self.assertNotEqual(outcome.returncode, 0)
                     self.assertEqual(outcome.stdout, b'')
                     self.assertIn(message, outcome.stderr.decode())
+
+    def test_internal_observer_releases_only_after_verified_member_and_archive(self):
+        raw = zip_bytes([NAME, 'usc50A.xml'])
+        archive_digest = hashlib.sha256(raw).hexdigest()
+        sentinel = object()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cohort.zip'
+
+            def verify(observer, *, digest=PIN):
+                path.write_bytes(raw)
+                return read_pinned(path, len(raw), archive_digest, NAME, len(BODY), digest,
+                                   archive_entries=2, member_crc32=crc32(BODY),
+                                   verify_only=True, _observer=observer)
+
+            def consume(read):
+                observed = bytearray()
+                while chunk := read(3):
+                    observed.extend(chunk)
+                self.assertEqual(bytes(observed), BODY)
+                return sentinel
+
+            self.assertIs(verify(consume), sentinel)
+            with self.assertRaisesRegex(ValueError, 'Member byte pin mismatch'):
+                verify(consume, digest='0' * 64)
+            with self.assertRaisesRegex(ValueError, 'did not reach authenticated member EOF'):
+                verify(lambda _read: sentinel)
+
+            def swallowed_digest(read):
+                with self.assertRaisesRegex(ValueError, 'Member byte pin mismatch'):
+                    consume(read)
+                with self.assertRaisesRegex(ValueError, 'stream already failed'):
+                    read(1)
+                return sentinel
+            with self.assertRaisesRegex(ValueError, 'did not reach authenticated member EOF'):
+                verify(swallowed_digest, digest='0' * 64)
+
+            def changes_after_member_eof(read):
+                observed = consume(read)
+                with path.open('ab') as archive:
+                    archive.write(b'X')
+                return observed
+            with self.assertRaisesRegex(ValueError, 'Archive changed during read'):
+                verify(changes_after_member_eof)
 
 if __name__=='__main__':
     unittest.main()

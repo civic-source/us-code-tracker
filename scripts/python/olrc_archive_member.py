@@ -48,22 +48,64 @@ def bound_selected_directory(stream, entries):
     # The selected mode does not accept ZIP64 or split archives.
 
 
-def verify_member_stream(member, width, digest, crc):
-    """Check the logical ZIP member to EOF without retaining or returning its payload."""
+def _consume_member_stream(member, width, digest, crc, *, _observer=None):
+    """Authenticate one logical member; an internal observer sees only bounded reads."""
+    if _observer is not None and not callable(_observer):
+        raise ValueError('Invalid internal member observer')
     hasher = hashlib.sha256()
     count = checksum = 0
-    while chunk := member.read(min(BLOCK, width - count + 1)):
-        count += len(chunk)
-        if count > width:
-            raise ValueError('Unexpected member bytes after pin')
-        hasher.update(chunk)
-        checksum = zlib.crc32(chunk, checksum)
-    if count != width or hasher.hexdigest() != digest or checksum != crc:
-        raise ValueError('Member byte pin mismatch')
+    authenticated = failed = False
+
+    def read(size):
+        nonlocal count, checksum, authenticated, failed
+        if failed:
+            raise ValueError('Internal member stream already failed')
+        if not isinstance(size, int) or not 1 <= size <= BLOCK:
+            failed = True
+            raise ValueError('Internal member reads must be bounded')
+        if authenticated:
+            return b''
+        # Fail closed before calling through. A caught error must not permit a retry
+        # with an invalid length, or make a partial observation returnable.
+        failed = True
+        requested = min(size, width - count + 1)
+        if requested <= 0:
+            raise ValueError('Internal member has no valid read bound')
+        chunk = member.read(requested)
+        if not isinstance(chunk, bytes):
+            raise ValueError('Internal member read did not return bytes')
+        if chunk:
+            if len(chunk) > requested or count + len(chunk) > width:
+                raise ValueError('Unexpected member bytes after pin')
+            count += len(chunk)
+            hasher.update(chunk)
+            checksum = zlib.crc32(chunk, checksum)
+            failed = False
+            return chunk
+        if count != width or hasher.hexdigest() != digest or checksum != crc:
+            raise ValueError('Member byte pin mismatch')
+        authenticated = True
+        failed = False
+        return b''
+
+    if _observer is None:
+        while read(BLOCK):
+            pass
+        return None
+    observed = _observer(read)
+    if not authenticated or failed:
+        raise ValueError('Internal observation did not reach authenticated member EOF')
+    return observed
 
 
-def extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False):
+def verify_member_stream(member, width, digest, crc):
+    _consume_member_stream(member, width, digest, crc)
+
+
+def _extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False, _observer=None):
     """Selection operates on a held archive whose raw byte pin is checked by read_pinned."""
+    if _observer is not None and not verify_only:
+        raise ValueError('Internal observation requires selected streaming verification')
     if verify_only and (entries is None or crc is None):
         raise ValueError('Streaming verification requires selected archive count and CRC pins')
     if entries is not None:
@@ -92,8 +134,7 @@ def extract_member(stream, name, width, digest, entries=None, crc=None, *, verif
             raise ValueError('Unsupported compression for streaming verification')
         with archive.open(info) as member:
             if verify_only:
-                verify_member_stream(member, width, digest, crc)
-                return None
+                return _consume_member_stream(member, width, digest, crc, _observer=_observer)
             data = member.read(width + 1)
             if member.read(1) != b'':
                 raise ValueError('Unexpected member bytes after pin')
@@ -102,14 +143,20 @@ def extract_member(stream, name, width, digest, entries=None, crc=None, *, verif
     return data
 
 
+def extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False):
+    return _extract_member(stream, name, width, digest, entries, crc, verify_only=verify_only)
+
+
 def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
-                member_sha256, *, archive_entries=None, member_crc32=None, verify_only=False):
+                member_sha256, *, archive_entries=None, member_crc32=None, verify_only=False, _observer=None):
     if not 0 < archive_bytes <= MAX_BYTES or not 0 < member_bytes <= MAX_BYTES:
         raise ValueError('Invalid source byte bounds')
     if not re.fullmatch(r'usc[0-9]+[A-Za-z]?\.xml', member_name):
         raise ValueError('Invalid source member name')
     if not all(re.fullmatch(r'[a-f0-9]{64}', digest) for digest in (archive_sha256, member_sha256)):
         raise ValueError('Invalid source digest pin')
+    if _observer is not None and (not verify_only or not callable(_observer)):
+        raise ValueError('Internal observation requires selected streaming verification')
     if verify_only and archive_entries is None:
         raise ValueError('Streaming verification requires selected archive count and CRC pins')
     if archive_entries is not None:
@@ -133,8 +180,8 @@ def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
             hasher.update(chunk)
         if stream.read(1) or hasher.hexdigest() != archive_sha256 or file_stamp(os.fstat(stream.fileno())) != expected:
             raise ValueError('Archive byte pin mismatch')
-        data = extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32,
-                              verify_only=verify_only)
+        data = _extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32,
+                               verify_only=verify_only, _observer=_observer)
         if file_stamp(os.fstat(stream.fileno())) != expected or file_stamp(os.lstat(path)) != expected:
             raise ValueError('Archive changed during read')
     return data
