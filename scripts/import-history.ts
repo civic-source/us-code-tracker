@@ -11,6 +11,7 @@
  */
 
 import { extractArchiveMember } from './lib/olrc-archive-member.js';
+import { scheduleCandidateSourceMembers } from './lib/candidate-source-member-scheduler.js';
 import { createHash } from 'node:crypto';
 import { writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { err, ok, type Result } from '../packages/types/src/index.js';
@@ -328,6 +329,62 @@ export async function stageOwnedArchiveTitleCandidate(
       || value.release !== base.edition) throw new Error('Candidate member result scope differs');
   return { ...base, state: 'member-projected' as const, inventorySha256: value.manifestSha256,
     projectedOwnerCount: value.sections.length };
+}
+
+/** Offline preview of identity and body presence for one ordinary member, not legal fidelity.
+ * The caller obtains expected pins independently of input. Neither the measured
+ * schedule nor the returned identity report is owner or publication approval.
+ * The initial schedule is unchanged; selected reports this one member's outcome.
+ */
+export async function stageScheduledOwnedArchiveTitleCandidate(
+  input: Readonly<{
+    officialRaw: string;
+    policyRaw: string;
+    archivePath: string;
+    inventoryJson?: string;
+    generatedAt: string;
+  }>,
+  expected: Readonly<{
+    edition: string;
+    memberName: string;
+    policySha256: string;
+    inventorySha256?: string;
+  }>,
+  rateLimiter: TokenBucket,
+) {
+  // Audit exact inventory and edition before handing any path to the holder.
+  const { officialRaw, policyRaw, archivePath, inventoryJson, generatedAt } = input;
+  const { edition, memberName, policySha256, inventorySha256 } = expected;
+  const schedule = scheduleCandidateSourceMembers({ officialRaw, policyRaw, expectedPolicySha256: policySha256 });
+  if (schedule.edition !== edition) throw new Error('Selected candidate edition differs from detached scope');
+  if ((inventoryJson === undefined) !== (inventorySha256 === undefined)) {
+    throw new Error('Selected candidate inventory is not bound to detached scope');
+  }
+  const inventory = inventoryJson === undefined || inventorySha256 === undefined ? undefined
+    : { json: inventoryJson, sha256: inventorySha256 };
+  const member = schedule.members.find(row => row.source.memberName === memberName);
+  const match = /^usc((?:0[1-9]|[1-4][0-9]|5[0-24]))\.xml$/.exec(memberName);
+  if (!member || !match || member.kind !== 'held') {
+    throw new Error('Selected ordinary candidate member is not in the measured source lane');
+  }
+  // The scheduler does not expose archive bytes/CRC in its public DTO. Read the
+  // same immutable, already authenticated manifest string, not detached caller pins.
+  const declared = JSON.parse(officialRaw) as { edition: string; archiveBytes: number; archiveSha256: string;
+    members: { name: string; bytes: number; crc32: string; sha256: string; filenameFamily: string }[] };
+  const row = declared.members.find(r => r.name === memberName);
+  const point = parseReleasePointStr('pl/' + edition.replace('-', '/'));
+  if (!row || row.filenameFamily !== 'regular' || row.sha256 !== member.source.memberSha256
+      || row.bytes !== member.source.memberBytes || declared.edition !== edition
+      || !point || point.label !== `PL ${edition}` || declared.members.length !== schedule.members.length) {
+    throw new Error('Measured scheduler row is not the exact selected archive member');
+  }
+  const selected = await stageOwnedArchiveTitleCandidate(point, match[1]!, {
+    archivePath, archivePin: { sha256: declared.archiveSha256, byteLength: declared.archiveBytes },
+    memberPin: { name: row.name, sha256: row.sha256, byteLength: row.bytes },
+    selection: { archiveEntries: declared.members.length, memberCrc32: row.crc32 },
+    ...(inventory === undefined ? {} : { inventory }), generatedAt,
+  }, rateLimiter);
+  return { schedule, selected };
 }
 
 /**
