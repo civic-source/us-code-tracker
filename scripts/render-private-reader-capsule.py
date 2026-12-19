@@ -264,7 +264,7 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
     for route, record in bodies.items():
         need(len(route) <= 120 and grammar.fullmatch(route) and type(record) is dict
              and record.get("route") == route and record.get("base") == BASE
-             and type(record.get("edition")) is str and re.fullmatch(r"pl-[1-9][0-9]*-[1-9][0-9]*", record["edition"]),
+             and type(record.get("edition")) is str and re.fullmatch(r"pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?", record["edition"]),
              "unapproved capsule route or edition")
         editions.add(record["edition"])
     need(len(editions) == 1, "mixed capsule editions")
@@ -802,7 +802,7 @@ def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_
     coords = ROUTE.fullmatch(route)
     need(coords and receipt["title"] == route.split("/")[1].removeprefix("title-")
          and type(model["wrapperSlot"]) is int and 0 <= model["wrapperSlot"] <= 63
-         and receipt["edition"] == model["edition"] == context["edition"].upper().replace("PL-", "PL ", 1)
+         and receipt["edition"] == model["edition"] == ("PL " + context["edition"].removeprefix("pl-"))
          and receipt["memberSha256"] == model["memberSha256"] == context["memberSha256"]
          and all(model[k] == context[k] for k in ("chapterIdentifier", "chapterId", "titleId"))
          and model["identifier"] == row["identifier"], "mismatched source Notes identity or ancestry")
