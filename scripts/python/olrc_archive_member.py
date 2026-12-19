@@ -1,12 +1,14 @@
 """Read an exact pinned OLRC ZIP member, including streaming data-descriptor entries."""
 import argparse
 import hashlib
+import json
 import os
 import re
 import stat
 import sys
 import struct
 import zipfile
+import zlib
 
 MAX_BYTES = 128 * 1024 * 1024
 BLOCK = 64 * 1024
@@ -46,8 +48,24 @@ def bound_selected_directory(stream, entries):
     # The selected mode does not accept ZIP64 or split archives.
 
 
-def extract_member(stream, name, width, digest, entries=None, crc=None):
+def verify_member_stream(member, width, digest, crc):
+    """Check the logical ZIP member to EOF without retaining or returning its payload."""
+    hasher = hashlib.sha256()
+    count = checksum = 0
+    while chunk := member.read(min(BLOCK, width - count + 1)):
+        count += len(chunk)
+        if count > width:
+            raise ValueError('Unexpected member bytes after pin')
+        hasher.update(chunk)
+        checksum = zlib.crc32(chunk, checksum)
+    if count != width or hasher.hexdigest() != digest or checksum != crc:
+        raise ValueError('Member byte pin mismatch')
+
+
+def extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False):
     """Selection operates on a held archive whose raw byte pin is checked by read_pinned."""
+    if verify_only and (entries is None or crc is None):
+        raise ValueError('Streaming verification requires selected archive count and CRC pins')
     if entries is not None:
         bound_selected_directory(stream, entries)
     with zipfile.ZipFile(stream) as archive:
@@ -69,7 +87,13 @@ def extract_member(stream, name, width, digest, entries=None, crc=None):
             raise ValueError('Ambiguous archive member name')
         if info.file_size != width or info.flag_bits & 1 or info.is_dir():
             raise ValueError('Invalid member size or encryption')
+        # ZipExtFile does not bound BZIP2/LZMA expansion by its read() size.
+        if verify_only and info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError('Unsupported compression for streaming verification')
         with archive.open(info) as member:
+            if verify_only:
+                verify_member_stream(member, width, digest, crc)
+                return None
             data = member.read(width + 1)
             if member.read(1) != b'':
                 raise ValueError('Unexpected member bytes after pin')
@@ -79,13 +103,15 @@ def extract_member(stream, name, width, digest, entries=None, crc=None):
 
 
 def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
-                member_sha256, *, archive_entries=None, member_crc32=None):
+                member_sha256, *, archive_entries=None, member_crc32=None, verify_only=False):
     if not 0 < archive_bytes <= MAX_BYTES or not 0 < member_bytes <= MAX_BYTES:
         raise ValueError('Invalid source byte bounds')
     if not re.fullmatch(r'usc[0-9]+[A-Za-z]?\.xml', member_name):
         raise ValueError('Invalid source member name')
     if not all(re.fullmatch(r'[a-f0-9]{64}', digest) for digest in (archive_sha256, member_sha256)):
         raise ValueError('Invalid source digest pin')
+    if verify_only and archive_entries is None:
+        raise ValueError('Streaming verification requires selected archive count and CRC pins')
     if archive_entries is not None:
         if not 1 < archive_entries <= 64 or not isinstance(member_crc32, int) or not 0 <= member_crc32 <= 0xffffffff:
             raise ValueError('Missing or invalid selected archive count or CRC pin')
@@ -107,7 +133,8 @@ def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
             hasher.update(chunk)
         if stream.read(1) or hasher.hexdigest() != archive_sha256 or file_stamp(os.fstat(stream.fileno())) != expected:
             raise ValueError('Archive byte pin mismatch')
-        data = extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32)
+        data = extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32,
+                              verify_only=verify_only)
         if file_stamp(os.fstat(stream.fileno())) != expected or file_stamp(os.lstat(path)) != expected:
             raise ValueError('Archive changed during read')
     return data
@@ -123,12 +150,25 @@ def main():
     parser.add_argument('--member-name', default='usc18.xml')
     parser.add_argument('--archive-entries', type=int)
     parser.add_argument('--member-crc32', type=lambda value: int(value, 16))
+    parser.add_argument('--verify-only', action='store_true', help='emit selected-member transport metadata, not XML')
     args = parser.parse_args()
     try:
         member = read_pinned(args.archive, args.archive_bytes, args.archive_sha256, args.member_name,
                              args.member_bytes, args.member_sha256, archive_entries=args.archive_entries,
-                             member_crc32=args.member_crc32)
-        sys.stdout.buffer.write(member)
+                             member_crc32=args.member_crc32, verify_only=args.verify_only)
+        if args.verify_only:
+            # This is a transport observation bound to caller's pins, never source/owner authority.
+            result = {
+                'schema': 'usct.olrc-selected-member-transport/v1',
+                'archive': {'bytes': args.archive_bytes, 'sha256': args.archive_sha256,
+                            'entries': args.archive_entries},
+                'member': {'name': args.member_name, 'bytes': args.member_bytes,
+                           'sha256': args.member_sha256, 'crc32': format(args.member_crc32, '08x')},
+                'releaseEligible': False,
+            }
+            sys.stdout.write(json.dumps(result, sort_keys=True, separators=(',', ':')) + '\n')
+        else:
+            sys.stdout.buffer.write(member)
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as error:
         parser.exit(1, str(error) + '\n')
 

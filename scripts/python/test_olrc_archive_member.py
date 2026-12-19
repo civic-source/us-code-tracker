@@ -1,27 +1,29 @@
 import hashlib
+import json
 from io import BytesIO
 from pathlib import Path
 import tempfile
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from warnings import catch_warnings, simplefilter
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile, ZipInfo
 from zlib import crc32
 
 import olrc_archive_member
-from olrc_archive_member import extract_member, read_pinned
+from olrc_archive_member import BLOCK, extract_member, read_pinned, verify_member_stream
 
 BODY=b'<uscDoc><main/></uscDoc>'
 NAME='usc09.xml'
 PIN=hashlib.sha256(BODY).hexdigest()
 
 
-def zip_bytes(names):
+def zip_bytes(names, compression=ZIP_DEFLATED):
     output=BytesIO()
     with catch_warnings():
         simplefilter('ignore', UserWarning)
-        with ZipFile(output,'w',ZIP_DEFLATED) as box:
+        with ZipFile(output,'w',compression) as box:
             for n in names: box.writestr(n,BODY if n==NAME else b'untouched')
     return output.getvalue()
 
@@ -112,6 +114,100 @@ class MemberSelection(unittest.TestCase):
                     self.assertEqual(out.stdout,b'')
                     self.assertTrue(out.stderr)
 
+
+    def test_bounded_stream_verifier_and_bad_eof(self):
+        body = b'x' * (2 * BLOCK) + b'tail'
+        digest = hashlib.sha256(body).hexdigest()
+        crc = crc32(body)
+
+        class BoundedReader(BytesIO):
+            def read(self, size=-1):
+                if not 1 <= size <= BLOCK:
+                    raise AssertionError('unexpected unbounded read')
+                return super().read(size)
+
+        self.assertIsNone(verify_member_stream(BoundedReader(body), len(body), digest, crc))
+        for value, expected_crc, message in (
+            (body + b'!', crc, 'Unexpected member bytes after pin'),
+            (body[:-1], crc, 'Member byte pin mismatch'),
+            (body[:-1] + b'!', crc, 'Member byte pin mismatch'),
+            (body, crc ^ 1, 'Member byte pin mismatch'),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                verify_member_stream(BoundedReader(value), len(body), digest, expected_crc)
+
+        for compression in (ZIP_BZIP2, ZIP_LZMA):
+            mixed = zip_bytes([NAME, 'usc50A.xml'], compression)
+            with patch.object(ZipFile, 'open', side_effect=AssertionError('must not open the member')):
+                with self.assertRaisesRegex(ValueError, 'Unsupported compression'):
+                    extract_member(BytesIO(mixed), NAME, len(BODY), PIN, 2, crc32(BODY), verify_only=True)
+
+    def test_verify_only_stable_receipt_and_no_partial_output(self):
+        body = b'<uscDoc>' + b'x' * (2 * BLOCK + 3) + b'</uscDoc>'
+        digest = hashlib.sha256(body).hexdigest()
+        crc = crc32(body)
+
+        def payload(data, compression=ZIP_DEFLATED):
+            output = BytesIO()
+            with ZipFile(output, 'w', compression) as box:
+                box.writestr(NAME, data)
+                box.writestr('usc50A.xml', b'untouched')
+            return output.getvalue()
+
+        raw = payload(body)
+        bad_tail = body[:-1] + b'!'
+        wrong_member = payload(bad_tail)
+        altered_neighbor = raw.replace(b'usc50A.xml', b'usc50B.xml')
+        self.assertEqual(len(altered_neighbor), len(raw))
+        self.assertNotEqual(altered_neighbor, raw)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'source.zip'
+
+            def cli(zip_data, *options, archive_hash=None, member_crc=crc, selected=True):
+                path.write_bytes(zip_data)
+                args = [sys.executable, '-IB', olrc_archive_member.__file__, '--archive', str(path),
+                        '--archive-bytes', str(len(zip_data)),
+                        '--archive-sha256', archive_hash or hashlib.sha256(zip_data).hexdigest(),
+                        '--member-name', NAME, '--member-bytes', str(len(body)), '--member-sha256', digest,
+                        *options]
+                if selected:
+                    args += ['--archive-entries', '2', '--member-crc32', f'{member_crc:08x}']
+                return subprocess.run(args, check=False, capture_output=True, timeout=5)
+
+            observation = {
+                'schema': 'usct.olrc-selected-member-transport/v1',
+                'archive': {'bytes': len(raw), 'entries': 2, 'sha256': hashlib.sha256(raw).hexdigest()},
+                'member': {'name': NAME, 'bytes': len(body), 'sha256': digest, 'crc32': f'{crc:08x}'},
+                'releaseEligible': False,
+            }
+            receipt = (json.dumps(observation, sort_keys=True, separators=(',', ':')) + '\n').encode()
+            for ok in (cli(raw, '--verify-only'), cli(raw, '--verify-only')):
+                self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, receipt, b''))
+            self.assertEqual(cli(raw).stdout, body)
+            stored = cli(payload(body, ZIP_STORED), '--verify-only')
+            self.assertEqual((stored.returncode, stored.stderr), (0, b''))
+            self.assertEqual(json.loads(stored.stdout)['member'], observation['member'])
+            for compression in (ZIP_BZIP2, ZIP_LZMA):
+                compressed = payload(body, compression)
+                with self.subTest(compression=compression):
+                    legacy = cli(compressed)
+                    self.assertEqual((legacy.returncode, legacy.stdout, legacy.stderr), (0, body, b''))
+                    denied = cli(compressed, '--verify-only')
+                    self.assertNotEqual(denied.returncode, 0)
+                    self.assertEqual(denied.stdout, b'')
+                    self.assertIn(b'Unsupported compression for streaming verification', denied.stderr)
+            for outcome, message in (
+                (cli(raw, '--verify-only', selected=False), 'requires selected archive count and CRC'),
+                (cli(altered_neighbor, '--verify-only', archive_hash=observation['archive']['sha256']),
+                 'Archive byte pin mismatch'),
+                (cli(wrong_member, '--verify-only', member_crc=crc32(bad_tail)), 'Member byte pin mismatch'),
+                (cli(raw, '--verify-only', member_crc=crc ^ 1), 'CRC pin mismatch'),
+                (cli(raw[:-2], '--verify-only'), 'selected archive directory'),
+            ):
+                with self.subTest(message=message):
+                    self.assertNotEqual(outcome.returncode, 0)
+                    self.assertEqual(outcome.stdout, b'')
+                    self.assertIn(message, outcome.stderr.decode())
 
 if __name__=='__main__':
     unittest.main()
