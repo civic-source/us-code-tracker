@@ -10,6 +10,7 @@
  * - Uses immutable release tagging (`publishImmutableReleaseTag`) without `git tag -f`.
  */
 
+import { extractArchiveMember } from './lib/olrc-archive-member.js';
 import { createHash } from 'node:crypto';
 import { writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { err, ok, type Result } from '../packages/types/src/index.js';
@@ -175,6 +176,8 @@ export async function stageBatch(
   return staged;
 }
 
+const MAX_OWNED_TITLE_CANDIDATE_BYTES = 2 * 1024 * 1024;
+
 /**
  * Opt-in companion to stageBatch for an independently pinned small regular
  * member. Deliberately not a StagedTitleUpdate: nothing for the legacy
@@ -209,7 +212,7 @@ export async function stageOwnedTitleCandidate(
   if (!release || release.label !== rp.label || release.law !== rp.law
       || !/^(?:0[1-9]|[1-4][0-9]|5[0-24])$/.test(paddedTitle)
       || memberName !== `usc${paddedTitle}.xml` || !Number.isSafeInteger(memberBytes)
-      || memberBytes <= 0 || memberBytes > 2 * 1024 * 1024
+      || memberBytes <= 0 || memberBytes > MAX_OWNED_TITLE_CANDIDATE_BYTES
       || !/^[0-9a-f]{64}$/.test(sourceSha256) || !/^[0-9a-f]{64}$/.test(inventorySha256)
       || Buffer.byteLength(inventoryJson) > 128 * 1024
       || createHash('sha256').update(inventoryJson).digest('hex') !== inventorySha256) {
@@ -267,6 +270,64 @@ export async function stageOwnedTitleCandidate(
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error('Owned title candidate failed'));
   }
+}
+
+/**
+ * Optional offline candidate member. The caller owns independently verified
+ * archive/member/roster pins; this is not a publisher or release approval.
+ */
+export async function stageOwnedArchiveTitleCandidate(
+  rp: ReleasePointId,
+  paddedTitle: string,
+  input: Readonly<{
+    archivePath: string;
+    archivePin: { sha256: string; byteLength: number };
+    memberPin: { name: string; sha256: string; byteLength: number };
+    selection: { archiveEntries: number; memberCrc32: string };
+    inventory?: { json: string; sha256: string };
+    generatedAt: string;
+  }>,
+  rateLimiter: TokenBucket,
+) {
+  const { archivePath, generatedAt } = input;
+  const archivePin = { ...input.archivePin };
+  const memberPin = { ...input.memberPin };
+  const selection = { ...input.selection };
+  const inventory = input.inventory === undefined ? undefined : { ...input.inventory };
+  const base = { candidateOnly: true as const, releaseEligible: false as const,
+    edition: rp.label, member: memberPin.name, sourceSha256: memberPin.sha256 };
+  if (!Number.isSafeInteger(memberPin.byteLength) || memberPin.byteLength < 1
+      || memberPin.byteLength > MAX_OWNED_TITLE_CANDIDATE_BYTES) {
+    return { ...base, state: 'member-held' as const, at: 'pre-read' as const, reason: 'unsupported-member-width' as const };
+  }
+  if (inventory === undefined) {
+    return { ...base, state: 'member-held' as const, at: 'pre-read' as const, reason: 'missing-independent-inventory' as const };
+  }
+  let attempted = false, verified = false;
+  const result = await stageOwnedTitleCandidate(rp, paddedTitle, {
+    memberName: memberPin.name, memberBytes: memberPin.byteLength, sourceSha256: memberPin.sha256,
+    generatedAt, inventoryJson: inventory.json, inventorySha256: inventory.sha256,
+  }, rateLimiter, async (boundRelease, boundTitle) => {
+    if (attempted || boundRelease.label !== base.edition || boundTitle !== paddedTitle) {
+      throw new Error('Unexpected held member selection');
+    }
+    attempted = true;
+    const held = await extractArchiveMember({ archivePath, archivePin, memberPin, selection });
+    if (!held.ok) throw held.error;
+    const xml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(held.value);
+    verified = true;
+    return { kind: 'ok', xml };
+  });
+  if (!result.ok) {
+    return { ...base, state: 'member-held' as const, at: !attempted ? 'pre-read' as const
+      : !verified ? 'holder' as const : 'producer' as const };
+  }
+  const value = result.value;
+  if (!verified || value.candidateOnly !== true || value.releaseEligible !== false
+      || value.sourceSha256 !== memberPin.sha256 || value.manifestSha256 !== inventory.sha256
+      || value.release !== base.edition) throw new Error('Candidate member result scope differs');
+  return { ...base, state: 'member-projected' as const, inventorySha256: value.manifestSha256,
+    projectedOwnerCount: value.sections.length };
 }
 
 /**
