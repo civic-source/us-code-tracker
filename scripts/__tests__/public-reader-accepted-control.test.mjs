@@ -19,11 +19,13 @@ const fixture = JSON.parse(readFileSync(new URL(
   './fixtures/genuine-olrc/accepted-control-15usc7.json', import.meta.url,
 ), 'utf8'));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const pagefindBase = new URL('https://private-control.invalid/pagefind/');
+const archiveLimit = 16 * 1024 * 1024;
 
-function run(cmd, args, cwd, env, timeout = 12_000) {
+function run(cmd, args, cwd, env, { timeout = 12_000, maxBuffer = 512 * 1024, input } = {}) {
   try {
-    return execFileSync(cmd, args, { cwd, env, timeout, maxBuffer: 512 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync(cmd, args, { cwd, env, timeout, maxBuffer, input,
+      stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
   } catch (error) {
     throw new Error(`${cmd} ${args.join(' ')} failed: ${error.stderr?.toString() || error.message}`, { cause: error });
   }
@@ -78,31 +80,49 @@ function stageReaderMarkers(web) {
   writeFileSync(path, source.replace(anchor, anchor + markers));
 }
 
-async function checkSearch(artifact, cwd, env) {
+function assertPagefindName(name) {
+  assert(/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(name));
+  assert(!name.split('/').some((part) => part === '.' || part === '..'));
+}
+
+function pagefindArchiveName(input) {
+  const url = new URL(input);
+  assert.equal(url.origin, pagefindBase.origin);
+  assert(url.pathname.startsWith(pagefindBase.pathname));
+  // Reject fragments, credentials, aliases and other URL normalization before selecting a TAR member.
+  assert.equal(input, url.origin + url.pathname + url.search);
+  const name = url.pathname.slice(pagefindBase.pathname.length);
+  assertPagefindName(name);
+  // Pagefind 1.5.2 loadEntry uses Date.now() to bust only the entry metadata cache.
+  assert(name === 'pagefind-entry.json' ? /^\?ts=[1-9]\d{12}$/.test(url.search) : url.search === '');
+  return name;
+}
+
+function archiveMember(bytes, name, cwd, env) {
+  return run('tar', ['-xOf', '-', './' + name], cwd, env, { input: bytes });
+}
+
+async function checkSearch(archiveBytes, cwd, env) {
   const asset = (name) => {
-    assert(/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(name));
-    assert(!name.split('/').some((part) => part === '.' || part === '..'));
-    return run('tar', ['-xOf', artifact, './pagefind/' + name], cwd, env);
+    assertPagefindName(name);
+    return archiveMember(archiveBytes, 'pagefind/' + name, cwd, env);
   };
   const entry = JSON.parse(asset('pagefind-entry.json').toString());
   assert.equal(entry.version, '1.5.2');
   assert(entry.languages.en.page_count >= 1);
-  const base = 'https://private-control.invalid/pagefind/';
   const visited = new Set();
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
-    const path = new URL(typeof input === 'string' ? input : input.url ?? input.href);
-    assert(path.href.startsWith(base) && !path.search && !path.hash);
-    const name = path.pathname.slice('/pagefind/'.length);
+    const name = pagefindArchiveName(typeof input === 'string' ? input : input.url ?? input.href);
     visited.add(name);
     return new Response(new Uint8Array(asset(name)), { headers: {
-      'content-type': /wasm\.[a-z-]+\.pagefind$/.test(path.pathname) ? 'application/wasm' : 'application/octet-stream',
+      'content-type': /wasm\.[a-z-]+\.pagefind$/.test(name) ? 'application/wasm' : 'application/octet-stream',
     } });
   };
   try {
     const runtime = 'data:text/javascript;base64,' + asset('pagefind.js').toString('base64');
     const { createInstance } = await import(/* @vite-ignore */ runtime);
-    const pf = createInstance({ basePath: base, baseUrl: '/us-code-tracker/' });
+    const pf = createInstance({ basePath: pagefindBase.href, baseUrl: '/us-code-tracker/' });
     try {
       const result = await pf.search('corporations');
       const hits = (await Promise.all(result.results.map((row) => row.data())))
@@ -120,6 +140,27 @@ async function checkSearch(artifact, cwd, env) {
   }
 }
 
+test('native Pagefind cache-busts only the archive entry metadata', () => {
+  const base = pagefindBase.href;
+  const stamp = '?ts=1797661672000';
+  assert.equal(pagefindArchiveName(base + 'pagefind-entry.json' + stamp), 'pagefind-entry.json');
+  assert.equal(pagefindArchiveName(base + 'fragment/en_abc.pf_fragment'), 'fragment/en_abc.pf_fragment');
+  for (const invalid of [
+    base + 'pagefind-entry.json',
+    base + 'pagefind-entry.json?ts=invalid',
+    base + 'pagefind-entry.json?ts=0179766167200',
+    base + 'pagefind-entry.json' + stamp + '&ts=1797661672001',
+    base + 'pagefind-entry.json' + stamp + '&extra=1',
+    base + 'pagefind-entry.json' + stamp + '#fragment',
+    base + 'fragment/en_abc.pf_fragment' + stamp,
+    base + '../pagefind/pagefind-entry.json' + stamp,
+    base + '%70agefind-entry.json' + stamp,
+    'https://wrong.invalid/pagefind/pagefind-entry.json' + stamp,
+    'https://user@private-control.invalid/pagefind/pagefind-entry.json' + stamp,
+    'https://private-control.invalid/pagefind-foreign/pagefind-entry.json' + stamp,
+  ]) assert.throws(() => pagefindArchiveName(invalid), Error, invalid);
+});
+
 test.skipIf(process.platform !== 'linux')('accepted §7: real private public-reader build, archive readback and native search', async () => {
   const accepted = '7297bf86fe00c0f850e1da9df5af5a03383fea70';
   const exactReceiptSha = 'efdaa6eddae68d77634c5be8a5e7715ef7686c72f2cd00e805ee9e5df41a578d';
@@ -136,7 +177,7 @@ test.skipIf(process.platform !== 'linux')('accepted §7: real private public-rea
   try {
     stageApp(web, env);
     stageReaderMarkers(web);
-    run(process.execPath, [join(web, 'node_modules/astro/bin/astro.mjs'), 'build'], web, env, 60_000);
+    run(process.execPath, [join(web, 'node_modules/astro/bin/astro.mjs'), 'build'], web, env, { timeout: 60_000 });
     run(process.execPath, [join(web, 'node_modules/pagefind/lib/runner/bin.cjs'), '--site', 'dist'], web, env);
     const dist = join(web, 'dist');
     assert(!existsSync(join(dist, 'route-index')));
@@ -145,10 +186,13 @@ test.skipIf(process.platform !== 'linux')('accepted §7: real private public-rea
     const actual = readFileSync(join(dist, pathname));
     assert.match(actual.toString(), /href="https:\/\/www\.govinfo\.gov\/link\/statute\/26\/210">26 Stat\. 210<\/a>/);
     const artifact = join(scratch, 'control.tar');
-    run('tar', ['--sort=name', '--dereference', '--hard-dereference', '-C', dist, '-cf', artifact,
-      '--exclude=.git', '--exclude=.github', "--exclude=.[^/]*", '.'], web, env);
-    assert(lstatSync(artifact).size <= 16 * 1024 * 1024, 'Bounded archive');
-    assert.deepEqual(run('tar', ['-xOf', artifact, './' + pathname], web, env), actual);
+    // Hold the capped TAR bytes once. The verifier gets a private, exclusively created
+    // copy, while the digest and native search consume the captured bytes, never a reopened path.
+    const archiveBytes = run('tar', ['--sort=name', '--dereference', '--hard-dereference', '-C', dist, '-cf', '-',
+      '--exclude=.git', '--exclude=.github', "--exclude=.[^/]*", '.'], web, env, { maxBuffer: archiveLimit });
+    assert(archiveBytes.length > 0 && archiveBytes.length <= archiveLimit, 'Bounded archive');
+    writeFileSync(artifact, archiveBytes, { flag: 'wx', mode: 0o600 });
+    assert.deepEqual(archiveMember(archiveBytes, pathname, web, env), actual);
     const coverage = JSON.stringify({ schema: 'usct.reader-archive-coverage/v1', release: 'pl-119-142',
       dataCommit: accepted, receiptSha256: exactReceiptSha, pages: [{ slug: fixture.route.slug,
         edition: 'PL 119-142', status: 'active', textSha256: exactTextSha }] });
@@ -158,8 +202,8 @@ test.skipIf(process.platform !== 'linux')('accepted §7: real private public-rea
       artifact, expectation, '--expected-coverage-sha256', sha(coverage)], web, env).toString());
     assert.equal(result.currentPages, 1);
     assert.equal(result.dataCommit, accepted);
-    assert.equal(result.archiveSha256, sha(readFileSync(artifact)));
-    await checkSearch(artifact, web, env);
+    assert.equal(result.archiveSha256, sha(archiveBytes));
+    await checkSearch(archiveBytes, web, env);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
