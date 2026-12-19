@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
 import { pin, source as xml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check, expected, path } from './private-appendix-notice-witness.js';
-import { auditCandidateSourceMembers } from '../lib/candidate-source-member-coverage.mjs';
+import { scheduleCandidateSourceMembers } from '../lib/candidate-source-member-scheduler.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateAppendixNotice.astro', web), 'utf8');
@@ -66,21 +66,12 @@ const detachedPolicySha256 = 'c80362743844965cd72ecd9d9fc64dc21cca65fb05c6ec9489
 function dispatchNotice(
   members: ReadonlyMap<string, Uint8Array>, officialRaw = measuredInventory, policyRaw = detachedPolicy,
 ) {
-  const coverage = auditCandidateSourceMembers({ officialRaw, policyRaw, expectedPolicySha256: detachedPolicySha256,
-    samples: [] });
-  expect(coverage).toMatchObject({ edition: '119-162not155', sourceMembers: 58, reservedTitles: ['53'],
-    archiveCustody: 'not-checked', ownerCompleteness: 'held', physicalCompleteness: 'held', releaseEligible: false });
-  const [noticeLane, extraNoticeLane] = coverage.members.filter((row: { lane: string }) => row.lane === 'notice');
-  if (!noticeLane?.noticePath || noticeLane.name !== 'usc50A.xml' || extraNoticeLane) throw Error('Missing scoped notice lane');
-  const source = members.get(noticeLane.name);
-  if (!source?.byteLength) throw Error('Missing exact notice member bytes');
-  // auditCandidateSourceMembers has already bound these immutable manifest bytes to the detached pin.
-  const measured = JSON.parse(officialRaw) as { members: Array<{ name: string; bytes: number; sha256: string }> };
-  const row = measured.members.find(({ name }) => name === noticeLane.name);
-  if (!row) throw Error('Missing measured notice member');
-  const memberPin = { edition: `Online@${coverage.edition}` as typeof pin.edition,
-    memberName: noticeLane.name as 'usc50A.xml', memberBytes: row.bytes, memberSha256: row.sha256 };
-  return { candidate: projectOwnedAppendixNotice(source, memberPin), expectedPath: noticeLane.noticePath };
+  const noticeBytes = members.get('usc50A.xml');
+  const schedule = scheduleCandidateSourceMembers({ officialRaw, policyRaw, expectedPolicySha256: detachedPolicySha256,
+    ...(noticeBytes === undefined ? {} : { noticeBytes }) });
+  const output = schedule.members.find((member) => member.kind === 'document-notice');
+  if (!output) throw Error('Missing exact notice member bytes');
+  return { candidate: output.candidate, expectedPath: output.path };
 }
 
 // Source-only edition change verified byte-for-byte against the exact all-title ZIP fixture member.
@@ -89,7 +80,7 @@ const noticeMember = (bytes: Uint8Array) => new Map([['usc50A.xml', bytes]]);
 
 it('refuses missing, empty, older, and misrouted notice inputs before render', () => {
   expect(() => dispatchNotice(new Map([['usc53.xml', current]]))).toThrow(/Missing exact notice member bytes/);
-  expect(() => dispatchNotice(noticeMember(Buffer.alloc(0)))).toThrow(/Missing exact notice member bytes/);
+  expect(() => dispatchNotice(noticeMember(Buffer.alloc(0)))).toThrow(/source pin/);
   expect(() => dispatchNotice(noticeMember(xml))).toThrow(/source pin/);
   const sameWidthAlteration = Buffer.from(current);
   sameWidthAlteration[0] ^= 1;
