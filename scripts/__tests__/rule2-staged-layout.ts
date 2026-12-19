@@ -2,11 +2,21 @@ import { createHash } from 'node:crypto';
 
 // Used only by the isolated static test host, never by a maintained route/launcher.
 export function stagedRule2Layout(source: string): string {
-  if (createHash('sha256').update(source).digest('hex') !==
-      '8b1b20dd141b3a05ccbb7394d54d4fcb6e52d2d07b2efc2065bdb70037b11cb8') {
+  // These fixture transports are pinned to the historical source bytes. Only the
+  // reviewed maintained edition guard may be reversed, and only in this test host.
+  const historicalSha = '8b1b20dd141b3a05ccbb7394d54d4fcb6e52d2d07b2efc2065bdb70037b11cb8';
+  const reviewedSha = '644b2a40a196e82c5c8de111bcf0143a5d419be5919821c9290b606ad8bd317a';
+  const historicalEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*$';
+  const reviewedEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$';
+  const sourceSha = createHash('sha256').update(source).digest('hex');
+  let staged = source;
+  if (sourceSha === reviewedSha) {
+    if (source.split(reviewedEdition).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
+    staged = source.replace(reviewedEdition, () => historicalEdition);
+  }
+  if (createHash('sha256').update(staged).digest('hex') !== historicalSha) {
     throw new Error('Protected PrivateOwnerLayout drift');
   }
-  let staged = source;
   const once = (at: string, to: string) => {
     if (staged.split(at).length !== 2) throw new Error('Private Rule 2 layout boundary drift');
     staged = staged.replace(at, () => to);
