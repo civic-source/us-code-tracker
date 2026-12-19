@@ -81,7 +81,7 @@ if (hasReaderFrame && ((!letteredFrame && !chapterFrame && !singleFrame && props
     : 'Reader frame requires an admitted numeric capsule statute');
 }
 if (base !== '/us-code-tracker/') throw new Error('Unexpected candidate Pages base');
-if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');
+if (!/^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$/.test(edition)) throw new Error('Invalid candidate edition');
 // The publisher's printed decimal is a literal source coordinate, not an alias.
 const decimalAppendix = (value: string) =>
   /^appendix\/(pl-[1-9][0-9]*-[1-9][0-9]*)\/(title-18a\/criminal-procedure|title-28a\/civil-rules)\/rule-([1-9][0-9]{0,2}\.[1-9][0-9]{0,2})\/$/.exec(value);
