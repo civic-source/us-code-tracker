@@ -196,9 +196,9 @@ class MemberSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'source.zip'
 
-            def cli(zip_data, *options, archive_hash=None, member_crc=crc, selected=True):
+            def cli(zip_data, *options, archive_hash=None, member_crc=crc, selected=True, alternate=None):
                 path.write_bytes(zip_data)
-                args = [sys.executable, '-IB', olrc_archive_member.__file__, '--archive', str(path),
+                args = [sys.executable, '-IB', olrc_archive_member.__file__, '--archive', str(alternate or path),
                         '--archive-bytes', str(len(zip_data)),
                         '--archive-sha256', archive_hash or hashlib.sha256(zip_data).hexdigest(),
                         '--member-name', NAME, '--member-bytes', str(len(body)), '--member-sha256', digest,
@@ -216,7 +216,86 @@ class MemberSelection(unittest.TestCase):
             receipt = (json.dumps(observation, sort_keys=True, separators=(',', ':')) + '\n').encode()
             for ok in (cli(raw, '--verify-only'), cli(raw, '--verify-only')):
                 self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, receipt, b''))
-            self.assertEqual(cli(raw).stdout, body)
+            binary = cli(raw)
+            self.assertEqual((binary.returncode, binary.stdout, binary.stderr), (0, body, b''))
+
+            def diagnostic_event(run, phase, reason, *, status=1, member=NAME):
+                self.assertEqual((run.returncode, run.stdout), (status, receipt if status == 0 else b''))
+                self.assertLess(len(run.stderr), 512)
+                self.assertEqual(len(run.stderr.splitlines()), 1)
+                got = json.loads(run.stderr)
+                elapsed = got.pop('elapsedMs')
+                self.assertIs(type(elapsed), int)
+                self.assertGreaterEqual(elapsed, 0)
+                self.assertLessEqual(elapsed, 600_000)
+                self.assertEqual(got, {
+                    'event': 'olrc-selected-member-transport', 'phase': phase, 'reasonCode': reason,
+                    'outcome': 'verified' if status == 0 else 'held', 'releaseEligible': False,
+                    'pinnedArchiveBytes': len(raw), 'pinnedMemberBytes': len(body), 'pinnedArchiveEntries': 2,
+                    **({'member': member} if member else {}),
+                })
+
+            diagnostic_event(cli(raw, '--verify-only', '--diagnostics'), 'member-readback',
+                             'selected-member-verified', status=0)
+            diagnostic_event(cli(raw, '--verify-only', '--diagnostics', archive_hash='0'*64),
+                             'archive-custody', 'archive-pin-mismatch')
+            secret_path = Path(directory) / 'private-source-token-19428.zip'
+            missing = cli(raw, '--verify-only', '--diagnostics', alternate=secret_path)
+            diagnostic_event(missing, 'transport-io', 'source-io-failed')
+            self.assertNotIn(str(secret_path).encode(), missing.stderr)
+            default_missing = cli(raw, '--verify-only', alternate=secret_path)
+            self.assertEqual((default_missing.returncode, default_missing.stdout), (1, b''))
+            self.assertIn(str(secret_path).encode(), default_missing.stderr)
+            invalid_name = cli(raw, '--verify-only', '--diagnostics', '--member-name', 'raw-token-19428')
+            diagnostic_event(invalid_name, 'input', 'invalid-source-pins', member=None)
+            self.assertNotIn(b'raw-token-19428', invalid_name.stderr)
+
+            member_mismatch = cli(raw, '--verify-only', '--diagnostics',
+                                  '--member-sha256', '0'*64)
+            diagnostic_event(member_mismatch, 'member-readback', 'member-pin-mismatch')
+            def input_diagnostic(run, reason):
+                self.assertEqual((run.returncode, run.stdout), (2, b''))
+                self.assertLess(len(run.stderr), 256)
+                self.assertEqual(len(run.stderr.splitlines()), 1)
+                self.assertEqual(json.loads(run.stderr), {
+                    'event': 'olrc-selected-member-transport', 'phase': 'input',
+                    'reasonCode': reason, 'outcome': 'held', 'releaseEligible': False,
+                })
+
+            input_diagnostic(cli(raw, '--diagnostics'), 'diagnostics-require-verify-only')
+            for invalid in (('--archive-bytes', 'private-number-token'),
+                            ('--member-crc32', 'private-crc-token'), ('--private-option-token',)):
+                redacted = cli(raw, '--verify-only', '--diagnostics', *invalid)
+                input_diagnostic(redacted, 'invalid-cli-arguments')
+                self.assertNotIn(b'private-', redacted.stderr)
+            after_separator = cli(raw, '--verify-only', '--', '--diagnostics', '--private-option-token', selected=False)
+            self.assertEqual((after_separator.returncode, after_separator.stdout), (2, b''))
+            self.assertIn(b'private-option-token', after_separator.stderr)
+            self.assertNotIn(b'olrc-selected-member-transport', after_separator.stderr)
+
+            truncated = cli(raw[:-2], '--verify-only', '--diagnostics')
+            self.assertEqual((truncated.returncode, truncated.stdout), (1, b''))
+            self.assertEqual(json.loads(truncated.stderr)['reasonCode'], 'invalid-selected-directory')
+            self.assertLess(len(truncated.stderr), 512)
+
+            # No malformed archive is needed to check the expected decompressor EOF
+            # control path in isolation.
+            import contextlib
+            import io
+            args = [olrc_archive_member.__file__, '--archive', str(path), '--archive-bytes', str(len(raw)),
+                    '--archive-sha256', hashlib.sha256(raw).hexdigest(), '--member-name', NAME,
+                    '--member-sha256', digest, '--member-bytes', str(len(body)), '--archive-entries', '2',
+                    '--member-crc32', f'{crc:08x}', '--verify-only']
+            with patch.object(olrc_archive_member, 'read_pinned', side_effect=EOFError('private-eof-token')):
+                with patch.object(sys, 'argv', args + ['--diagnostics']), contextlib.redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit) as stopped:
+                        olrc_archive_member.main()
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertEqual(json.loads(err.getvalue())['reasonCode'], 'invalid-zip-content')
+                self.assertNotIn('private-eof-token', err.getvalue())
+                with patch.object(sys, 'argv', args), self.assertRaisesRegex(EOFError, 'private-eof-token'):
+                    olrc_archive_member.main()
+
             stored = cli(payload(body, ZIP_STORED), '--verify-only')
             self.assertEqual((stored.returncode, stored.stderr), (0, b''))
             self.assertEqual(json.loads(stored.stdout)['member'], observation['member'])

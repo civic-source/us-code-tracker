@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -49,18 +49,33 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')(
           cwd: root, encoding: 'utf8', timeout: 3000, maxBuffer: 8 * 1024,
           env: {
             PATH: process.env.PATH ?? '/usr/bin:/bin',
-            GITHUB_STEP_SUMMARY: summary, GITHUB_RUN_ID: '4321', GITHUB_RUN_ATTEMPT: '2',
+            GITHUB_RUN_ID: '4321', GITHUB_RUN_ATTEMPT: '2',
             GITHUB_SHA: tracker, PAGES_BUILD_STATUS: 'success', PAGES_DATA_REF: 'success', PAGES_DATA_SHA: data,
             PAGES_RECEIPT: 'success', PAGES_SITE: 'success', PAGES_PACKAGE_BUDGET: 'success',
             PAGES_RAW_TAR_BYTES: '80001000', PAGES_UPLOAD: 'success', ...overrides,
+            GITHUB_STEP_SUMMARY: summary,
           },
         });
         if (result.error) throw result.error;
         expect(result.status).toBe(0);
         expect(result.stdout).toBe('');
         expect(result.stderr).toBe('');
-        expect(statSync(summary).size).toBeLessThan(8 * 1024);
-        return readFileSync(summary, 'utf8');
+        // Verify and read the same held file descriptor; never reopen a checked path.
+        const fd = openSync(summary, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          expect(fstatSync(fd).isFile()).toBe(true);
+          const buffer = Buffer.alloc(8 * 1024);
+          let used = 0;
+          while (used < buffer.length) {
+            const count = readSync(fd, buffer, used, buffer.length - used, null);
+            if (count === 0) break;
+            used += count;
+          }
+          expect(used).toBeLessThan(buffer.length);
+          return buffer.subarray(0, used).toString('utf8');
+        } finally {
+          closeSync(fd);
+        }
       };
 
       const success = run({}, validReceipt);
@@ -84,6 +99,7 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')(
 
       const privateMarker = 'do-not-emit-diagnostic-input';
       const unsafe = run({
+        GITHUB_STEP_SUMMARY: join(root, 'unused-summary.md'),
         GITHUB_RUN_ID: '4321\n' + privateMarker, GITHUB_RUN_ATTEMPT: '1|' + privateMarker,
         GITHUB_SHA: privateMarker, PAGES_RAW_TAR_BYTES: '42 ' + privateMarker, PAGES_SITE: privateMarker,
       }, { ...validReceipt, publicationId: publication + '\n' + privateMarker, optionalText: privateMarker });
