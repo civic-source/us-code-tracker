@@ -1,5 +1,6 @@
 """Read an exact pinned OLRC ZIP member, including streaming data-descriptor entries."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -103,6 +104,34 @@ def verify_member_stream(member, width, digest, crc):
     _consume_member_stream(member, width, digest, crc)
 
 
+def _selected_rows(archive, entries):
+    rows = archive.infolist()
+    if len(rows) != entries or len({row.filename.casefold() for row in rows}) != entries:
+        raise ValueError('Unexpected or duplicate archive members')
+    return {row.filename: row for row in rows}
+
+
+def _read_archive_row(archive, info, name, width, digest, crc, *, verify_only, _observer=None):
+    if crc is not None and info.CRC != crc:
+        raise ValueError('Selected member CRC pin mismatch')
+    if info.orig_filename != name:
+        raise ValueError('Ambiguous archive member name')
+    if info.file_size != width or info.flag_bits & 1 or info.is_dir():
+        raise ValueError('Invalid member size or encryption')
+    # ZipExtFile does not bound BZIP2/LZMA expansion by its read() size.
+    if verify_only and info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError('Unsupported compression for streaming verification')
+    with archive.open(info) as member:
+        if verify_only:
+            return _consume_member_stream(member, width, digest, crc, _observer=_observer)
+        data = member.read(width + 1)
+        if member.read(1) != b'':
+            raise ValueError('Unexpected member bytes after pin')
+    if len(data) != width or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('Member byte pin mismatch')
+    return data
+
+
 def _extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False, _observer=None):
     """Selection operates on a held archive whose raw byte pin is checked by read_pinned."""
     if _observer is not None and not verify_only:
@@ -112,37 +141,19 @@ def _extract_member(stream, name, width, digest, entries=None, crc=None, *, veri
     if entries is not None:
         bound_selected_directory(stream, entries)
     with zipfile.ZipFile(stream) as archive:
-        rows = archive.infolist()
         if entries is None:
+            rows = archive.infolist()
             if [row.filename for row in rows] != [name]:
                 raise ValueError('Unexpected or duplicate archive members')
             info = rows[0]
         else:
-            if len(rows) != entries or len({row.filename.casefold() for row in rows}) != entries:
-                raise ValueError('Unexpected or duplicate archive members')
-            selected = [row for row in rows if row.filename == name]
-            if len(selected) != 1:
+            info = _selected_rows(archive, entries).get(name)
+            if info is None:
                 raise ValueError('Missing or duplicate selected member')
-            info = selected[0]
-            if info.CRC != crc:
+            if crc is None:
                 raise ValueError('Selected member CRC pin mismatch')
-        if info.orig_filename != name:
-            raise ValueError('Ambiguous archive member name')
-        if info.file_size != width or info.flag_bits & 1 or info.is_dir():
-            raise ValueError('Invalid member size or encryption')
-        # ZipExtFile does not bound BZIP2/LZMA expansion by its read() size.
-        if verify_only and info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            raise ValueError('Unsupported compression for streaming verification')
-        with archive.open(info) as member:
-            if verify_only:
-                return _consume_member_stream(member, width, digest, crc, _observer=_observer)
-            data = member.read(width + 1)
-            if member.read(1) != b'':
-                raise ValueError('Unexpected member bytes after pin')
-    if len(data) != width or hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError('Member byte pin mismatch')
-    return data
-
+        return _read_archive_row(archive, info, name, width, digest, crc if entries is not None else None,
+                                 verify_only=verify_only, _observer=_observer)
 
 def extract_member(stream, name, width, digest, entries=None, crc=None, *, verify_only=False):
     return _extract_member(stream, name, width, digest, entries, crc, verify_only=verify_only)
@@ -165,6 +176,13 @@ def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
             raise ValueError('Missing or invalid selected archive count or CRC pin')
     elif member_crc32 is not None:
         raise ValueError('Selected member CRC requires an archive entry count')
+    with _hold_pinned_archive(path, archive_bytes, archive_sha256) as stream:
+        return _extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32,
+                               verify_only=verify_only, _observer=_observer)
+
+
+@contextmanager
+def _hold_pinned_archive(path, archive_bytes, archive_sha256):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     with os.fdopen(os.open(path, flags), 'rb') as stream:
         metadata = os.fstat(stream.fileno())
@@ -181,11 +199,9 @@ def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
             hasher.update(chunk)
         if stream.read(1) or hasher.hexdigest() != archive_sha256 or file_stamp(os.fstat(stream.fileno())) != expected:
             raise ValueError('Archive byte pin mismatch')
-        data = _extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32,
-                               verify_only=verify_only, _observer=_observer)
+        yield stream
         if file_stamp(os.fstat(stream.fileno())) != expected or file_stamp(os.lstat(path)) != expected:
             raise ValueError('Archive changed during read')
-    return data
 
 
 _DIAGNOSTIC_REASONS = {

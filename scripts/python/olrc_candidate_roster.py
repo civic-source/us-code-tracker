@@ -4,8 +4,12 @@ import hashlib
 import json
 import re
 from xml.etree.ElementTree import Element
+from zipfile import ZipFile
 
-from olrc_archive_member import BLOCK, read_pinned
+from olrc_archive_member import (
+    BLOCK, MAX_BYTES, _hold_pinned_archive, _read_archive_row, _selected_rows,
+    bound_selected_directory, read_pinned,
+)
 from owned_title_inventory import disposition
 from scripts.private_grouped_repeal import MAX_ELEMENTS, NS, SourceGuard
 
@@ -247,15 +251,67 @@ def observe_pinned_roster(archive, *, quota_raw, quota_sha256, roster_raw, roste
     q,r,title=admit_candidate_scope(quota_raw,quota_sha256,roster_raw,roster_sha256)
 
     def observe(read):
-        g=_CandidateSource(q,r,title)
-        g.p.CharacterDataHandler=g.text
-        while chunk:=read(BLOCK):
-            g.feed(chunk)
-        g.feed(b'',True)
-        return g.result()
+        return _observe_scope(read, q, r, title)
 
     rows=read_pinned(archive,q['archiveBytes'],q['archiveSha256'],q['member'],q['memberBytes'],q['memberSha256'],
                      archive_entries=q['archiveEntries'],member_crc32=int(q['memberCrc32'],16),
                      verify_only=True,_observer=observe)
     return dict(candidateOnly=True,releaseEligible=False,scope=r['scope'],records=rows,
                 quotaSha256=quota_sha256,rosterSha256=roster_sha256)
+
+
+def _observe_scope(read, q, r, title):
+    g = _CandidateSource(q, r, title)
+    g.p.CharacterDataHandler = g.text
+    while chunk := read(BLOCK):
+        g.feed(chunk)
+    g.feed(b'', True)
+    return g.result()
+
+
+def observe_pinned_roster_pair(archive_path, *, scope_wires, expected_pins):
+    """Internal two-member candidate transaction; pins are supplied outside the wires.
+
+    scope_wires and expected_pins are ordered tuples of (quota, roster) pairs.
+    The caller must independently bind the pins and run within a supervised
+    CPU/wall budget. Widths and native event counts are work limits, not a deadline.
+    No legal body, public receipt, callback parameter, or partial result escapes.
+    """
+    require(type(scope_wires) is tuple and type(expected_pins) is tuple
+            and len(scope_wires) == len(expected_pins) == 2
+            and all(type(row) is tuple and len(row) == 2 for row in (*scope_wires, *expected_pins)),
+            'Expected exactly two separately pinned cohort scopes')
+    plans = []
+    for (qraw, rraw), (qsha, rsha) in zip(scope_wires, expected_pins, strict=True):
+        q, r, title = admit_candidate_scope(qraw, qsha, rraw, rsha)
+        require(q['member'] != 'usc53.xml' and type(q.get('memberBytes')) is int
+                and q['memberBytes'] > 0 and type(q.get('memberSha256')) is str
+                and re.fullmatch(r'[a-f0-9]{64}', q['memberSha256']), 'Unsupported selected regular member')
+        plans.append((q, r, title, qsha, rsha))
+    q1, q2 = (plan[0] for plan in plans)
+    require(q1['member'] != q2['member']
+            and all(q1.get(key) == q2.get(key)
+                    for key in ('edition', 'archiveBytes', 'archiveSha256', 'archiveEntries'))
+            and type(q1.get('archiveBytes')) is int and 0 < q1['archiveBytes'] <= MAX_BYTES
+            and type(q1.get('archiveSha256')) is str and re.fullmatch(r'[a-f0-9]{64}', q1['archiveSha256'])
+            and type(q1.get('archiveEntries')) is int and 1 < q1['archiveEntries'] <= 64,
+            'Inconsistent held archive or duplicate member')
+    require(sum(q['memberBytes'] for q in (q1, q2)) <= MAX_BYTES
+            and sum(q['aggregate']['upper'] for q in (q1, q2)) <= 2_000_000,
+            'Selected pair exceeds aggregate work limits')
+    reports = []
+    with _hold_pinned_archive(archive_path, q1['archiveBytes'], q1['archiveSha256']) as stream:
+        bound_selected_directory(stream, q1['archiveEntries'])
+        with ZipFile(stream) as archive:
+            rows = _selected_rows(archive, q1['archiveEntries'])
+            for q, r, title, qsha, rsha in plans:
+                info = rows.get(q['member'])
+                require(info is not None, 'Missing selected cohort member')
+                owners = _read_archive_row(
+                    archive, info, q['member'], q['memberBytes'], q['memberSha256'],
+                    int(q['memberCrc32'], 16), verify_only=True,
+                    _observer=lambda read: _observe_scope(read, q, r, title),
+                )
+                reports.append(dict(candidateOnly=True, releaseEligible=False, scope=r['scope'],
+                                    records=owners, quotaSha256=qsha, rosterSha256=rsha))
+    return tuple(reports)
