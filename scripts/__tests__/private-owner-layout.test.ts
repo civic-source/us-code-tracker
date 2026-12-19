@@ -1565,3 +1565,34 @@ it('readbacks the scoped PL 119-162 except 155 Rule 2 through the private static
     }
   });
 }, 28_000);
+
+it('preserves the official latest Rule 27 edition at the integer Appendix route gate', () => {
+  // Native source element ordinals [1, 7, 9, 9] in pinned usc18a.xml;
+  // identity only, not a publisher-context or physical-render admission.
+  const edition = 'pl-119-162not155';
+  const root = 'appendix/' + edition + '/title-18a/criminal-procedure/rule-27/';
+  const selected = {
+    role: 'appendix-rule',
+    owner: 'id97890ae8-f306-11f1-9eac-8d1822c3cc36',
+    identifier: '/us/usc/t18a/courtRules/Crim/rule27',
+    memberSha256: '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388',
+    label: 'Rule 27',
+  };
+  const props = (route: string) => ({
+    base, edition, route, selected, peerRoute: route, content: [],
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+  });
+  const cases = [root, root.replace('not155', ''), root.replace('not155', 'not154')].map(props);
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource, cases,
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (run.error) throw run.error;
+  expect(run.status, run.stderr).toBe(0);
+  expect((JSON.parse(run.stdout) as Array<{ error?: string }>).map(row => row.error)).toEqual([
+    'Missing required appendix context disposition',
+    'Invalid candidate appendix route or edition',
+    'Invalid candidate appendix route or edition',
+  ]);
+});

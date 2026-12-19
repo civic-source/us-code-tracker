@@ -2,17 +2,25 @@ import { createHash } from 'node:crypto';
 
 // Used only by the isolated static test host, never by a maintained route/launcher.
 export function stagedRule2Layout(source: string): string {
-  // These fixture transports are pinned to the historical source bytes. Only the
-  // reviewed maintained edition guard may be reversed, and only in this test host.
+  // These fixture transports are pinned to historical source bytes. Only the two
+  // exactly reviewed maintained guard changes may be reversed in this test host.
   const historicalSha = '8b1b20dd141b3a05ccbb7394d54d4fcb6e52d2d07b2efc2065bdb70037b11cb8';
   const reviewedSha = '644b2a40a196e82c5c8de111bcf0143a5d419be5919821c9290b606ad8bd317a';
   const historicalEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*$';
   const reviewedEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$';
-  const sourceSha = createHash('sha256').update(source).digest('hex');
+  const reviewedRule27Sha = '42c73ac539438a31862930da29d1ebb2edaf1f752bce046090fdae63034b9372';
+  const historicalAppendixGate = "          || (!/^appendix\\/pl-[0-9]+-[0-9]+\\/title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key) && !decimal)) {";
+  const reviewedAppendixGate = "          || (!/^title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key.slice(('appendix/' + edition + '/').length)) && !decimal)) {";
+  const digest = (raw: string) => createHash('sha256').update(raw).digest('hex');
   let staged = source;
-  if (sourceSha === reviewedSha) {
-    if (source.split(reviewedEdition).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
-    staged = source.replace(reviewedEdition, () => historicalEdition);
+  if (digest(staged) === reviewedRule27Sha) {
+    if (staged.split(reviewedAppendixGate).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
+    staged = staged.replace(reviewedAppendixGate, () => historicalAppendixGate);
+    if (digest(staged) !== reviewedSha) throw new Error('Protected PrivateOwnerLayout drift');
+  }
+  if (digest(staged) === reviewedSha) {
+    if (staged.split(reviewedEdition).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
+    staged = staged.replace(reviewedEdition, () => historicalEdition);
   }
   if (createHash('sha256').update(staged).digest('hex') !== historicalSha) {
     throw new Error('Protected PrivateOwnerLayout drift');
