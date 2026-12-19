@@ -35,9 +35,36 @@ function renderCreditAtom(r:Atom):Node {
 }
 function renderSingleDatedCredit(creditId:string, credit:Atom[]):Node {
   need(Array.isArray(credit)&&credit.length>=1&&credit.length<=64,'Bounded atom roster');
-  return e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:creditId},
-    [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},credit.map(renderCreditAtom))]);
+  return renderSourceCreditLane(creditId,credit.map(renderCreditAtom));
 }
+function renderSourceCreditLane(creditId:string, leaves:Node[]):Node {
+  return e('div',{'data-editorial-lane':'credit','data-pagefind-ignore':'all',id:creditId},
+    [e('h2',{id:'source-credit'},[t('Source Credit')]),e('p',{},leaves)]);
+}
+
+/** Private opt-in materializer for a separately source-pinned undated ACT → Stat. Credit. */
+export function renderSingleUndatedActCredit(credit:{id:string;atoms:(Atom|{kind:'inert-locator';locator:string;text:string})[]}, expected:string):Node {
+  need(token(expected,validPin,64)
+    && createHash('sha256').update(JSON.stringify(credit)).digest('hex')===expected,'Independent undated Act Credit pin');
+  const {id,atoms}=credit;
+  need(keys(credit,'atoms,id')&&token(id,uuid)&&Array.isArray(atoms)&&atoms.length===5,
+    'Exact undated Act Credit envelope');
+  const [open,act,separator,stat,close]=atoms;
+  need(open?.kind==='text'&&open.text==='('&&separator?.kind==='text'&&separator.text===', '
+    &&close?.kind==='text'&&close.text==='.)'
+    &&act?.kind==='inert-locator'&&keys(act,'kind,locator,text')
+    &&token(act.locator,/^\/us\/act\/[0-9]{4}-[0-9]{2}-[0-9]{2}\/ch[1-9][0-9]{0,7}$/,64)
+    &&text(act.text,512)&&act.text.trim()
+    &&stat?.kind==='inert-locator'&&keys(stat,'kind,locator,text')
+    &&token(stat.locator,/^\/us\/stat\/[1-9][0-9]{0,7}\/[1-9][0-9]{0,7}$/,64)
+    &&text(stat.text,512),'Exact undated Act and Stat. source roles');
+  const iso=act.locator.split('/')[3]!;
+  need(Number.isFinite(Date.parse(iso))&&new Date(iso).toISOString().slice(0,10)===iso,
+    'Exact undated Act source locator date');
+  return renderSourceCreditLane(id,[renderCreditAtom(open),e('span',{'data-source-locator':act.locator},[t(act.text)]),
+    renderCreditAtom(separator),renderCreditAtom({...stat,kind:'locator'}),renderCreditAtom(close)]);
+}
+
 function renderForestNodes(blocks: Block[], root: string, ids: Set<string>, bookmarks: Set<string>,
   atoms: (runs: Atom[], lane: 'operative'|'credit'|'heading') => Node[], nativeChapter = false): Node[] {
   const tree=(rows:Block[],depth=0,parent=root,path:string[]=[]):Node[]=>{

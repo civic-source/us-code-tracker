@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { adaptIssuedForests, renderSingleUndatedActCredit } from '../../packages/transformer/src/candidate-private-list-forest.js';
 import { projectCourtRuleWithCandidateBookmarks } from '../../packages/transformer/src/candidate-court-rule-bookmarks.js';
 import { projectPinnedAppendixInertRefParagraphs } from '../../packages/transformer/src/candidate-appendix-inert-ref-paragraphs.js';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
@@ -169,6 +170,12 @@ if (a.browseCases) {
    try {out.push({html:await c.renderToString(Browse,{props,partial:false,
                   request:new Request('https://candidate.invalid'+props.base+props.route)})});}
    catch(e){out.push({error:brief(e)});}
+ }
+}
+if (a.editorialFragments) {
+ const {default:ContentNodes}=await import(slotUrl);
+ for (const content of a.editorialFragments) {
+   out.push({html:await c.renderToString(ContentNodes,{props:{content},partial:true})});
  }
 }
 if (a.ordinaryChapterFixture) {
@@ -873,6 +880,146 @@ it('renders the installed v2 dated owner with the exact direct TIME and followin
   expect(missing?.error).toBe('Unsupported candidate heading structure');
   expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
+
+const ch1EditorialOracle = String.raw`
+import hashlib,json,runpy,sys
+from html.parser import HTMLParser
+g=runpy.run_path(sys.argv[1])
+raw=sys.stdin.buffer.read(24*1024+1)
+need=g["need"]
+need(0<len(raw)<=24*1024,"oversize private Editorial fixture")
+x=json.loads(raw)
+f=x["fixture"].encode()
+need(hashlib.sha256(f).hexdigest()=="f23f7dfed4e617c9095b803353cd0094bd24bbf7c11f21fface027c05f9bf9fb","independent Editorial fixture differs")
+v=json.loads(f)
+need(v["candidateOnly"] is True and v["releaseEligible"] is False and v["stageEligible"] is False
+     and v["edition"]=="PL 119-162not155","noncandidate Editorial fixture")
+notes=[]; negatives=0
+for row in v["rows"]:
+    m=row["notes"]
+    need(m["owner"]==row["owner"] and m["identifier"]==row["identifier"] and m["edition"]==v["edition"]
+         and m["memberSha256"]==v["memberSha256"],"independently pinned Derivation owner differs")
+    notes.append(g["source_notes_lane"](m,derivation_sha256=row["notesSha"]))
+    for mode in ("default","foreign-owner","extra-wrapper"):
+        altered=json.loads(json.dumps(m))
+        if mode=="foreign-owner": altered["owner"]=v["rows"][-1 if row!=v["rows"][-1] else 0]["owner"]
+        if mode=="extra-wrapper": altered["notes"].append(altered["notes"][0])
+        try:
+            g["source_notes_lane"](altered,**({} if mode=="default" else {"derivation_sha256":row["notesSha"]}))
+        except g["Refused"] as exc:
+            expected="unsupported source Notes wrapper" if mode=="default" else "independent Derivation Notes model byte envelope or independent pin mismatch"
+            need(str(exc)==expected,"unexpected Derivation negative")
+            negatives+=1
+        else: raise AssertionError("unexpected Derivation acceptance")
+control=g["source_notes_lane"](v["control"]["notes"])
+need(g["digest"](g["wire"](control))==v["control"]["expectedLaneSha"],"existing statutory Notes changed")
+if "html" not in x:
+    print(json.dumps({"notes":notes,"control":control,"negatives":negatives},ensure_ascii=False))
+    raise SystemExit(0)
+
+class Fragment(HTMLParser):
+    def __init__(self,html):
+        super().__init__(convert_charrefs=True);self.events=[];self.stack=[]
+        self.feed(html);self.close();need(not self.stack,"unbalanced Editorial fragment")
+    def handle_starttag(self,t,a):
+        attrs=dict(a)
+        need(len(attrs)==len(a) and t in {"div","section","h2","h3","h4","b","p","span","time"}
+             and not {"href","data-pagefind-body"} & attrs.keys(),"active or unexpected Editorial fragment element")
+        self.stack.append(t);self.events.append(("start",t,attrs))
+    def handle_endtag(self,t):
+        need(bool(self.stack) and self.stack.pop()==t,"noncanonical Editorial fragment end")
+        self.events.append(("end",t))
+    def handle_data(self,x):self.events.append(("text",x))
+    def reject(self,*_):raise AssertionError("unexpected Editorial fragment token")
+    handle_startendtag=handle_comment=handle_decl=handle_pi=unknown_decl=reject
+
+def emit(tag,attrs,children):
+    return [("start",tag,attrs),*children,("end",tag)]
+def native_atoms(atoms):
+    out=[]
+    for a in atoms:
+        if a["kind"]=="text":out.append(("text",a["text"]))
+        elif a["kind"]=="date":out.extend(emit("time",{"datetime":a["date"]},[("text",a["text"])]))
+        else:
+            need(a["kind"] in ("locator","inert-locator"),"unsupported independently observed source atom")
+            out.extend(emit("span",{"data-source-locator":a["locator"]},[("text",a["text"])]))
+    return out
+def credit_events(credit):
+    return emit("div",{"id":credit["id"],"data-editorial-lane":"credit","data-pagefind-ignore":"all"},
+                emit("h2",{"id":"source-credit"},[("text","Source Credit")])+emit("p",{},native_atoms(credit["atoms"])))
+def derivation_events(m):
+    d,=m["notes"]
+    return emit("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+                emit("section",{"aria-label":d["heading"]["text"],"id":m["wrapper"]},
+                     emit("div",{"id":d["id"],"data-note-role":d["topic"]},
+                          emit("h3",{},[("text",d["heading"]["text"])])+emit("p",{},native_atoms(d["paragraph"])))))
+for row,html in zip(v["rows"],x["html"][:-1],strict=True):
+    expected=credit_events(row["credit"])+derivation_events(row["notes"])
+    need(Fragment(html).events==expected,"exact ACT Credit and Derivation editorial sequence differs")
+# Compare the entire unchanged control, not just its dated Credit prefix.
+# The statutory AST was independently pin-checked before render.
+control_html=Fragment(x["html"][-1]).events
+dated=credit_events(v["control"]["credit"])
+need(control_html==dated+g["typed_dom_events"](control),"existing dated Credit or statutory Notes physical events changed")
+need(len(x["html"])==len(v["rows"])+1,"wrong Editorial fragment count")
+print("three exact private ACT/Derivation fragments; one unchanged dated/statutory control; no release")
+`;
+
+it('preserves independently pinned undated ACT Credit and single Derivation Notes as inert fragments', () => {
+  const fixture = readFileSync(new URL('./fixtures/genuine-olrc/title9-act-derivation-public-test-only.json', import.meta.url), 'utf8');
+  expect(createHash('sha256').update(fixture).digest('hex')).toBe('f23f7dfed4e617c9095b803353cd0094bd24bbf7c11f21fface027c05f9bf9fb');
+  const v = JSON.parse(fixture) as { memberSha256: string; rows: Array<{
+    credit: Parameters<typeof renderSingleUndatedActCredit>[0]; creditSha: string;
+  }>; control: { credit: { id: string; atoms: Array<{ kind: string; text: string; date?: string; locator?: string }> };
+    notes: { owner: string; identifier: string }; titleId: string; chapterId: string } };
+  const verifier = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const oracle = (message: object) => spawnSync('python3', ['-I', '-S', '-BO', '-c', ch1EditorialOracle, verifier], {
+    input: JSON.stringify(message), encoding: 'utf8', timeout: 4000, maxBuffer: 24 * 1024,
+  });
+  const prepared = oracle({ fixture });
+  if (prepared.error) throw prepared.error;
+  expect(prepared.status, prepared.stderr.slice(-500)).toBe(0);
+  const { notes, control, negatives } = JSON.parse(prepared.stdout) as { notes: unknown[]; control: unknown; negatives: number };
+  expect(negatives).toBe(9);
+  const editorial = v.rows.map((row, i) => {
+    const wrong = structuredClone(row.credit);
+    const act = wrong.atoms[1];
+    if (act?.kind !== 'inert-locator') throw Error('missing original ACT role');
+    act.locator = act.locator.replace('1947-07-30', '1947-07-31');
+    expect(() => renderSingleUndatedActCredit(wrong, row.creditSha)).toThrow('Independent undated Act Credit pin');
+    return [renderSingleUndatedActCredit(row.credit, row.creditSha), notes[i]];
+  });
+  const { control: dated } = v;
+  const ancestry: [['title', string, string], ['chapter', string, string]] =
+    [['title', '/us/usc/t9', dated.titleId], ['chapter', '/us/usc/t9/ch4', dated.chapterId]];
+  const controlModel = {
+    owner: dated.notes.owner, identifier: dated.notes.identifier, ancestors: ancestry, number: '§ 402.', heading: ' No validity or enforceability',
+    creditId: dated.credit.id, credit: dated.credit.atoms.map(a => a.kind === 'date'
+      ? { kind: 'date', iso: a.date, text: a.text } : a.kind === 'inert-locator'
+      ? { kind: 'locator', locator: a.locator, text: a.text } : a),
+    // Structural test stub, not §402 law; only the fixed dated Credit child is rendered here.
+    blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Dated Credit control only.' }] }],
+  };
+  const model = Buffer.from(JSON.stringify([controlModel]), 'utf8');
+  const [legacy] = adaptIssuedForests(model, { modelSha256: createHash('sha256').update(model).digest('hex'),
+    memberSha256: v.memberSha256, positions: [{ owner: dated.notes.owner, identifier: dated.notes.identifier,
+      route: 'statute/title-9/chapter-4/section-402/', ancestors: ancestry }] });
+  const credit = legacy?.content.at(-1);
+  if (!credit) throw Error('missing unchanged dated Credit control');
+  editorial.push([credit, control]);
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 24 * 1024, input: JSON.stringify({
+      source, frameSource, slotSource, cases: [], editorialFragments: editorial, web: fileURLToPath(new URL('package.json', web)),
+    }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const html = (JSON.parse(rendered.stdout) as Array<{ html: string }>).map(row => row.html);
+  const checked = oracle({ fixture, html });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('three exact private ACT/Derivation fragments; one unchanged dated/statutory control; no release');
+}, 14_000);
 
 it('readbacks the exact three ordinary-only public Chapter 4 fixture routes', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));

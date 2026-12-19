@@ -549,7 +549,7 @@ def notes_input(path, cap):
     return raw
 
 
-def source_notes_lane(model):
+def source_notes_lane(model, *, derivation_sha256=None):
     def node(tag, attrs, children):
         return {"tag": tag, "attrs": attrs, "children": children}
 
@@ -558,6 +558,51 @@ def source_notes_lane(model):
         return {"text": value}
 
     notes = model["notes"]
+    if derivation_sha256 is not None:
+        raw = source_notes_model_wire(model)
+        title_input_pin(raw, derivation_sha256, 8 * 1024, "independent Derivation Notes model")
+        need(type(notes) is list and len(notes) == 1 and type(notes[0]) is dict
+             and notes[0].keys() == {"id", "topic", "publisherRole", "heading", "paragraph"},
+             "unsupported source Derivation wrapper")
+        derivation = notes[0]
+        need(derivation["topic"] == "derivation" and derivation["publisherRole"] is None
+             and type(derivation["heading"]) is dict and type(derivation["heading"].get("level")) is int
+             and derivation["heading"].get("strong") is False
+             and derivation["heading"] == {"level": 3, "text": "Derivation", "strong": False},
+             "unsupported source Derivation heading")
+        ids = [model["wrapper"], derivation["id"], model["owner"]]
+        need(all(type(i) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", i)
+                 for i in ids) and len(set(ids)) == 3, "invalid source Derivation identities")
+        paragraph = derivation["paragraph"]
+        need(type(paragraph) is list and len(paragraph) == 4 and all(type(a) is dict for a in paragraph),
+             "unsupported source Derivation paragraph")
+        act, comma, stat, end = paragraph
+        need(comma == {"kind": "text", "text": ", "} and end == {"kind": "text", "text": "."},
+             "unsupported source Derivation punctuation")
+        from datetime import date
+        n = r"[1-9][0-9]{0,7}"
+        patterns = (rf"/us/act/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})/ch{n}/s{n}", rf"/us/stat/{n}/{n}")
+        spans = []
+        for atom, pattern in zip((act, stat), patterns, strict=True):
+            value = atom.get("locator")
+            matched = re.fullmatch(pattern, value) if type(value) is str else None
+            need(atom.keys() == {"kind", "locator", "text"} and atom["kind"] == "locator" and matched
+                 and type(atom["text"]) is str and bool(atom["text"].strip()),
+                 "unsupported inert Derivation source locator")
+            if matched.lastindex:
+                try:
+                    valid_date = date.fromisoformat(matched[1]).isoformat() == matched[1]
+                except ValueError:
+                    valid_date = False
+                need(valid_date, "unsupported Derivation Act locator date")
+            spans.append(node("span", {"data-source-locator": value}, [text(atom["text"])]))
+        return node("div", {"data-editorial-lane": "notes", "data-pagefind-ignore": "all"}, [
+            node("section", {"aria-label": "Derivation", "id": ids[0]}, [
+                node("div", {"id": ids[1], "data-note-role": "derivation"}, [
+                    node("h3", {}, [text("Derivation")]),
+                    node("p", {}, [spans[0], text(comma["text"]), spans[1], text(end["text"])])])
+            ])
+        ])
     need(type(notes) is list and len(notes) == 2, "unsupported source Notes wrapper")
     heading, amend = notes
     keys = {"id", "topic", "publisherRole", "heading", "paragraph"}
