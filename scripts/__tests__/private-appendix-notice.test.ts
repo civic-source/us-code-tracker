@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -54,4 +55,38 @@ it('renders the exact ownerless, non-indexed publisher notice through Astro and 
   expect(normalized.stderr).toContain('literal decoded notice differs');
   expect(inspect(actual.html, path.replace('50a', '50')).stderr).toContain('wrong notice path');
   expect(inspect(actual.html.replace(pin.memberSha256, '0'.repeat(64))).status).toBe(1);
+}, 14000);
+
+it('keeps the latest exact 50A notice off statute routes and out of search', () => {
+  const expectedPath = 'appendix/pl-119-162not155/title-50a/index.html';
+  const currentPin = { ...pin, edition: 'Online@119-162not155' as const, memberBytes: 1633,
+    memberSha256: '4afb2ab12164c7a94a446142a9df56a2911c06f6c0f3cb84902bdbec84b78806' };
+  // Source-only edition change verified against exact latest ZIP member in the projector fixture.
+  const current = Buffer.from(xml.toString('utf8').replace(pin.edition, currentPin.edition));
+  expect(createHash('sha256').update(current).digest('hex')).toBe(currentPin.memberSha256);
+  const candidate = projectOwnedAppendixNotice(current, currentPin);
+  const wrongPaths = [expectedPath.replace('not155', ''), expectedPath.replace('not155', 'not154'),
+    expectedPath.replace('title-50a', 'title-50'), 'statute/title-50/section-1/index.html'];
+  const cases = [expectedPath, ...wrongPaths].map(path => ({path, candidate}));
+  const rendered = run(process.execPath, ['--input-type=module', '-e', worker],
+    { web: new URL('package.json', web).href, source, cases });
+  expect(rendered.error).toBeUndefined();
+  expect(rendered.status, rendered.stderr).toBe(0);
+  const [actual, ...rejected] = JSON.parse(rendered.stdout) as [{ html: string }, ...Array<{ error: string }>];
+  expect(rejected).toHaveLength(wrongPaths.length);
+  for (const item of rejected) expect(item.error).toMatch(/identity or destination/);
+  const notice = { memberSha256: currentPin.memberSha256,
+    notice: { displayLabel: expected.number, heading: expected.heading, paragraphs: expected.paragraphs } };
+  const inspect = (html: string, location = expectedPath) =>
+    run('python3', ['-B', '-c', check, '--latest-50a'], { path: location, html, expected: notice });
+  const passed = inspect(actual.html);
+  expect(passed.status, passed.stderr).toBe(0);
+  expect(inspect(actual.html, wrongPaths[0]).stderr).toContain('wrong notice path');
+  expect(inspect(actual.html.replace('PL 119-162not155', 'PL 119-162')).stderr).toContain('data-appendix-edition');
+  expect(inspect(actual.html.replaceAll('\u2000', ' ')).stderr).toContain('literal decoded notice differs');
+  expect(inspect(actual.html.replace('data-pagefind-ignore="all"', 'data-pagefind-body')).stderr)
+    .toContain('notice has unauthorized markup');
+  expect(inspect(actual.html.replace(' data-pagefind-ignore="all"', '')).stderr)
+    .toContain('notice is not inside its Pagefind exclusion');
+  expect(inspect(actual.html.replace('noindex,nofollow', 'index,follow')).stderr).toContain('wrong robots exclusion');
 }, 14000);
