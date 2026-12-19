@@ -134,6 +134,20 @@ def check_attributes(fields, expected):
                 f'Incorrect owner metadata: {key}')
 
 
+def check_notice_markup(parser, rows, notice, edition):
+    """Verify a notice's generated DOM using a separately bound edition."""
+    require(not rows and not parser.publisher_markers and parser.title_notice is not None,
+            'Title 50A must be a separate non-provision document notice')
+    check_attributes(parser.title_notice, {'data-appendix-edition':edition, 'data-document-number':'50a',
+                                           'data-member-sha256':notice['memberSha256']})
+    src = notice['notice']
+    require(parser.notice_children == ['h1', *(['p'] * len(src['paragraphs']))]
+            and parser.notice_breaks == 1
+            and norm(''.join(parser.notice_h1)) == norm(src['displayLabel'] + ' ' + src['heading'])
+            and [norm(''.join(p)) for p in parser.notice_paragraphs] == [norm(p) for p in src['paragraphs']],
+            'Title 50A visible notice differs from the independent source')
+
+
 def check_page(raw, path, rows, notice, *, require_owned_context=False):
     by_target = {(fragment if fragment else STANDALONE[owner['role']]): (doc,owner,fragment)
                  for doc,owner,fragment in rows}
@@ -142,16 +156,7 @@ def check_page(raw, path, rows, notice, *, require_owned_context=False):
     parser.feed(raw.decode('utf-8'))
     parser.finish()
     if path == NOTICE_PATH:
-        require(not rows and not parser.publisher_markers and parser.title_notice is not None,
-                'Title 50A must be a separate non-provision document notice')
-        check_attributes(parser.title_notice, {'data-appendix-edition':EDITION, 'data-document-number':'50a',
-                                               'data-member-sha256':notice['memberSha256']})
-        src = notice['notice']
-        require(parser.notice_children == ['h1', *(['p'] * len(src['paragraphs']))]
-                and parser.notice_breaks == 1
-                and norm(''.join(parser.notice_h1)) == norm(src['displayLabel'] + ' ' + src['heading'])
-                and [norm(''.join(p)) for p in parser.notice_paragraphs] == [norm(p) for p in src['paragraphs']],
-                'Title 50A visible notice differs from the independent source')
+        check_notice_markup(parser, rows, notice, EDITION)
         return
     require(parser.title_notice is None, 'Misplaced Title 50A notice')
     if path == INDEX_PATH:
