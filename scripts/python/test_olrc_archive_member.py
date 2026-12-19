@@ -12,6 +12,7 @@ from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile, ZipI
 from zlib import crc32
 
 import olrc_archive_member
+from olrc_candidate_roster import observe_pinned_roster
 from olrc_archive_member import BLOCK, extract_member, read_pinned, verify_member_stream
 
 BODY=b'<uscDoc><main/></uscDoc>'
@@ -26,6 +27,15 @@ def zip_bytes(names, compression=ZIP_DEFLATED):
         with ZipFile(output,'w',compression) as box:
             for n in names: box.writestr(n,BODY if n==NAME else b'untouched')
     return output.getvalue()
+
+
+# Independent offline ElementTree count and literal owner/path expectations for a tiny synthetic ZIP.
+# This is structural test data, not a fixture from the actual Title 42 publisher member.
+ROSTER_XML = "<uscDoc xmlns=\"http://xml.house.gov/schemas/uslm/1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:d=\"http://purl.org/dc/terms/\" xmlns:h=\"http://www.w3.org/1999/xhtml\" identifier=\"/us/usc/t42\"><meta><dc:title>Example</dc:title><d:created>2026-12-01</d:created><docNumber>42</docNumber><docPublicationName>Online@119-162not155</docPublicationName></meta><main><title id=\"t\" identifier=\"/us/usc/t42\"><num value=\"42\"/><chapter id=\"c\" identifier=\"/us/usc/t42/ch21\"><num value=\"21\"/><subchapter id=\"s\" identifier=\"/us/usc/t42/ch21/schI\"><num value=\"I\"/><heading>Example</heading><section id=\"s1\" identifier=\"/us/usc/t42/s1\"><num value=\"1\"/><content><h:table/></content></section><section id=\"s2\" identifier=\"/us/usc/t42/s2\" status=\"omitted\"><num value=\"2\"/><notes/></section></subchapter></chapter><chapter id=\"other\" identifier=\"/us/usc/t42/ch22\"><num value=\"22\"/><section id=\"s3\" identifier=\"/us/usc/t42/s3\"><num value=\"3\"/><content><h:table/></content></section></chapter></title></main></uscDoc>".encode()
+ROSTER_QUOTA = "{\"aggregate\":{\"end\":27,\"start\":27,\"upper\":27},\"archiveBytes\":1223,\"archiveEntries\":2,\"archiveSha256\":\"789e9b8e48ff3aa43f13668fe8354ca7a055e9625b94ff307c0f57ff9daacc4d\",\"candidateOnly\":true,\"edition\":\"PL 119-162not155\",\"envelope\":{\"end\":8,\"start\":8,\"upper\":8},\"maxAttributeChars\":41,\"maxAttrs\":3,\"maxDepth\":8,\"member\":\"usc42.xml\",\"memberBytes\":999,\"memberCrc32\":\"9dabef70\",\"memberSha256\":\"1f577fbfa67b77ddc9ae0d53505e67308867a69932c33035f545b3bec4daa4fb\",\"namespaces\":{\"http://purl.org/dc/elements/1.1/\":1,\"http://purl.org/dc/terms/\":1,\"http://www.w3.org/1999/xhtml\":2,\"http://xml.house.gov/schemas/uslm/1.0\":23},\"profile\":\"title-direct-or-minimal-native-recursive-split\",\"releaseEligible\":false,\"rosterSha256\":\"cbf9a45dd67a84069bc09e76c417c85f44baaf994c2c6b2d332e6b9215155aeb\",\"schema\":\"usct.detached-native-structural-meter/v1\",\"subtrees\":[{\"end\":1,\"identifier\":null,\"kind\":\"whole-subtree\",\"ordinalPath\":[0],\"publisherId\":null,\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}num\",\"start\":1,\"upper\":1},{\"end\":12,\"identifier\":\"/us/usc/t42/ch21\",\"kind\":\"whole-subtree\",\"ordinalPath\":[1],\"publisherId\":\"c\",\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}chapter\",\"start\":12,\"upper\":12},{\"end\":6,\"identifier\":\"/us/usc/t42/ch22\",\"kind\":\"whole-subtree\",\"ordinalPath\":[2],\"publisherId\":\"other\",\"qname\":\"{http://xml.house.gov/schemas/uslm/1.0}chapter\",\"start\":6,\"upper\":6}]}".encode()
+ROSTER_QUOTA_SHA = '37e61e5068062feae04653269af0ef608e5bf40582e5c91859bbdb06edcdf177'
+ROSTER_EXPECTED = "{\"candidateOnly\":true,\"completeDirectCohort\":true,\"edition\":\"PL 119-162not155\",\"excludedEditorialOwnerlike\":0,\"member\":\"usc42.xml\",\"memberBytes\":999,\"memberSha256\":\"1f577fbfa67b77ddc9ae0d53505e67308867a69932c33035f545b3bec4daa4fb\",\"records\":[{\"directRoles\":[\"num\",\"content\"],\"disposition\":\"chapter\",\"groupMembers\":null,\"identifier\":\"/us/usc/t42/s1\",\"label\":\"1\",\"path\":\"statutes/title-42/chapter-21/section-1.md\",\"publisherId\":\"s1\",\"slot\":2,\"sourceStatus\":null},{\"directRoles\":[\"num\",\"notes\"],\"disposition\":\"chapter\",\"groupMembers\":null,\"identifier\":\"/us/usc/t42/s2\",\"label\":\"2\",\"path\":null,\"publisherId\":\"s2\",\"slot\":3,\"sourceStatus\":\"omitted\"}],\"releaseEligible\":false,\"scope\":[[\"title\",\"/us/usc/t42\",\"t\"],[\"chapter\",\"/us/usc/t42/ch21\",\"c\"],[\"subchapter\",\"/us/usc/t42/ch21/schI\",\"s\"]]}".encode()
+ROSTER_EXPECTED_SHA = 'cbf9a45dd67a84069bc09e76c417c85f44baaf994c2c6b2d332e6b9215155aeb'
 
 
 class MemberSelection(unittest.TestCase):
@@ -274,6 +284,85 @@ class MemberSelection(unittest.TestCase):
                 return observed
             with self.assertRaisesRegex(ValueError, 'Archive changed during read'):
                 verify(changes_after_member_eof)
+
+    def test_private_structural_cohort_uses_direct_held_observer(self):
+        H = lambda b: hashlib.sha256(b).hexdigest()
+        J = lambda x: json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'tiny-owned.zip'
+
+            def archive(source):
+                buf=BytesIO()
+                with ZipFile(buf,'w',ZIP_STORED) as z:
+                    z.writestr(ZipInfo('usc42.xml'),source)
+                    z.writestr(ZipInfo('usc50A.xml'),b'<untouched/>')
+                raw=buf.getvalue()
+                path.write_bytes(raw)
+                return raw
+
+            def observe(quota=ROSTER_QUOTA, quota_pin=ROSTER_QUOTA_SHA,
+                        roster=ROSTER_EXPECTED, roster_pin=ROSTER_EXPECTED_SHA):
+                return observe_pinned_roster(path,quota_raw=quota,quota_sha256=quota_pin,
+                                              roster_raw=roster,roster_sha256=roster_pin)
+
+            raw=archive(ROSTER_XML)
+            result=observe()
+            self.assertEqual(result['records'],json.loads(ROSTER_EXPECTED)['records'])
+            self.assertEqual([x['path'] for x in result['records']],
+                             ['statutes/title-42/chapter-21/section-1.md',None])
+            self.assertFalse(result['releaseEligible'])
+            with self.assertRaisesRegex(ValueError,'Unbound private structural input'):
+                observe(roster_pin='0'*64)
+
+            # Test-only re-pins isolate semantics. They are not live source authority.
+            def altered(quota,roster):
+                er=J(roster)
+                quota['rosterSha256']=H(er)
+                eq=J(quota)
+                return observe(eq,H(eq),er,H(er))
+
+            same_count=json.loads(ROSTER_EXPECTED)
+            same_count['records'][0]['path']='statutes/title-42/chapter-99/section-1.md'
+            with self.assertRaisesRegex(ValueError,'Pinned owner identity, path or disposition differs'):
+                altered(json.loads(ROSTER_QUOTA),same_count)
+
+            source_bad=ROSTER_XML.replace(b'<h:table/>',b'<h:style/>',1)
+            bad_raw=archive(source_bad)
+            qr,rr=json.loads(ROSTER_QUOTA),json.loads(ROSTER_EXPECTED)
+            rr.update(memberSha256=H(source_bad),memberBytes=len(source_bad))
+            qr.update(memberSha256=H(source_bad),memberBytes=len(source_bad),
+                      memberCrc32=f'{crc32(source_bad):08x}',archiveSha256=H(bad_raw),archiveBytes=len(bad_raw))
+            with self.assertRaisesRegex(ValueError,'Unreviewed namespace or presentation role'):
+                altered(qr,rr)
+
+            def repin_source(source):
+                raw = archive(source)
+                quota, roster = json.loads(ROSTER_QUOTA), json.loads(ROSTER_EXPECTED)
+                roster.update(memberSha256=H(source), memberBytes=len(source))
+                quota.update(memberSha256=H(source), memberBytes=len(source),
+                             memberCrc32=f'{crc32(source):08x}', archiveSha256=H(raw), archiveBytes=len(raw))
+                return quota, roster
+
+            # The extra native element is part of the pinned envelope, not a quota failure.
+            nested = ROSTER_XML.replace(b'<docNumber>42</docNumber>',
+                                        b'<docNumber>4<num>99</num>2</docNumber>', 1)
+            quota, roster = repin_source(nested)
+            quota['aggregate'] = dict(start=28, end=28, upper=28)
+            quota['envelope'] = dict(start=9, end=9, upper=9)
+            quota['namespaces']['http://xml.house.gov/schemas/uslm/1.0'] = 24
+            with self.assertRaisesRegex(ValueError, 'Native metadata must be a leaf'):
+                altered(quota, roster)
+
+            # Same physical quota and member shape, but the independently pinned cohort is absent.
+            absent = ROSTER_XML.replace(b'/ch21/schI', b'/ch21/schV', 1)
+            with self.assertRaisesRegex(ValueError, 'Incomplete exact candidate comparison'):
+                altered(*repin_source(absent))
+
+            path.write_bytes(raw)
+            qr,rr=json.loads(ROSTER_QUOTA),json.loads(ROSTER_EXPECTED)
+            qr['memberSha256']=rr['memberSha256']='0'*64
+            with self.assertRaisesRegex(ValueError,'Member byte pin mismatch'):
+                altered(qr,rr)
 
 if __name__=='__main__':
     unittest.main()
