@@ -1,0 +1,25 @@
+{
+  "source": {
+    "edition": "Online@119-142",
+    "member": "usc15.xml",
+    "memberBytes": 30808136,
+    "memberSha256": "36294c32ef49661c4f115d1608490983d33d3403aa0dc2bdb1c7855ed21ffabc",
+    "identifier": "/us/usc/t15/s7",
+    "chapterIdentifier": "/us/usc/t15/ch1",
+    "nativeShape": "num-heading-paragraph-credit-no-notes-or-tables"
+  },
+  "accepted": {
+    "dataCommit": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
+    "markdownBlob": "39be070c9b542111338759a9a67e780c3966b917",
+    "receiptSha256": "efdaa6eddae68d77634c5be8a5e7715ef7686c72f2cd00e805ee9e5df41a578d"
+  },
+  "route": {
+    "slug": "title-15/chapter-1/section-7",
+    "edition": "PL 119-142",
+    "status": "active",
+    "textSha256": "3b8447a9554bf31924908ca9484bf3dba516ce1a617e2eb9fba9fbae7ca3f308",
+    "creditUrl": "https://www.govinfo.gov/link/statute/26/210"
+  },
+  "markdown": "---\ntitle: \"Section 7 - “Person” or “persons” defined\"\nusc_title: 15\nusc_section: \"7\"\nchapter: 1\ncurrent_through: \"PL 119-142\"\nclassification: \"15 U.S.C. § 7\"\ngenerated_at: \"2026-11-23T21:25:39.462Z\"\nstatus: \"active\"\n---\n\n# § 7. “Person” or “persons” defined\n\nThe word “person”, or “persons”, wherever used in sections 1 to 7 of this title shall be deemed to include corporations and associations existing under or authorized by the laws of either the United States, the laws of any of the Territories, the laws of any State, or the laws of any foreign country.\n\n\n## Source Credit\n\n*(July 2, 1890, ch. 647, § 8, [26 Stat. 210](https://www.govinfo.gov/link/statute/26/210).)*\n",
+  "receipt": "{\n  \"schemaVersion\": \"usct.publication-receipt/v1\",\n  \"publicationId\": \"pub-pl-119-142-7297bf86fe00\",\n  \"acceptedDataCommitSha\": \"7297bf86fe00c0f850e1da9df5af5a03383fea70\",\n  \"acceptedDataTag\": \"pl-119-142\",\n  \"trackerSubmodulePinSha\": \"7297bf86fe00c0f850e1da9df5af5a03383fea70\",\n  \"trackerBuildCommitSha\": \"216ec8aeeaa7621356b667c174eb075ef7196054\",\n  \"predecessorPublicationId\": \"pub-pl-119-73-9053858fbfbd\",\n  \"predecessorDataCommitSha\": \"9053858fbfbd9a7bb7dd505f24620aab7614fe88\",\n  \"promotedAt\": \"2026-11-23T22:02:14.756Z\",\n  \"validationPassed\": true,\n  \"requiredScopesComplete\": true,\n  \"manifestDigest\": \"b850f996acf45e5bd7fffe2cbbe4ddd5a246b28b10136937f7ac6bf75fcdf7aa\"\n}\n"
+}
