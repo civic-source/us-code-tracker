@@ -270,7 +270,7 @@ class _MeterTarInfo(tarfile.TarInfo):
             tar._meter_longname = False
 
 
-def inspect_archive(stream, expected, rows, *, meter=None):
+def inspect_archive(stream, expected, rows, *, meter=None, visit=None):
     seen = set()
     files = set()
     implied_directories = set()
@@ -314,6 +314,8 @@ def inspect_archive(stream, expected, rows, *, meter=None):
             if meter is not None:
                 if len(implied_directories) > 250_000:
                     raise ValueError("Pages metering parent roster exceeds its bounds")
+                if visit is not None:
+                    visit(tar, member, path)
                 continue
             is_route = path.startswith("statute/") and path.endswith(".html")
             if path != "publication-receipt.json" and not is_route:
@@ -381,6 +383,85 @@ def measure_archive(artifact, *, archive_sha256=None):
     return {"scope": "complete-tar-measurements-only", "releaseEligible": False,
             "archiveBytes": stream.count, "archiveSha256": digest,
             "remainingArchiveBytes": CAPACITY - stream.count, **counts}
+
+
+def verify_static_scope_archive(artifact, *, approved_roster_raw, approved_roster_sha256, snapshots):
+    """Join check for separately source-checked snapshots; no source/publish qualification.
+
+    Snapshot HTML bytes are opaque physical observations from earlier validators.
+    The independent roster fixes destinations/scopes, not their output-byte hashes.
+    This profile does not render, write/assemble files, index, or authorize anything.
+    """
+    if (type(approved_roster_raw) is not bytes or not 0 < len(approved_roster_raw) <= 16384
+            or not is_pattern(SHA, approved_roster_sha256)
+            or sha256(approved_roster_raw) != approved_roster_sha256):
+        raise ValueError("unbound independently approved static scope roster")
+
+    def distinct(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate static scope roster key")
+        return obj
+
+    approved = json.loads(approved_roster_raw, object_pairs_hook=distinct)
+    if (type(approved) is not dict or set(approved) != {"schema", "edition", "scopes"}
+            or approved["schema"] != "usct.private-static-scope-roster/v1"
+            or not is_pattern(RELEASE, approved["edition"])):
+        raise ValueError("invalid static scope roster profile")
+    scopes = approved["scopes"]
+    if (type(scopes) is not dict or not 2 <= len(scopes) <= 8
+            or type(snapshots) is not dict or snapshots.keys() != scopes.keys()):
+        raise ValueError("missing or extraneous static scope snapshot")
+
+    files, parent_dirs = {}, {""}
+    total = 0
+    for name, paths in scopes.items():
+        if (re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name) is None or type(paths) is not dict
+                or not 1 <= len(paths) <= 32 or type(snapshots[name]) is not dict
+                or snapshots[name].keys() != paths.keys()):
+            raise ValueError("static scope snapshot path roster differs")
+        for path, role in paths.items():
+            is_statute = re.fullmatch(r"statute/title-[0-9]+/chapter-[0-9a-z]+/section-[0-9a-z.]+/index\.html", path)
+            is_browse = re.fullmatch(r"browse/title-[0-9]+/chapter-[0-9a-z]+/index\.html", path)
+            if (archive_path(path) != path or len(path) > 96
+                    or not ((role == "statute" and is_statute) or (role == "browse" and is_browse))):
+                raise ValueError("unapproved static scope destination role")
+            if path in files:
+                raise ValueError("duplicate static scope route")
+            raw = snapshots[name][path]
+            if type(raw) is not bytes or not 0 < len(raw) <= 24 * 1024:
+                raise ValueError("static scope snapshot size invalid")
+            total += len(raw)
+            if len(files) >= 32 or total > 192 * 1024:
+                raise ValueError("static scope snapshot exceeds private budget")
+            files[path] = (len(raw), sha256(raw))
+            parent_dirs.update("" if p.as_posix() == "." else p.as_posix() for p in PurePosixPath(path).parents)
+
+    seen_files, seen_dirs = set(), set()
+    counts = dict(regularFiles=0, directories=0, payloadBytes=0, statuteFiles=0)
+
+    def visit(tar, member, path):
+        if member.isdir():
+            if path not in parent_dirs:
+                raise ValueError("unapproved static scope archive directory")
+            seen_dirs.add(path)
+            return
+        if path not in files or member.size != files[path][0]:
+            raise ValueError("wrong static scope archive path or width")
+        with tar.extractfile(member) as item:
+            raw = item.read(24 * 1024 + 1)
+        if (len(raw), sha256(raw)) != files[path]:
+            raise ValueError("wrong static scope archive bytes")
+        seen_files.add(path)
+
+    stream, _ = _scan_held_archive(artifact, 256 * 1024,
+        lambda reader: inspect_archive(reader, None, None, meter=counts, visit=visit))
+    if seen_files != files.keys() or seen_dirs != parent_dirs:
+        raise ValueError("incomplete static scope physical roster")
+    return {"scope": "static-snapshot-readback-only", "edition": approved["edition"],
+            "scopeCount": len(scopes), "releaseEligible": False, "nativeSearchChecked": False,
+            "sourceFidelityReverified": False, "artifactDigestIndependentlyPinned": False,
+            "archiveBytes": stream.count, "archiveSha256": stream.digest.hexdigest(), **counts}
 
 
 def verify_archive(artifact, expected, limit=CAPACITY):
