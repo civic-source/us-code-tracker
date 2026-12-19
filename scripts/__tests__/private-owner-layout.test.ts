@@ -962,7 +962,7 @@ it('installs search only on seven fresh exact public Chapter 3 owner articles', 
 
 // Shared one-route static host; the independent nine-route archive/native test below is unchanged.
 function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (path: string, bytes: string) => void) => void,
-  verify: (raw: Buffer) => void) {
+  verify: (raw: Buffer, root: string) => void, fixturePaths?: string[]) {
   const astro = realpathSync(new URL('node_modules/astro/', web));
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'astro-one-private-static-'));
   try {
@@ -971,11 +971,13 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, bytes, { flag: 'wx' });
     };
-    put('package.json', '{"private":true,"type":"module"}');
-    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
-    put('src/components/candidate/PrivateOwnerLayout.astro', source);
-    put('src/components/ReaderStatuteBody.astro', frameSource);
-    put('src/components/candidate/ContentNodes.astro', slotSource);
+    if (!fixturePaths) {
+      put('package.json', '{"private":true,"type":"module"}');
+      put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
+      put('src/components/candidate/PrivateOwnerLayout.astro', source);
+      put('src/components/ReaderStatuteBody.astro', frameSource);
+      put('src/components/candidate/ContentNodes.astro', slotSource);
+    }
     stage(root, put);
     mkdirSync(join(root, 'node_modules'));
     symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
@@ -989,7 +991,7 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
     const dist = join(root, 'dist');
     const output = readdirSync(dist, { withFileTypes: true, recursive: true });
     expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
-    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name)))).toEqual([`${route}index.html`]);
+    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name))).sort()).toEqual((fixturePaths ?? [`${route}index.html`]).slice().sort());
     const fd = openSync(join(dist, route, 'index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = fstatSync(fd);
@@ -1008,7 +1010,7 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
           || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) {
         throw new Error('Single private HTML output changed during readback');
       }
-      verify(data.subarray(0, total));
+      verify(data.subarray(0, total), root);
     } finally {
       closeSync(fd);
     }
@@ -1016,6 +1018,28 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+it('reads the exact current eight-owner Chapter 2 and its scoped browse through real private Astro output', () => {
+  const fixture = fileURLToPath(new URL('./current-title9-chapter2-fixture.py', import.meta.url));
+  const run = (...args: string[]) => spawnSync('python3', ['-I', '-S', '-B', fixture, ...args], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024,
+  });
+  const prepared = run('--inputs');
+  if (prepared.error) throw prepared.error;
+  expect(prepared.status, prepared.stderr).toBe(0);
+  const payloads = JSON.parse(prepared.stdout) as Record<string, string>;
+  const browse = 'browse/title-9/chapter-2/';
+  const expected = [`${browse}index.html`, ...Array.from({length: 8}, (_, i) =>
+    `statute/title-9/chapter-2/section-${201 + i}/index.html`)];
+  withOnePrivateStaticRoute(browse, (_root, put) => {
+    for (const [path, value] of Object.entries(payloads)) put(path, value);
+  }, (_raw, root) => {
+    const result = run('--readback', root);
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe('nine private Astro output pages; exact V1 Notes and Credit; no search or release');
+  }, expected);
+}, 22000);
 
 it('renders only the three detached inert-ref source paragraphs through ContentNodes', () => {
   const fixtures = new URL('../../packages/transformer/src/__tests__/fixtures/', import.meta.url);
