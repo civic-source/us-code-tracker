@@ -89,4 +89,22 @@ it('keeps the latest exact 50A notice off statute routes and out of search', () 
   expect(inspect(actual.html.replace(' data-pagefind-ignore="all"', '')).stderr)
     .toContain('notice is not inside its Pagefind exclusion');
   expect(inspect(actual.html.replace('noindex,nofollow', 'index,follow')).stderr).toContain('wrong robots exclusion');
+  const sourceDtoJson = JSON.stringify(candidate);
+  const receipt = (html = actual.html, location = expectedPath, dto = sourceDtoJson) =>
+    run('python3', ['-B', '-c', check, '--latest-50a-receipt'],
+      { path: location, html, expected: notice, sourceDtoJson: dto });
+  const issued = receipt();
+  expect(issued.status, issued.stderr).toBe(0);
+  expect(issued.stdout).toBe('{"candidateOnly":true,"edition":"Online@119-162not155","htmlBytes":1136,"htmlSha256":"8788591508f20871ed458ed7923dede8d8a7ff57e74721aab9db5ae661b5ccc7","memberName":"usc50A.xml","memberSha256":"4afb2ab12164c7a94a446142a9df56a2911c06f6c0f3cb84902bdbec84b78806","path":"appendix/pl-119-162not155/title-50a/index.html","releaseEligible":false,"schema":"usct.private-notice-render-receipt/v1","sourceDtoSha256":"580a11a5b0f094a7f14cc1f3998187a38341164d7212bf1066de39cbc9d02a1c","wholeArchiveVerified":false}\n');
+  for (const [bad, reason] of [
+    [receipt(actual.html, wrongPaths[0]), 'wrong notice path'],
+    [receipt(actual.html.replace('PL 119-162not155', 'PL 119-162')), 'data-appendix-edition'],
+    [receipt(actual.html.replace('<head>', '<head><!--same visible notice-->')), 'HTML bytes differ'],
+    [receipt(actual.html, expectedPath, sourceDtoJson + ' '), 'source DTO differs'],
+    [receipt(actual.html + ' '.repeat(16384)), 'receipt input exceeds bound'],
+  ] as const) {
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain(reason);
+    expect(bad.stdout).toBe('');
+  }
 }, 14000);
