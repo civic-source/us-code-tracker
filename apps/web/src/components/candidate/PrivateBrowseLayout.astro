@@ -21,7 +21,7 @@ const isTitle = /^browse\/(title-[a-z0-9]+)\/$/;
 const isChapter = /^browse\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/$/;
 const isStatute = /^statute\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/section-[a-z0-9–-]+\/$/;
 requireShape(exact(Astro.props, 'approved,base,content,edition,route') && base === '/us-code-tracker/'
-  && typeof edition === 'string' && /^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)
+  && typeof edition === 'string' && /^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$/.test(edition)
   && exact(approved, 'edition,memberSha256,routes') && approved.edition === edition
   && typeof approved.memberSha256 === 'string' && /^[0-9a-f]{64}$/.test(approved.memberSha256)
   && typeof route === 'string' && route.length <= 120 && !!approved.routes
