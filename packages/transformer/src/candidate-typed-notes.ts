@@ -350,8 +350,72 @@ export function projectOrderedNotesChildren(nodes: unknown[], onlyXmlWhitespace 
   return {wrapper:wrapperId,notes};
 }
 
-// Only the explicit composite source profile opts into this five-note family.
-export function projectMixedOrderedNotesChildren(nodes: unknown[]): Pick<CandidateNotes, 'wrapper' | 'notes'> {
+
+type ParagraphNote = Omit<CandidateNote, 'topic' | 'paragraph'> & {
+  topic: CandidateNote['topic'] | 'codification';
+  paragraphs: CandidateNoteRun[][];
+};
+type ParagraphNotes = { wrapper: string; notes: ParagraphNote[] };
+
+function citedEditorialParagraph(item: unknown): LiteralNoteRun[] {
+  const p = element(item, 'p');
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  const [before, citation, after] = p.children;
+  need(p.children.length === 3, 'unsupported editorial cited paragraph');
+  return [{ kind: 'text', text: literal([before]) }, sourceLocator(citation, 'usc'),
+    { kind: 'text', text: literal([after]) }];
+}
+
+function multiEditorialPart(item: unknown, topic: 'codification' | 'amendments'): ParagraphNote {
+  const el = element(item, 'note'), noteId = id(el);
+  attr(el, { '@_id': noteId, '@_topic': topic, '@_style': topic === 'codification' ? '-uslm-lc:I76' : '-uslm-lc:I74' });
+  const parts = structural(el.children, true);
+  need(parts.length === 3, 'unsupported two-paragraph editorial note');
+  const h = element(parts[0], 'heading');
+  attr(h, { '@_class': 'centered smallCaps' });
+  const paragraphs = topic === 'codification'
+    ? [inline(element(parts[1], 'p'), true), citedEditorialParagraph(parts[2])]
+    : parts.slice(1).map((p) => amendmentRuns(element(p, 'p'), 'amendments'));
+  return { id: noteId, topic, publisherRole: null,
+    heading: { level: 4, text: literal(h.children), strong: false }, paragraphs };
+}
+
+function paragraphGroup(n: CandidateNote): ParagraphNote {
+  const { paragraph, ...fields } = n;
+  return { ...fields, paragraphs: paragraph === null ? [] : [paragraph] };
+}
+
+function projectEditorialParagraphs(nodes: unknown[]): ParagraphNotes {
+  need(!nodes.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
+    'foreign editorial paragraph Notes wrapper');
+  const wrapper = only(find(nodes, 'notes'), 'candidate editorial paragraph Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wrapperId });
+  const blocks = structural(wrapper.children, true);
+  need(blocks.length === 5, 'unsupported editorial paragraph Notes wrapper count');
+  const editorial = paragraphGroup(note(blocks[0], 'editorialNotes', true));
+  const codification = multiEditorialPart(blocks[1], 'codification');
+  const amendments = multiEditorialPart(blocks[2], 'amendments');
+  const statutory = paragraphGroup(note(blocks[3], 'statutoryNotes', true));
+  const effective = paragraphGroup(note(blocks[4], 'effectiveDateOfAmendment', true));
+  const laws = amendments.paragraphs.map((p) => p.find((run) => run.kind === 'locator')?.locator);
+  const effectiveLaw = effective.paragraphs[0]?.find((run) => run.kind === 'locator')?.locator;
+  need(new Set(laws).size === laws.length && !!effectiveLaw && laws.includes(effectiveLaw),
+    'Effective Date of Amendment must cite exactly one native amendment law');
+  const notes = [editorial, codification, amendments, statutory, effective];
+  need(new Set([wrapperId, ...notes.map((n) => n.id)]).size === notes.length + 1,
+    'duplicate publisher editorial paragraph Notes ID');
+  return { wrapper: wrapperId, notes };
+}
+
+// The existing mixed profile stays unchanged. The paragraph shape is opt-in,
+// structural evidence only; it is not an owner, renderer, or release grant.
+export function projectMixedOrderedNotesChildren(nodes: unknown[]): Pick<CandidateNotes, 'wrapper' | 'notes'>;
+export function projectMixedOrderedNotesChildren(nodes: unknown[], profile: 'editorial-paragraphs-v1'): ParagraphNotes;
+export function projectMixedOrderedNotesChildren(nodes: unknown[], profile?: 'editorial-paragraphs-v1'):
+  Pick<CandidateNotes, 'wrapper' | 'notes'> | ParagraphNotes {
+  if (profile === 'editorial-paragraphs-v1') return projectEditorialParagraphs(nodes);
+  need(profile === undefined, 'unsupported mixed Notes profile');
   need(!nodes.some((child) => Object.keys(obj(child)).some((key) => key.endsWith(':notes'))),
     'foreign mixed Notes wrapper');
   const wrapper = only(find(nodes, 'notes'), 'candidate mixed Notes wrapper');
