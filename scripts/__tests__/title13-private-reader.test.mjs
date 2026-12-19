@@ -36,6 +36,8 @@ test('authenticates the genuine nested owner and preserves only its exact Notes 
   const refs = wrongLocator.find(node => node.notes).notes.filter(node => node.note)[1].note.find(node => node.p).p.filter(node => node.ref);
   refs[1][':@']['@_href'] = '/us/pl/89/554/s8/b';
   const observed = projectNotes(wrongLocator);
+  refs[1][':@']['@_href'] = '/us/stat/80/632';
+  expect(() => projectNotes(wrongLocator)).toThrow('unsupported References in Text public law subdivision locator');
   expect(observed.notes[1].paragraph[3].text).toEqual(projectNotes(tree.children).notes[1].paragraph[3].text);
   expect(sha(JSON.stringify(observed))).not.toBe('6de8a112ba5991e84a9c0ab27400fa89b112112ced75f2b4d4be9791ace85830');
 });
@@ -45,17 +47,28 @@ test('serves the candidate through the unchanged private Astro route without a s
   expect(policy.contentSha256).toBe('fa9f97b3ec81c76da498454c2e764dae45a6cb60e7a6f16acc27f7c6748bbca4');
   const stage = mkdtempSync(join(tmpdir(), 'civic-title13-reader-'));
   try {
-    for (const location of ['src/components/candidate', 'src/pages/statute', 'src/inputs']) mkdirSync(join(stage, location), { recursive: true });
+    for (const location of ['src/components/candidate', 'src/pages/statute', 'src/inputs', 'node_modules', 'tmp', 'home']) {
+      mkdirSync(join(stage, location), { recursive: true });
+    }
     for (const [target, source] of rootFiles) writeFileSync(join(stage, 'src/components', target), read(source), { flag: 'wx' });
     writeFileSync(join(stage, 'src/pages/statute/[...slug].astro'), read('../private-single-owner-route.astro'), { flag: 'wx' });
     const inputs = { 'single-owner': input, 'single-owner-policy': policy, 'source-notes-grant': grant };
     for (const [name, value] of Object.entries(inputs)) writeFileSync(join(stage, 'src/inputs', name + '.json'), JSON.stringify(value), { flag: 'wx' });
     writeFileSync(join(stage, 'package.json'), '{"name":"title13-private-projection","private":true,"type":"module"}\n', { flag: 'wx' });
-    writeFileSync(join(stage, 'astro.config.mjs'), 'export default {base:"/us-code-tracker",trailingSlash:"always",output:"static"};\n', { flag: 'wx' });
-    symlinkSync(fileURLToPath(new URL('../../apps/web/node_modules', import.meta.url)), join(stage, 'node_modules'), 'dir');
+    writeFileSync(join(stage, 'astro.config.mjs'),
+      'export default {base:"/us-code-tracker",trailingSlash:"always",output:"static",'
+      + 'cacheDir:"./cache/astro",vite:{cacheDir:"./cache/vite"}};\n', { flag: 'wx' });
+    // Only resolve the installed Astro package, never mount the whole dependency tree.
+    symlinkSync(fileURLToPath(new URL('../../apps/web/node_modules/astro', import.meta.url)),
+      join(stage, 'node_modules/astro'), 'dir');
     const built = spawnSync(process.execPath, [join(stage, 'node_modules/astro/bin/astro.mjs'), 'build'], {
       cwd: stage, encoding: 'utf8', timeout: 30_000, maxBuffer: 512 * 1024,
-      env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
+      env: {
+        PATH: process.env.PATH ?? '', CI: '1', TZ: 'UTC', ASTRO_TELEMETRY_DISABLED: '1',
+        HOME: join(stage, 'home'), TMPDIR: join(stage, 'tmp'),
+        XDG_CACHE_HOME: join(stage, 'cache'), XDG_CONFIG_HOME: join(stage, 'home', '.config'),
+        XDG_DATA_HOME: join(stage, 'home', '.local', 'share'),
+      },
     });
     expect(built.error).toBeUndefined();
     expect(built.status, built.stderr).toBe(0);
