@@ -1,24 +1,137 @@
 """Read an exact pinned OLRC ZIP member, including streaming data-descriptor entries."""
-import argparse,hashlib,io,sys,zipfile,re
-from pathlib import Path
+import argparse
+import hashlib
+import os
+import re
+import stat
+import sys
+import struct
+import zipfile
+
+MAX_BYTES = 128 * 1024 * 1024
+BLOCK = 64 * 1024
+
+
+def file_stamp(metadata):
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+MAX_CENTRAL_BYTES = 256 * 1024
+EOCD_BYTES = 22
+
+
+def bound_selected_directory(stream, entries):
+    """Limit ZipFile central-record materialization before its constructor."""
+    size = stream.seek(0, os.SEEK_END)
+    width = min(size, EOCD_BYTES + 0xffff)
+    stream.seek(size - width)
+    tail = stream.read(width)
+    sig = b'PK\x05\x06'
+    at = tail.rfind(sig)
+    if at < 0 or at + EOCD_BYTES > width:
+        raise ValueError('Missing selected archive directory')
+    _, disk, central_disk, local_count, count, central_bytes, central_offset, comment = struct.unpack_from(
+        '<4s4H2IH', tail, at)
+    if at + EOCD_BYTES + comment != width:
+        raise ValueError('Ambiguous selected archive directory')
+    eocd_offset = size - width + at
+    stream.seek(max(0,eocd_offset - 20))
+    if stream.read(4) == b'PK\x06\x07':
+        raise ValueError('Unsupported ZIP64 selected archive directory')
+    if (disk != 0 or central_disk != 0 or local_count != entries or count != entries
+            or not 0 < central_bytes <= MAX_CENTRAL_BYTES
+            or central_offset + central_bytes != eocd_offset):
+        raise ValueError('Unsupported or oversized selected archive directory')
+    # The selected mode does not accept ZIP64 or split archives.
+
+
+def extract_member(stream, name, width, digest, entries=None, crc=None):
+    """Selection operates on a held archive whose raw byte pin is checked by read_pinned."""
+    if entries is not None:
+        bound_selected_directory(stream, entries)
+    with zipfile.ZipFile(stream) as archive:
+        rows = archive.infolist()
+        if entries is None:
+            if [row.filename for row in rows] != [name]:
+                raise ValueError('Unexpected or duplicate archive members')
+            info = rows[0]
+        else:
+            if len(rows) != entries or len({row.filename.casefold() for row in rows}) != entries:
+                raise ValueError('Unexpected or duplicate archive members')
+            selected = [row for row in rows if row.filename == name]
+            if len(selected) != 1:
+                raise ValueError('Missing or duplicate selected member')
+            info = selected[0]
+            if info.CRC != crc:
+                raise ValueError('Selected member CRC pin mismatch')
+        if info.orig_filename != name:
+            raise ValueError('Ambiguous archive member name')
+        if info.file_size != width or info.flag_bits & 1 or info.is_dir():
+            raise ValueError('Invalid member size or encryption')
+        with archive.open(info) as member:
+            data = member.read(width + 1)
+            if member.read(1) != b'':
+                raise ValueError('Unexpected member bytes after pin')
+    if len(data) != width or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('Member byte pin mismatch')
+    return data
+
+
+def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
+                member_sha256, *, archive_entries=None, member_crc32=None):
+    if not 0 < archive_bytes <= MAX_BYTES or not 0 < member_bytes <= MAX_BYTES:
+        raise ValueError('Invalid source byte bounds')
+    if not re.fullmatch(r'usc[0-9]+[A-Za-z]?\.xml', member_name):
+        raise ValueError('Invalid source member name')
+    if not all(re.fullmatch(r'[a-f0-9]{64}', digest) for digest in (archive_sha256, member_sha256)):
+        raise ValueError('Invalid source digest pin')
+    if archive_entries is not None:
+        if not 1 < archive_entries <= 64 or not isinstance(member_crc32, int) or not 0 <= member_crc32 <= 0xffffffff:
+            raise ValueError('Missing or invalid selected archive count or CRC pin')
+    elif member_crc32 is not None:
+        raise ValueError('Selected member CRC requires an archive entry count')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        metadata = os.fstat(stream.fileno())
+        expected = file_stamp(metadata)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != archive_bytes or file_stamp(os.lstat(path)) != expected:
+            raise ValueError('Archive byte pin mismatch')
+        hasher = hashlib.sha256()
+        remaining = archive_bytes
+        while remaining:
+            chunk = stream.read(min(remaining, BLOCK))
+            if not chunk:
+                raise ValueError('Archive byte pin mismatch')
+            remaining -= len(chunk)
+            hasher.update(chunk)
+        if stream.read(1) or hasher.hexdigest() != archive_sha256 or file_stamp(os.fstat(stream.fileno())) != expected:
+            raise ValueError('Archive byte pin mismatch')
+        data = extract_member(stream, member_name, member_bytes, member_sha256, archive_entries, member_crc32)
+        if file_stamp(os.fstat(stream.fileno())) != expected or file_stamp(os.lstat(path)) != expected:
+            raise ValueError('Archive changed during read')
+    return data
+
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--archive',type=Path,required=True);p.add_argument('--archive-sha256',required=True)
-    p.add_argument('--archive-bytes',type=int,required=True);p.add_argument('--member-sha256',required=True)
-    p.add_argument('--member-bytes',type=int,required=True);p.add_argument('--member-name',default='usc18.xml');a=p.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--archive', required=True)
+    parser.add_argument('--archive-sha256', required=True)
+    parser.add_argument('--archive-bytes', type=int, required=True)
+    parser.add_argument('--member-sha256', required=True)
+    parser.add_argument('--member-bytes', type=int, required=True)
+    parser.add_argument('--member-name', default='usc18.xml')
+    parser.add_argument('--archive-entries', type=int)
+    parser.add_argument('--member-crc32', type=lambda value: int(value, 16))
+    args = parser.parse_args()
     try:
-        if not 0<a.archive_bytes<=128*1024*1024 or not 0<a.member_bytes<=128*1024*1024:raise ValueError('Invalid source byte bounds')
-        if not re.fullmatch(r'usc[0-9]+[A-Za-z]?\.xml',a.member_name):raise ValueError('Invalid source member name')
-        with a.archive.open('rb') as stream:raw=stream.read(a.archive_bytes+1)
-        if len(raw)!=a.archive_bytes or hashlib.sha256(raw).hexdigest()!=a.archive_sha256:raise ValueError('Archive byte pin mismatch')
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            if archive.namelist()!=[a.member_name]:raise ValueError('Unexpected or duplicate archive members')
-            info=archive.getinfo(a.member_name)
-            if info.orig_filename!=a.member_name:raise ValueError('Ambiguous archive member name')
-            if info.file_size!=a.member_bytes or info.flag_bits&1:raise ValueError('Invalid member size or encryption')
-            with archive.open(info) as stream:member=stream.read(a.member_bytes+1)
-        if len(member)!=a.member_bytes or hashlib.sha256(member).hexdigest()!=a.member_sha256:raise ValueError('Member byte pin mismatch')
+        member = read_pinned(args.archive, args.archive_bytes, args.archive_sha256, args.member_name,
+                             args.member_bytes, args.member_sha256, archive_entries=args.archive_entries,
+                             member_crc32=args.member_crc32)
         sys.stdout.buffer.write(member)
-    except (OSError,ValueError,zipfile.BadZipFile,RuntimeError) as error:p.exit(1,str(error)+'\n')
-if __name__=='__main__':main()
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as error:
+        parser.exit(1, str(error) + '\n')
+
+
+if __name__ == '__main__':
+    main()
