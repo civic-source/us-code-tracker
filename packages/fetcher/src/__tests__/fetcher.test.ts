@@ -376,6 +376,12 @@ describe('current OLRC release with one explicit exclusion', () => {
   it('does not use date/label/href from a decoy or ambiguous current exclusion group', () => {
     const clearCurrent = fixture.slice(0,fixture.indexOf('    <section>')) +
       '<!--' + fixture.slice(fixture.indexOf('    <section>')) + '-->';
+    const aggregateHref = '/download/releasepoints/us/pl/119/162not155/xml_uscAll%40119-162not155.zip';
+    const aggregateAtOrigin = (origin: string) => {
+      const parts = fixture.split(`href="${aggregateHref}"`);
+      if (parts.length !== 2) throw new Error('Expected one exact aggregate ZIP link in fixture');
+      return `${parts[0]}href="${origin}${aggregateHref}"${parts[1]}`;
+    };
     const rejected = [
       clearCurrent,
       '<h3 class="releasepointinformation">Public Law 119-162not155</h3>',
@@ -387,10 +393,8 @@ describe('current OLRC release with one explicit exclusion', () => {
       fixture.replace('<p class="releasepointdescription">','<p class="releasepointdescription" class="conflict">'),
       fixture.replace('releasepoints/us/pl/119/162not155/xml_usc18a@',
         'https://evil.example/download/releasepoints/us/pl/119/162not155/xml_usc18a@'),
-      fixture.replace('/download/releasepoints/us/pl/119/162not155/xml_uscAll%40',
-        'http://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll%40'),
-      fixture.replace('/download/releasepoints/us/pl/119/162not155/xml_uscAll%40',
-        '//uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll%40'),
+      aggregateAtOrigin('http://uscode.house.gov'),
+      aggregateAtOrigin('//uscode.house.gov'),
       fixture.replace('/162not155/xml_usc01@','/162/xml_usc01@'),
       fixture.replace('<p class="releasepointdescription">','<h3 class="releasepointinformation">Public Law 119-162</h3><p class="releasepointdescription">'),
     ];
@@ -433,6 +437,13 @@ describe('observed current OLRC download listing', () => {
         + title + '@119-162not155.zip',
       sha256Hash: '0'.repeat(64),
     })));
+  });
+
+  it('canonicalizes the encoded separator only by rebuilding the matched archive filename', () => {
+    const encoded = currentOlrcExclusionListing.split('@119-162not155.zip').join('%40119-162not155.zip');
+    expect(encoded).not.toBe(currentOlrcExclusionListing);
+    expect(parseCurrentRelease(encoded)).toEqual(parseCurrentRelease(currentOlrcExclusionListing));
+    expect(parseReleasePoints(encoded)).toEqual(parseReleasePoints(currentOlrcExclusionListing));
   });
 
   it.each([

@@ -329,7 +329,7 @@ type ExclusionCurrent =
 const CURRENT_ANCESTORS = new Set(
   'html body main section article div table tbody thead tfoot tr td th ul ol li'.split(' '),
 );
-const ZIP_HREF = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/?download\/|\/?)releasepoints\/us\/pl\/([0-9]{2,3})\/([0-9]{1,5}(?:not[0-9]{1,5}(?:and[0-9]{1,5})*)?)\/(xml_usc(All|[0-9]{1,3}[aA]?)(?:@|%40)([0-9]{2,3})-([0-9]{1,5}(?:not[0-9]{1,5}(?:and[0-9]{1,5})*)?)\.zip)$/;
+const ZIP_HREF = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/?download\/|\/?)releasepoints\/us\/pl\/([0-9]{2,3})\/([0-9]{1,5}(?:not[0-9]{1,5}(?:and[0-9]{1,5})*)?)\/xml_usc(All|[0-9]{1,3}[aA]?)(?:@|%40)([0-9]{2,3})-([0-9]{1,5}(?:not[0-9]{1,5}(?:and[0-9]{1,5})*)?)\.zip$/;
 const FIRST_PARTY_ZIP_PREFIX = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/?download\/|\/?)releasepoints\/us\/pl\//;
 
 function permittedCurrentTag(tag: ScopedTag): boolean {
@@ -492,13 +492,16 @@ function scopedReleasePoints(
     const href = x.attrs.href;
     if (x.name!=='a' || !href || !href.includes('/xml_usc')) continue;
     const z = ZIP_HREF.exec(href);
-    if (x.start<after || !z?.[3] || !z[4] || z[1]!==congress || z[2]!==law ||
-        z[5]!==congress || z[6]!==law) {
+    const rawTitle = z?.[3];
+    if (x.start<after || !z || !rawTitle || z[1]!==congress || z[2]!==law ||
+        z[4]!==congress || z[5]!==law) {
       if (exactExclusion) return;
       continue;
     }
-    const uslmUrl = 'https://uscode.house.gov/download/releasepoints/us/pl/'+congress+'/'+law+'/'+z[3].replace('%40','@');
-    const rawTitle = z[4];
+    // Use only the validated segments. Both allowed publisher spellings of @
+    // produce the same first-party URL without decoding a filename.
+    const uslmUrl = 'https://uscode.house.gov/download/releasepoints/us/pl/'+congress+'/'+law+
+      '/xml_usc'+rawTitle+'@'+congress+'-'+law+'.zip';
     if (rawTitle==='All') {
       if (archive && archive!==uslmUrl) return;
       archive=uslmUrl;
