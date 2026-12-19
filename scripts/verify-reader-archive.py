@@ -224,24 +224,97 @@ class HashingStream:
         return chunk
 
 
-def inspect_archive(stream, expected, rows):
+class _MeterTarInfo(tarfile.TarInfo):
+    @staticmethod
+    def _meter_raw(buf):
+        if len(buf) == tarfile.BLOCKSIZE and buf != tarfile.NUL * tarfile.BLOCKSIZE:
+            if buf[257:265] != tarfile.GNU_MAGIC:
+                raise ValueError("Pages metering requires GNU TAR header magic")
+            raw_name = buf[:100].split(tarfile.NUL, 1)[0]
+            root_alias = raw_name.removeprefix(b"./").rstrip(b"/") in (b"", b".")
+            if raw_name.startswith(b"/") or (root_alias and raw_name not in (b".", b"./")):
+                raise ValueError("absolute or invalid root path in Pages metering header")
+    @staticmethod
+    def _meter_info(info):
+        # The pinned Pages producer is GNU tar, not PAX or GNU sparse.
+        if info.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.GNUTYPE_LONGNAME):
+            raise ValueError("unsupported Pages metering TAR header")
+        if info.type == tarfile.GNUTYPE_LONGNAME and not 0 < info.size <= 1024:
+            raise ValueError("oversized GNU long path header")
+        return info
+
+    @classmethod
+    def frombuf(cls, buf, encoding, errors):
+        # Older CPython stream readers call this method directly.
+        if not hasattr(tarfile.TarInfo, "_frombuf"):
+            cls._meter_raw(buf)
+            return cls._meter_info(super().frombuf(buf, encoding, errors))
+        return super().frombuf(buf, encoding, errors)
+
+    @classmethod
+    def _frombuf(cls, buf, encoding, errors, **kwargs):
+        # Updated CPython calls this directly, including for a GNU longname's target.
+        cls._meter_raw(buf)
+        return cls._meter_info(super()._frombuf(buf, encoding, errors, **kwargs))
+
+    def _proc_gnulong(self, tar):
+        if getattr(tar, "_meter_longname", False):
+            raise ValueError("stacked GNU long path headers")
+        tar._meter_longname = True
+        try:
+            member = super()._proc_gnulong(tar)
+            if not member.name or member.name.startswith("/") or member.name.rstrip("/") == ".":
+                raise ValueError("absolute or invalid root path in GNU longname")
+            return member
+        finally:
+            tar._meter_longname = False
+
+
+def inspect_archive(stream, expected, rows, *, meter=None):
     seen = set()
     files = set()
     implied_directories = set()
     routes = set()
     receipt_verified = False
-    with tarfile.open(fileobj=stream, mode="r|") as tar:
+    # tarfile and the collision checks retain O(bounded archive roster) metadata.
+    # The byte budget is for archive names, not an RSS claim (Python objects cost more).
+    roster_bytes = 0
+    tar_options = {"tarinfo": _MeterTarInfo} if meter is not None else {}
+    with tarfile.open(fileobj=stream, mode="r|", **tar_options) as tar:
         for member in tar:
             path = archive_path(member.name)
+            if meter is not None:
+                if not path and member.name not in (".", "./"):
+                    raise ValueError("noncanonical normalized root path in Pages TAR")
+                if len(seen) >= 250_000 or len(member.name) > 1024 or path.count("/") > 16:
+                    raise ValueError("Pages metering roster exceeds its bounds")
+                if member.size < 0 or (member.isdir() and member.size != 0):
+                    raise ValueError("invalid Pages metering member size")
+                if member.isdir():
+                    meter["directories"] += 1
+                else:
+                    meter["regularFiles"] += 1
+                    meter["payloadBytes"] += member.size
+                    if re.fullmatch(r"statute/.+/index[.]html", path):
+                        meter["statuteFiles"] += 1
             if path in seen or not (member.isdir() or member.isreg()) or (not path and not member.isdir()):
                 raise ValueError(f"duplicate or unsupported archive entry: {member.name!r}")
             parents = tuple(parent.as_posix() for parent in PurePosixPath(path).parents)
             if any(parent in files for parent in parents) or (member.isreg() and path in implied_directories):
                 raise ValueError(f"archive path type conflict: {member.name!r}")
+            if meter is not None:
+                roster_bytes += len(os.fsencode(member.name))
+                roster_bytes += sum(len(os.fsencode(p)) for p in parents if p not in implied_directories)
+                if roster_bytes > 24 * 1024 * 1024:
+                    raise ValueError("Pages metering name roster exceeds its byte budget")
             implied_directories.update(parents)
             if member.isreg():
                 files.add(path)
             seen.add(path)
+            if meter is not None:
+                if len(implied_directories) > 250_000:
+                    raise ValueError("Pages metering parent roster exceeds its bounds")
+                continue
             is_route = path.startswith("statute/") and path.endswith(".html")
             if path != "publication-receipt.json" and not is_route:
                 continue
@@ -261,7 +334,7 @@ def inspect_archive(stream, expected, rows):
                 raise ValueError(f"unplanned or duplicate current-law page: {path!r}")
             check_page(data, rows[slug], expected["release"])
             routes.add(slug)
-    if not receipt_verified or len(routes) != len(rows):
+    if meter is None and (not receipt_verified or len(routes) != len(rows)):
         missing = sorted(rows.keys() - routes)
         raise ValueError(f"missing receipt or {len(missing)} planned pages: {missing[:5]}")
     return len(routes), tar.offset
@@ -276,21 +349,44 @@ def verify_trailer(source, offset, size):
             raise ValueError("unexpected content after the TAR terminator")
 
 
-def verify_archive(artifact, expected, limit=CAPACITY):
-    rows = expectation(expected)
+def _scan_held_archive(artifact, limit, inspector):
     fd = os.open(artifact, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(source.fileno())
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
             raise ValueError("uncompressed TAR exceeds the archive budget or is not a regular file")
         stream = HashingStream(source)
-        current_pages, trailer_offset = inspect_archive(stream, expected, rows)
+        result, trailer_offset = inspector(stream)
         while stream.read(1024 * 1024):
             pass
         verify_trailer(source, trailer_offset, before.st_size)
         after = os.fstat(source.fileno())
         if stream.count != before.st_size or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns:
             raise ValueError("archive changed during verification")
+    return stream, result
+
+
+def measure_archive(artifact, *, archive_sha256=None):
+    """Compute measurements only; no accepted manifest, correctness or publication decision."""
+    if archive_sha256 is not None and not is_pattern(SHA, archive_sha256):
+        raise ValueError("malformed expected archive digest")
+    counts = dict(regularFiles=0, directories=0, payloadBytes=0, statuteFiles=0)
+    stream, _ = _scan_held_archive(
+        artifact, CAPACITY, lambda reader: inspect_archive(reader, None, None, meter=counts))
+    digest = stream.digest.hexdigest()
+    if archive_sha256 is not None and digest != archive_sha256:
+        raise ValueError("archive bytes differ from the pinned archive digest")
+    if not counts["regularFiles"]:
+        raise ValueError("Pages metering requires a nonempty file roster")
+    return {"scope": "complete-tar-measurements-only", "releaseEligible": False,
+            "archiveBytes": stream.count, "archiveSha256": digest,
+            "remainingArchiveBytes": CAPACITY - stream.count, **counts}
+
+
+def verify_archive(artifact, expected, limit=CAPACITY):
+    rows = expectation(expected)
+    stream, current_pages = _scan_held_archive(
+        artifact, limit, lambda reader: inspect_archive(reader, expected, rows))
     return {"scope": "current-route-and-text-readback", "release": expected["release"],
             "dataCommit": expected["dataCommit"], "archiveSha256": stream.digest.hexdigest(),
             "archiveBytes": stream.count, "currentPages": current_pages}
