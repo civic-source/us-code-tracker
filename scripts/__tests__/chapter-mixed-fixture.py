@@ -107,6 +107,68 @@ def assert_fresh_operative(g, raw, body):
 
 # This mode is intentionally test-only; all wire strings are independently fixed
 # public OLRC expectations, not an operational receipt or a grant file.
+
+# Narrow Chapter 4 branch beside the existing Chapter 3 test mode.
+def public_ch4_container(g, mode, raw, frame=b""):
+    import json
+    W, H = g["wire"], g["digest"]
+    g["title_input_pin"](raw, "c26556d7f27d4aee1fabbce1a5b275c462c8088d6b54b5b3f53aef81ac6b0b69",
+                         24 * 1024, "Chapter 4 test-only fixture")
+    v = g["title_input_object"](raw, "capsule context models receipt roster source", "Chapter 4 test-only fixture")
+    if (v["source"].get("candidateOnly") is not True or v["source"].get("releaseEligible") is not False
+            or v["source"]["member"] != "usc09.xml" or v["source"]["edition"] != "PL 119-162not155"):
+        raise ValueError("unexpected Chapter 4 source scope")
+    cp = "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"
+    caps = g["parse_capsule"](W(v["capsule"]), "d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd",
+                             cp, source_chapter=v["context"])
+    envelope = g["_admitted_ordinary_paired_chapter_notes"](
+        caps, v["context"], v["receipt"].encode(), "211b4728cee6f7fbd0307616adecc2887de94772ac2ae2b5b9e0fc2db8dc0a55",
+        W(v["roster"]), "11a49c5e550bc8cae8c0f302778f5860202400daaf3c718f90b58b0829a67586",
+        [(route, model.encode()) for route, model in v["models"].items()])
+    if H(W(envelope)) != "53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab":
+        raise ValueError("Chapter 4 derived test installation differs")
+    if mode == "--public-ch4-container-inputs":
+        return W({"capsule": caps, "installation": envelope}).decode()
+
+    if not 0 < len(frame) <= 24 * 1024:
+        raise ValueError("Chapter 4 readback exceeds bound")
+    result = json.loads(frame)
+    pages, negatives = result["got"], result["negatives"]
+    if set(result) != {"got", "negatives"} or negatives != [
+        "Required independent ordinary paired Notes roster differs",
+        "Required independent ordinary paired Notes roster differs",
+        "Required independent ordinary paired Notes proof differs",
+        "Required independent ordinary paired Notes proof differs",
+    ]:
+        raise ValueError("wrong Chapter 4 route negative outcomes")
+    paths = ["statute/title-9/chapter-4/section-401/", "statute/title-9/chapter-4/section-402/", "browse/title-9/chapter-4/"]
+    # Expected raw witness pins are from the independently verified private render,
+    # not rehashed from the submitted output. The ordinary CI lock must match.
+    expected = [
+        (4354, "49f3102104383363de1d6dc275dcb8f130b510e15d8b4ac272b06a7848f63ebf"),
+        (3849, "af9f67e0d8d21d4a37b7ea27ea535d0195b3e8c50a97e8e61cb783db93f4f4e5"),
+        (787, "a3b5c24b18025c788d2e0c5007f9cce9a68b7b030a4fa8c9b7c81dd1d5e58538"),
+    ]
+    if type(pages) is not dict or pages.keys() != set(paths):
+        raise ValueError("wrong Chapter 4 physical route roster")
+    for r, (size, pin) in zip(paths, expected, strict=True):
+        html = pages[r].encode()
+        if (len(html), H(html)) != (size, pin):
+            raise ValueError("exact independently verified Chapter 4 output differs")
+        own = envelope["grants"].get(r)
+        g["check_chapter_output"](html, r, caps, paired_grant=own, check_credit=own is not None,
+                                  require_no_search_body=True)
+    return "three private Chapter 4 Container pages; four exact route refusals; no release"
+
+if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch4-container-inputs", "--public-ch4-container-readback"):
+    from pathlib import Path
+    with Path(sys.argv[3]).open("rb") as stream:
+        raw = stream.read(24 * 1024 + 1)
+    readback = sys.argv[2] == "--public-ch4-container-readback"
+    frame = sys.stdin.buffer.read(24 * 1024 + 1) if readback else b""
+    print(public_ch4_container(g, sys.argv[2], raw, frame))
+    raise SystemExit(0)
+
 if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch3-container-inputs", "--public-ch3-container-readback",
                                     "--public-ch3-container-search-readback",
                                     "--public-ch3-fresh-static-search-readback"):

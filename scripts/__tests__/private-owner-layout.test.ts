@@ -171,7 +171,81 @@ if (a.browseCases) {
    catch(e){out.push({error:brief(e)});}
  }
 }
-console.log(JSON.stringify(out));
+if (a.ordinaryChapterFixture) {
+ const { routeSource, capsule, installation } = a.ordinaryChapterFixture;
+ const sha = x => createHash('sha256').update(x,'utf8').digest('hex');
+ if (sha(routeSource)!=='2b7a9ff95d202aca2dff847d6b0a15fd3b3cf4ea2dfb396cd5fef00f2eaa04ca'
+     || sha(JSON.stringify(capsule))!=='d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd'
+     || sha(JSON.stringify(installation))!=='53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab') {
+   throw Error('Chapter 4 test-only route, prepared capsule or derived installation differs');
+ }
+ const dormant='function requiredOrdinaryContext(): string | null { return null; }';
+ const selected='function requiredOrdinaryContext(): string | null { return "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"; }';
+ if (routeSource.split(dormant).length!==2) throw Error('Chapter 4 test selector is not unique');
+ const selectedSource=routeSource.replace(dormant,selected);
+ if (sha(selectedSource)!=='d802ef53dc7cabb20d517b228b8ee2dee7202314c1b8a8df93f4dcbfb50f37db') {
+   throw Error('Chapter 4 selected test route differs');
+ }
+ const routes=['statute/title-9/chapter-4/section-401/','statute/title-9/chapter-4/section-402/'];
+ const browsePath='browse/title-9/chapter-4/';
+ const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
+ const capsulePath='../../inputs/capsule.json';
+ const notesPath='../../inputs/source-notes-grant.json';
+ const browseLayoutPath='../../components/candidate/PrivateBrowseLayout.astro';
+ const inputs=new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],[notesPath,'stagedNotes']]);
+ const capsuleModule=asModule('export default '+JSON.stringify(capsule)+';');
+ const staged=src=>transform(src,{filename:'private-reader-capsule-route.astro',internalURL});
+ const selectedLinker=routeLinker(await staged(selectedSource),inputs,layoutPath,true);
+ const dormantLinker=routeLinker(await staged(routeSource),inputs,layoutPath,true);
+ const got={}, negatives=[];
+ const render=async (linker,map,reason=null)=>{
+   const {rendered,paths}=await linker(new Map([[layoutPath,asModule(code)],[capsulePath,capsuleModule],
+       [notesPath,asModule('export default '+JSON.stringify(map)+';')]]));
+   if (paths.length!==routes.length || paths.some(({props,params},i)=>
+       params.slug!==routes[i].slice('statute/'.length,-1)
+       || props.input.route!==routes[i] || JSON.stringify(props.input)!==JSON.stringify(capsule.bodies[routes[i]]))) {
+     throw Error('Chapter 4 staged statute paths differ');
+   }
+   for (const {props} of reason ? paths.slice(0,1) : paths) {
+     const route=props.input.route;
+     let html;
+     try {html=await c.renderToString(rendered.default,{props,partial:false,
+                 request:new Request('https://candidate.invalid'+props.input.base+route)});}
+     catch(e) {
+       if (!reason || brief(e)!==reason) throw Error('Chapter 4 staged statute: '+brief(e));
+       negatives.push(brief(e)); continue;
+     }
+     if (reason) throw Error('Chapter 4 wrong staged map unexpectedly rendered');
+     got[route]=html;
+   }
+ };
+ await render(selectedLinker,installation);
+ const wrongRole=structuredClone(installation);
+ wrongRole.grants[routes[0]].profile='chapter-owned-mixed-notes-v1';
+ const wrongOwner=structuredClone(installation);
+ wrongOwner.grants[routes[0]]=wrongOwner.grants[routes[1]];
+ await render(selectedLinker,wrongRole,'Required independent ordinary paired Notes roster differs');
+ await render(selectedLinker,wrongOwner,'Required independent ordinary paired Notes roster differs');
+ await render(selectedLinker,null,'Required independent ordinary paired Notes proof differs');
+ await render(dormantLinker,installation,'Required independent ordinary paired Notes proof differs');
+ if (sha(a.browseLayoutSource)!=='2e77eb690cedf65789657889ac9f12737d8235fdfa131f7253fc43be3d8a6cff') throw Error('Chapter 4 checked-in browse layout differs');
+ const browseModule=await privateBrowseModule(a.browseLayoutSource);
+ const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
+ const browseLinker=routeLinker(browseRoute,new Map([[browseLayoutPath,'PrivateBrowseLayout'],
+   [capsulePath,'capsule']]),browseLayoutPath,true);
+ const {rendered,paths}=await browseLinker(new Map([[browseLayoutPath,browseModule],[capsulePath,capsuleModule]]));
+ if (paths.length!==1 || paths[0].params.slug!=='title-9/chapter-4'
+     || paths[0].props.browse.route!==browsePath
+     || JSON.stringify(paths[0].props.browse)!==JSON.stringify(capsule.browse)) {
+   throw Error('Chapter 4 staged browse path differs');
+ }
+ const {props}=paths[0];
+ got[browsePath]=await c.renderToString(rendered.default,{props,partial:false,
+     request:new Request('https://candidate.invalid'+props.browse.base+browsePath)});
+ console.log(JSON.stringify({got,negatives}));
+} else {
+ console.log(JSON.stringify(out));
+}
 `;
 
 const base = '/us-code-tracker/';
@@ -799,6 +873,34 @@ it('renders the installed v2 dated owner with the exact direct TIME and followin
   expect(missing?.error).toBe('Unsupported candidate heading structure');
   expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
+
+it('readbacks the exact three ordinary-only public Chapter 4 fixture routes', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch4-ordinary-public-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--public-ch4-container-inputs', witness], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 24 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr.slice(-500)).toBe(0);
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 24 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      ordinaryChapterFixture: { ...JSON.parse(prep.stdout), routeSource }, web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const checked = spawnSync('python3', [...args, '--public-ch4-container-readback', witness], {
+    encoding: 'utf8', timeout: 2500, maxBuffer: 24 * 1024, input: rendered.stdout,
+  });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('three private Chapter 4 Container pages; four exact route refusals; no release');
+}, 14_000);
 
 it('readbacks the exact eight staged public Chapter 3 routes through Astro Container', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));

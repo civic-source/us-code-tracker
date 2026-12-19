@@ -674,6 +674,75 @@ def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_m
     return _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model)
 
 
+ORDINARY_PAIRED_ROSTER = "usct.private-chapter-ordinary-paired-notes-roster/v1"
+ORDINARY_PAIRED_GRANTS = "usct.private-chapter-ordinary-paired-notes-grants/v1"
+
+def _ordinary_notes_wire_object(raw, fields, label):
+    # Source Notes wire preserves established publication key order.
+    try:
+        model = json.loads(raw)
+        valid = source_notes_model_wire(model) == raw
+    except (UnicodeError, ValueError, RecursionError):
+        raise Refused(f"invalid canonical {label}") from None
+    need(valid and type(model) is dict and model.keys() == set(fields.split()),
+         f"invalid canonical {label}")
+    return model
+
+def _admitted_ordinary_paired_chapter_notes(capsule, context, raw_receipt, expected_receipt,
+                                          roster_raw, expected_roster, model_entries):
+    """Explicit ordinary-only installation. Caller must independently hold roster and receipt pins."""
+    title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent ordinary paired Notes roster")
+    roster = title_input_object(roster_raw, "schema capsuleSha256 contextSha256 inventorySha256 rows",
+                                "ordinary paired Notes roster")
+    need(roster["schema"] == ORDINARY_PAIRED_ROSTER
+         and capsule.get("schema") == CHAPTER_SCHEMA
+         and context.get("schema") == "usct.private-reader-chapter-authority/v2"
+         and roster["capsuleSha256"] == digest(wire(capsule))
+         and roster["contextSha256"] == capsule.get("contextSha256") == digest(wire(context))
+         and type(roster["inventorySha256"]) is str and SHA256.fullmatch(roster["inventorySha256"])
+         and "mixedOwnedNotes" not in capsule and "mixedOwnedNotes" not in context
+         and context.get("chapterNotes", False) is None and capsule["browse"].get("content", False) is None,
+         "ordinary paired Notes requires exact independent chapter scope and no outer Notes")
+    ordered = chapter_browse(capsule, context)
+    rows = roster["rows"]
+    need(type(rows) is list and type(model_entries) is list
+         and 1 <= len(ordered) == len(rows) == len(model_entries) <= 64,
+         "incomplete independent ordinary paired Notes collection")
+    models = {}
+    for entry in model_entries:
+        need(type(entry) is tuple and len(entry) == 2 and type(entry[0]) is str
+             and entry[0] in ordered and entry[0] not in models
+             and type(entry[1]) is bytes and 0 < len(entry[1]) <= 8 * 1024,
+             "duplicate or foreign ordinary paired Notes model")
+        models[entry[0]] = entry[1]
+    fields = {"mode", "route", "owner", "identifier", "wrapper", "sourceWrapperSlot",
+              "sourceModelSha256", "bodySha256"}
+    for row, owner in zip(rows, context["owners"], strict=True):
+        need(type(row) is dict and row.keys() == fields and row["mode"] == "ordinary"
+             and all(row[k] == owner[k] for k in ("route", "owner", "identifier", "bodySha256"))
+             and type(row["wrapper"]) is str and type(row["sourceWrapperSlot"]) is int,
+             "wrong ordered independent ordinary paired Notes row")
+        route = row["route"]
+        raw_model = models[route]
+        model = _ordinary_notes_wire_object(raw_model, "owner identifier edition memberSha256 chapterIdentifier chapterId titleId wrapper wrapperSlot notes",
+                                            "ordinary paired source Notes model")
+        need(row["sourceModelSha256"] == digest(raw_model)
+             and all(row[k] == model[k] for k in ("owner", "identifier", "wrapper"))
+             and type(model["wrapperSlot"]) is int and row["sourceWrapperSlot"] == model["wrapperSlot"],
+             "independent ordinary Notes model or slot differs")
+
+    title_input_pin(raw_receipt, expected_receipt, 64 * 1024, "independent ordinary source Notes receipt")
+    receipt = _ordinary_notes_wire_object(raw_receipt, "schema memberSha256 inventorySha256 title edition owners",
+                                 "ordinary source Notes receipt")
+    need(receipt["schema"] == "usct.owned-complete-ordered-notes/v1"
+         and receipt["inventorySha256"] == roster["inventorySha256"],
+         "ordinary source Notes receipt inventory differs")
+    # Reuse the exact ordinary validator and owned wrapper projection; no mixed side paths.
+    grants = {route: _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, models[route])
+              for route in ordered}
+    return {"schema": ORDINARY_PAIRED_GRANTS, "grants": grants}
+
+
 def _paired_notes_installation(capsule, context, raw_receipt, expected_receipt,
                                roster_raw, expected_roster, model_entries):
     title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent paired Notes roster")
