@@ -6,7 +6,7 @@ type Props = {
 const { path, candidate } = Astro.props as Props;
 const { source, records } = candidate;
 const [notice] = records;
-const edition = /^Online@([1-9][0-9]{0,2}-[1-9][0-9]{0,4})$/.exec(source.edition)?.[1];
+const edition = /^Online@([1-9][0-9]{0,2}-[1-9][0-9]{0,4}(?:not[1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4})*)?)$/.exec(source.edition)?.[1];
 if (!edition || path !== `appendix/pl-${edition}/title-50a/index.html`
   || candidate.schema !== 'usct.appendix-candidate/v1' || candidate.scope !== '50a-document-notice-only'
   || candidate.releaseEligible !== false || source.documentNumber !== '50a' || source.memberName !== 'usc50A.xml'
