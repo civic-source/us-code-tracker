@@ -33,6 +33,32 @@ describe('owned 50A document notice', () => {
     });
   });
 
+  it('projects the exact PL119-162 except PL119-155 notice without dropping the exclusion', () => {
+    const currentPin = {
+      ...pin,
+      edition: 'Online@119-162not155' as const,
+      memberBytes: 1633,
+      memberSha256: '4afb2ab12164c7a94a446142a9df56a2911c06f6c0f3cb84902bdbec84b78806',
+    };
+    // Independently verified byte-for-byte against the 119-162not155 all-title ZIP
+    // member usc50A.xml, CRC32 abe93195. The native publication name is its only change.
+    const current = Buffer.from(original.replace('Online@119-154', currentPin.edition), 'utf8');
+    expect(current.byteLength).toBe(currentPin.memberBytes);
+    expect(createHash('sha256').update(current).digest('hex')).toBe(currentPin.memberSha256);
+    const previous = projectOwnedAppendixNotice(source, pin);
+    expect(projectOwnedAppendixNotice(current, currentPin)).toEqual({
+      ...previous,
+      source: { ...currentPin, documentNumber: '50a' },
+    });
+    for (const edition of ['Online@119-162', 'Online@119-162not154', 'Online@119-162not155and154'] as const) {
+      expect(() => projectOwnedAppendixNotice(current, { ...currentPin, edition })).toThrow(/metadata disagrees/);
+    }
+    for (const edition of ['Online@119-162NOT155', 'Online@119-162not0155', 'Online@119-162not155and', 'Online@119-162not155and0']) {
+      const invalid = { ...currentPin, edition: edition as typeof currentPin.edition };
+      expect(() => projectOwnedAppendixNotice(current, invalid)).toThrow(/source pin/);
+    }
+  });
+
   it('projects only explicit publisher pin fields', () => {
     const augmented = { ...pin, candidateFlag: true };
     expect(projectOwnedAppendixNotice(source, augmented).source).toEqual({ ...pin, documentNumber: '50a' });
