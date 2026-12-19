@@ -130,7 +130,7 @@ const check = (key: string, entry: Entry, trustedRow = false) => {
     case 'appendix-rule':
       if (hasPlacement) throw new Error('Unexpected chapterless authority for appendix');
       if (!key.startsWith('appendix/' + edition + '/')
-          || (!/^appendix\/pl-[0-9]+-[0-9]+\/title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key) && !decimal)) {
+          || (!/^title-[a-z0-9]+\/[a-z0-9-]+\/rule-[a-z0-9-]+\/$/.test(key.slice(('appendix/' + edition + '/').length)) && !decimal)) {
         throw new Error('Invalid candidate appendix route or edition');
       }
       if (trustedRow) {
