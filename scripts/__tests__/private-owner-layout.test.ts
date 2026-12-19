@@ -615,17 +615,21 @@ function title27CapsuleFixture() {
 
 it('keeps numeric and opted-in literal Title 27 lettered layout modes disjoint', () => {
   const { literal, numeric, lettered, regular, malformedRoutes, mutations } = title27CapsuleFixture();
+  const currentEdition = 'pl-119-162not155';
+  const current = { ...regular, edition: currentEdition, navigation: { ...regular.navigation, edition: currentEdition } };
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
     encoding: 'utf8', timeout: 4500,
-    input: JSON.stringify({ source, frameSource, slotSource, cases: [lettered, regular, ...mutations],
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [lettered, regular, current, { ...current, edition: 'pl-119-162not0155' }, ...mutations],
       web: fileURLToPath(new URL('package.json', web)) }),
   });
   if (result.error) throw result.error;
   expect(result.status, result.stderr).toBe(0);
-  const [a, b, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  const [a, b, latest, malformedEdition, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
   expect(a?.html).toContain(`data-served-path="${base}${literal}"`);
   expect(b?.html).toContain(`data-served-path="${base}${numeric}"`);
   expect(a?.html).toContain('data-title="27" data-chapter="8"');
+  expect(latest?.html).toContain('name="candidate-edition" content="pl-119-162not155"');
+  expect(malformedEdition?.error).toBe('Invalid candidate edition');
   const badLetter = 'Reader frame requires an admitted literal lettered statute';
   const badNumeric = 'Reader frame requires an admitted numeric capsule statute';
   expect(red.map(x => x.error)).toEqual([
@@ -639,6 +643,10 @@ const title27CliCases = ((): Array<[string, string, string, unknown, boolean, Re
   const schemas = ['usct.private-reader-shard-capsule/v1', 'usct.private-reader-lettered-capsule/v1'] as const;
   return [
     ['numeric schema default', schemas[0], numeric, regular, false, /inaccessible private input/],
+    ['numeric scope with exact OLRC exclusion', schemas[0], numeric, { ...regular, edition: 'pl-119-162not155' },
+      false, /inaccessible private input/],
+    ['numeric scope with malformed OLRC exclusion', schemas[0], numeric, { ...regular, edition: 'pl-119-162not0155' },
+      false, /unapproved capsule route or edition/],
     ['literal schema opted in', schemas[1], literal, lettered, true, /inaccessible private input/],
     ['numeric schema with opt-in', schemas[0], numeric, regular, true, /not an admitted dry capsule/],
     ['literal schema without opt-in', schemas[1], literal, lettered, false, /not an admitted dry capsule/],
