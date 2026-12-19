@@ -7,8 +7,12 @@ const DCTERMS = 'http://purl.org/dc/terms/';
 type XmlNode = Record<string, unknown>;
 type Element = { name: string; children: XmlNode[]; attributes: Record<string, string> };
 
+type AppendixPublicationIdentity = `Online@${number}-${number}`
+  | `Online@${number}-${number}not${number}`
+  | `Online@${number}-${number}not${number}and${string}`;
+
 export interface AppendixNoticePin {
-  edition: `Online@${number}-${number}`;
+  edition: AppendixPublicationIdentity;
   memberName: 'usc50A.xml';
   memberSha256: string;
   memberBytes: number;
@@ -78,7 +82,8 @@ function validateAttributes(element: Element, root = false): void {
 
 /** Nonpublishing projection of the exact notice-only appendix shape. The caller supplies an independent source pin. */
 export function projectOwnedAppendixNotice(source: Uint8Array, pin: AppendixNoticePin): AppendixNoticeCandidate {
-  if (pin.memberName !== 'usc50A.xml' || !/^Online@[1-9]\d{0,2}-[1-9]\d{0,4}$/.test(pin.edition)
+  if (pin.memberName !== 'usc50A.xml'
+      || !/^Online@[1-9]\d{0,2}-[1-9]\d{0,4}(?:not[1-9]\d{0,4}(?:and[1-9]\d{0,4})*)?$/.test(pin.edition)
       || !Number.isSafeInteger(pin.memberBytes) || pin.memberBytes < 1 || pin.memberBytes > 64 * 1024
       || pin.memberBytes !== source.byteLength || !/^[a-f0-9]{64}$/.test(pin.memberSha256)
       || createHash('sha256').update(source).digest('hex') !== pin.memberSha256) {
