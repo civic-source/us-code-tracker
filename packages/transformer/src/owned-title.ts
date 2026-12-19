@@ -1,3 +1,4 @@
+import { decodeDetachedOwner } from './owned-owner-frame.js';
 import { admitTwoPublicationCredit } from './candidate-two-publication-credit.js';
 import { createHash } from 'node:crypto';
 import { checkEditorialQuoteAuthority, projectEditorialQuoteOwner, type QuoteOwnerProjection, type QuoteTitleAuthority } from './owned-editorial-quotes.js';
@@ -319,6 +320,7 @@ export type OwnedTitleAdmissionTrace = {
   }>;
 };
 
+const COMPOSITE_MAX_BYTES = 24 * 1024;
 const TRACE_MAX_BYTES = 2 * 1024 * 1024; // deliberate small-title profile only
 const TRACE_MAX_INVENTORY_BYTES = 128 * 1024;
 const TRACE_MAX_OWNERS = 256;
@@ -530,7 +532,7 @@ export function traceOwnedTitleAdmission(
       }
     }
     if (records.length !== manifest.records.length) throw new Error('Missing publisher owner in manifest reconciliation');
-    if (composite && (!compositeOwner || Buffer.byteLength(JSON.stringify(compositeOwner)) > 24 * 1024)) {
+    if (composite && (!compositeOwner || Buffer.byteLength(JSON.stringify(compositeOwner)) > COMPOSITE_MAX_BYTES)) {
       throw new Error('Missing or oversized independently reviewed composite owner');
     }
     if (independentlyIssuedEditorialQuotes) checkEditorialQuoteAuthority(independentlyIssuedEditorialQuotes,
@@ -1124,4 +1126,189 @@ function qualifyOrderedNotes(entry: SourceEntry, source: SourceOwner, options: O
     titleId: title[2], wrapperSlot };
   if (orderedNotesDigest(JSON.stringify(document)) !== expectedProjection) throw new Error('Independent complete Notes projection mismatch');
   return document;
+}
+
+// Private extension; no barrel or default call site.
+type FrameScope = {
+  edition:string; member:string; memberBytes:number; sourceSha256:string;
+  inventorySha256:string; frameBatchSha256:string; frameBytes:number; frameSha256:string;
+  batchOrdinal:number; physicalChapterChildOrdinal:number;
+  owner:string; identifier:string; ancestors:NonNullable<SourceEntry['ancestors']>;
+  title:string; chapterNumber:string; path:string; generatedAt:string;
+};
+type FrameHold = {schema:'usct.private-frame-hold/v1'; held:boolean; candidateOnly:true; releaseEligible:false};
+function requireDetached(ok:unknown): asserts ok {
+  if (!ok) throw new Error('Unbound detached source frame');
+}
+function projectDetachedCurrentOwner(
+  raw:string, scope:FrameScope, permit:QuoteTitleAuthority, permitPin:string,
+  roleReceipt:QuoteTitleAuthority, rolePin:string,
+  hold:QuoteTitleAuthority|undefined, holdPin:string, row: Record<string, unknown>,
+):CompositeOwner {
+  const digest=(s:string)=>createHash('sha256').update(s,'utf8').digest('hex');
+  const pinned=(value:QuoteTitleAuthority|undefined, pin:string, max:number) =>
+    !!value && SHA256.test(pin) && value.sha256===pin &&
+    Buffer.byteLength(value.json)<=max && digest(value.json)===pin;
+  requireDetached(pinned(permit,permitPin,4096) && pinned(roleReceipt,rolePin,8192) &&
+    pinned(hold,holdPin,2048) && hold);
+  const holdExpected:FrameHold & {owner:string;edition:string;memberSha256:string;inventorySha256:string} = {
+    schema:'usct.private-frame-hold/v1',held:false,candidateOnly:true,releaseEligible:false,
+    owner:scope.owner,edition:scope.edition,memberSha256:scope.sourceSha256,inventorySha256:scope.inventorySha256,
+  };
+  requireDetached(hold.json===JSON.stringify(holdExpected));
+  requireDetached(permit.json===JSON.stringify({
+    schema:'usct.private-source-owner-frame-authorization/v2',edition:scope.edition,member:scope.member,
+    memberBytes:scope.memberBytes,sourceSha256:scope.sourceSha256,inventorySha256:scope.inventorySha256,
+    frameSchema:'usct.private-owner-frame-test/v1',frameBatchSha256:scope.frameBatchSha256,
+    frameBytes:scope.frameBytes,frameSha256:scope.frameSha256,batchOrdinal:scope.batchOrdinal,
+    physicalChapterChildOrdinal:scope.physicalChapterChildOrdinal,owner:scope.owner,identifier:scope.identifier,
+    ancestors:scope.ancestors,title:scope.title,chapterNumber:scope.chapterNumber,path:scope.path,generatedAt:scope.generatedAt,
+    role:'ordinary',roleReceiptSha256:rolePin,holdReceiptSha256:holdPin,candidateOnly:true,releaseEligible:false,
+  }));
+  requireDetached(Number.isSafeInteger(scope.batchOrdinal) && scope.batchOrdinal>=0
+    && Number.isSafeInteger(scope.physicalChapterChildOrdinal) && scope.physicalChapterChildOrdinal>=0
+    && SHA256.test(scope.frameBatchSha256) && Buffer.byteLength(raw)===scope.frameBytes
+    && scope.frameBytes>0 && scope.frameBytes<=4*1024*1024 && digest(raw)===scope.frameSha256);
+  const [title,chapter]=scope.ancestors;
+  requireDetached(scope.ancestors.length===2 && title?.[0]==='title' && chapter?.[0]==='chapter');
+  const opts={title:scope.title,release:scope.edition,generatedAt:scope.generatedAt,sourceSha256:scope.sourceSha256};
+  const expected=readCompositeOwnerExpected(roleReceipt,opts,scope.inventorySha256);
+  requireDetached(expected.owner===scope.owner && expected.identifier===scope.identifier &&
+    expected.path===scope.path && JSON.stringify(expected.ancestors)===JSON.stringify(scope.ancestors));
+  const element=decodeDetachedOwner(raw,scope);
+  const entry:SourceEntry={element,chapter:{identifier:chapter[1],number:scope.chapterNumber},ancestors:scope.ancestors};
+  const owner=sectionOwner(entry.element,title[1],entry.chapter);
+  requireDetached(owner.publisherId === scope.owner && owner.identifier === scope.identifier
+    && owner.statusEvidence === 'unmarked' && owner.status === 'active');
+  const { grouped, path, disposition } = sourceEntryPlacement(owner, entry.chapter, title[1], opts.title);
+  const actual = { publisherId: owner.publisherId, identifier: owner.identifier, chapterIdentifier: owner.chapterIdentifier,
+    label: owner.label, sourceStatus: null, disposition, members: grouped?.members ?? null, path };
+  if (grouped || !path || disposition !== 'chapter'
+      || TRACE_FIELDS.some(key => JSON.stringify(actual[key]) !== JSON.stringify(row[key]))) {
+    throw new Error('Detached manifest owner identity or role mismatch');
+  }
+  const output = qualifyCompositeOwner(entry, owner, opts, path, expected);
+  if (Buffer.byteLength(JSON.stringify(output)) > COMPOSITE_MAX_BYTES) {
+    throw new Error('Oversized independently reviewed composite owner');
+  }
+  return output;
+}
+
+
+/** Offline evidence replay only. This internal module is not a package-barrel
+ * export or a production issuer. The expected authorization hash must come
+ * from separately trusted custody, never from the request or data directory.
+ */
+export function replayReviewedOwnerFrameBatch(
+  request: Readonly<{
+    authorizationJson: string;
+    inventoryJson: string;
+    receiptJson: string;
+    frames: readonly Readonly<{
+      raw: string; permit: QuoteTitleAuthority; role: QuoteTitleAuthority; hold: QuoteTitleAuthority;
+    }>[];
+  }>,
+  expectedAuthorizationSha256: string,
+): Result<{
+  candidateOnly: true; stageEligible: false; releaseEligible: false;
+  sourceSha256: string; inventorySha256: string; frameBatchSha256: string;
+  records: CompositeOwner[];
+}> {
+  try {
+    const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+    const canonical = (value: string, max: number, pin: string): unknown => {
+      requireDetached(Buffer.byteLength(value) <= max && SHA256.test(pin) && digest(value) === pin);
+      const parsed: unknown = JSON.parse(value);
+      requireDetached(JSON.stringify(parsed) === value);
+      return parsed;
+    };
+    const auth = exactObject(canonical(request.authorizationJson, 32 * 1024, expectedAuthorizationSha256),
+      ['schema','candidateOnly','stageEligible','releaseEligible','rows']);
+    requireDetached(auth.schema === 'usct.offline-owner-frame-replay/v1' && auth.candidateOnly === true
+      && auth.stageEligible === false && auth.releaseEligible === false
+      && Array.isArray(auth.rows) && auth.rows.length > 0 && auth.rows.length <= 4
+      && Array.isArray(request.frames) && request.frames.length === auth.rows.length);
+    const grants = (auth.rows as unknown[]).map(row => {
+      const grant = exactObject(row, ['scope','permitPin','rolePin','holdPin']);
+      const scope = exactObject(grant.scope, ['edition','member','memberBytes','sourceSha256','inventorySha256',
+        'frameBatchSha256','frameBytes','frameSha256','batchOrdinal','physicalChapterChildOrdinal','owner','identifier',
+        'ancestors','title','chapterNumber','path','generatedAt']);
+      for (const value of [grant.permitPin, grant.rolePin, grant.holdPin, scope.sourceSha256,
+        scope.inventorySha256, scope.frameBatchSha256, scope.frameSha256]) {
+        requireDetached(typeof value === 'string' && SHA256.test(value));
+      }
+      requireDetached(typeof scope.edition === 'string' && typeof scope.title === 'string'
+        && /^(?:[1-9]|[1-4][0-9]|5[0-24])$/.test(scope.title)
+        && scope.member === `usc${scope.title.padStart(2, '0')}.xml`
+        && typeof scope.memberBytes === 'number' && Number.isSafeInteger(scope.memberBytes)
+        && scope.memberBytes > 0 && scope.memberBytes <= TRACE_MAX_BYTES
+        && typeof scope.owner === 'string' && completeNoteId.test(scope.owner)
+        && typeof scope.chapterNumber === 'string' && /^[1-9][0-9]*$/.test(scope.chapterNumber)
+        && typeof scope.identifier === 'string' && typeof scope.path === 'string' && typeof scope.generatedAt === 'string'
+        && Array.isArray(scope.ancestors) && scope.ancestors.length === 2
+        && scope.ancestors.every(a => Array.isArray(a) && a.length === 3 && a.every(s => typeof s === 'string')));
+      return { scope: scope as FrameScope, permitPin: grant.permitPin as string,
+        rolePin: grant.rolePin as string, holdPin: grant.holdPin as string };
+    });
+    const root = grants[0]!.scope;
+    const receipt = exactObject(canonical(request.receiptJson, 4096, root.frameBatchSha256),
+      ['frameSha256','memberBytes','memberSha256','schema']);
+    requireDetached(receipt.schema === 'usct.private-owner-frame-test/v1' && receipt.memberBytes === root.memberBytes
+      && receipt.memberSha256 === root.sourceSha256 && JSON.stringify(receipt.frameSha256)
+      === JSON.stringify(grants.map(({scope}) => scope.frameSha256)));
+    const inventory = exactObject(canonical(request.inventoryJson, TRACE_MAX_INVENTORY_BYTES, root.inventorySha256),
+      ['schema','title','release','sourceSha256','records']);
+    requireDetached(inventory.schema === 'usct.publisher-owner-inventory/v1' && inventory.title === root.title
+      && inventory.release === root.edition && inventory.sourceSha256 === root.sourceSha256
+      && Array.isArray(inventory.records) && inventory.records.length <= TRACE_MAX_OWNERS);
+    const roster = inventory.records as unknown[];
+    const rosterKeys = new Set<string>();
+    const rosterIds = new Set<string>();
+    const selectedRows = new Map<string, Record<string, unknown>>();
+    for (const raw of roster) {
+      const row = exactObject(raw, TRACE_FIELDS);
+      requireDetached(typeof row.publisherId === 'string' && typeof row.identifier === 'string'
+        && !rosterIds.has(row.publisherId) && !rosterKeys.has(row.identifier));
+      rosterIds.add(row.publisherId);
+      rosterKeys.add(row.identifier);
+      selectedRows.set(row.publisherId, row);
+    }
+    const seen = new Set<string>();
+    const frames = request.frames;
+    for (const [i, {scope}] of grants.entries()) {
+      requireDetached(scope.batchOrdinal === i && scope.sourceSha256 === root.sourceSha256
+        && scope.inventorySha256 === root.inventorySha256 && scope.frameBatchSha256 === root.frameBatchSha256
+        && scope.title === root.title && scope.member === root.member && scope.memberBytes === root.memberBytes
+        && scope.edition === root.edition && scope.generatedAt === root.generatedAt
+        && frames[i] !== undefined);
+      const [title, chapter] = scope.ancestors;
+      requireDetached(title?.[0] === 'title' && title[1] === `/us/usc/t${scope.title}`
+        && title[2] === root.ancestors[0]?.[2] && completeNoteId.test(title[2])
+        && chapter?.[0] === 'chapter' && chapter[1] === `${title[1]}/ch${scope.chapterNumber}`
+        && completeNoteId.test(chapter[2]));
+      const row = selectedRows.get(scope.owner);
+      requireDetached(row && row.identifier === scope.identifier && row.chapterIdentifier === chapter[1]
+        && row.sourceStatus === null && row.disposition === 'chapter' && row.members === null && row.path === scope.path);
+      for (const key of [`id:${scope.owner}`, `citation:${scope.identifier}`, `path:${scope.path}`,
+        `slot:${chapter[1]}:${scope.physicalChapterChildOrdinal}`, `frame:${scope.frameSha256}`]) {
+        requireDetached(!seen.has(key));
+        seen.add(key);
+      }
+    }
+    let frameBytes = 0;
+    for (const input of frames) {
+      frameBytes += Buffer.byteLength(input.raw);
+      requireDetached(frameBytes <= 8 * 1024 * 1024);
+    }
+    const records = grants.map(({scope, permitPin, rolePin, holdPin}, i) => {
+      const input = frames[i]!;
+      const row = selectedRows.get(scope.owner);
+      requireDetached(row);
+      return projectDetachedCurrentOwner(input.raw, scope, input.permit, permitPin, input.role, rolePin, input.hold, holdPin, row);
+    });
+    return ok({ candidateOnly: true, stageEligible: false, releaseEligible: false, sourceSha256: root.sourceSha256,
+      inventorySha256: root.inventorySha256, frameBatchSha256: root.frameBatchSha256, records });
+  } catch (cause: unknown) {
+    return err(cause instanceof Error ? cause : new Error('Detached frame replay refused'));
+  }
 }
