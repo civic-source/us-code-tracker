@@ -105,6 +105,15 @@ function routeLinker(route, inputs, layoutPath, exactAliases=false) {
    return {rendered,paths};
  };
 }
+async function privateBrowseModule(source) {
+ const layout=await transform(source,{filename:'PrivateBrowseLayout.astro',internalURL});
+ if (layout.diagnostics?.length || !empty.test(layout.code)
+     || (layout.code.match(/^import [^\n]+/gm) ?? []).length!==1
+     || !layout.code.includes('from "'+internalURL+'";')) {
+   throw Error('Unexpected private browse component metadata or import');
+ }
+ return asModule(strip(layout.code,empty));
+}
 if (a.routeFixture) {
  const { routeSource, capsule, grants, envelope, datedRoute, publicChapterOnly, positiveChapterSearch } = a.routeFixture;
  if (positiveChapterSearch && !publicChapterOnly) throw Error('Search test requires the exact public chapter witness');
@@ -136,17 +145,12 @@ if (a.routeFixture) {
  }
  if (publicChapterOnly) {
    const browseLayoutPath='../../components/candidate/PrivateBrowseLayout.astro';
-   const browseLayout=await transform(a.browseLayoutSource,{filename:'PrivateBrowseLayout.astro',internalURL});
-   if (browseLayout.diagnostics?.length || !empty.test(browseLayout.code)
-       || (browseLayout.code.match(/^import [^\n]+/gm) ?? []).length!==1
-       || !browseLayout.code.includes('from "'+internalURL+'";')) {
-     throw Error('Unexpected private browse component metadata or import');
-   }
+   const browseModule=await privateBrowseModule(a.browseLayoutSource);
    const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
    const browseLinker=routeLinker(browseRoute,
      new Map([[browseLayoutPath,'PrivateBrowseLayout'],[capsulePath,'capsule']]),browseLayoutPath,true);
    const {rendered,paths}=await browseLinker(new Map([
-     [browseLayoutPath,asModule(strip(browseLayout.code,empty))],[capsulePath,capsuleModule]]));
+     [browseLayoutPath,browseModule],[capsulePath,capsuleModule]]));
    if (paths.length!==1 || Object.keys(paths[0].params).join()!=='slug'
        || paths[0].params.slug!=='title-9/chapter-3'
        || Object.keys(paths[0].props).join()!=='browse'
@@ -156,6 +160,14 @@ if (a.routeFixture) {
    const {props}=paths[0];
    try {out.push({html:await c.renderToString(rendered.default,{props,partial:false,
                  request:new Request('https://candidate.invalid'+props.browse.base+props.browse.route)})});}
+   catch(e){out.push({error:brief(e)});}
+ }
+}
+if (a.browseCases) {
+ const {default: Browse}=await import(await privateBrowseModule(a.browseLayoutSource));
+ for (const props of a.browseCases) {
+   try {out.push({html:await c.renderToString(Browse,{props,partial:false,
+                  request:new Request('https://candidate.invalid'+props.base+props.route)})});}
    catch(e){out.push({error:brief(e)});}
  }
 }
@@ -832,6 +844,54 @@ it('readbacks the exact eight staged public Chapter 3 routes through Astro Conta
   expect(check.status, check.stderr).toBe(0);
   expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release');
 }, 14_000);
+
+it('renders private browse exclusion editions without weakening exact edition authority', () => {
+  // Shape-only props for the layout boundary, not a source, stage or release authority.
+  const route = 'browse/title-9/chapter-2/';
+  const section = 'statute/title-9/chapter-2/section-207/';
+  const routes = {
+    [route]: { role: 'browse-chapter', label: 'Fixture chapter', heading: 'Fixture chapter',
+      links: [section], notesId: null, notes: 'none' },
+    [section]: { role: 'statute', label: 'Fixture section' },
+  };
+  const make = (edition: string, approvedEdition = edition) => ({
+    base, edition, route, content: null,
+    approved: { edition: approvedEdition, memberSha256: 'a'.repeat(64), routes },
+  });
+  const current = 'pl-119-162not155';
+  const multiple = 'pl-119-162not155and153';
+  const valid = [edition, current, multiple];
+  const missing = make(current);
+  const browseCases = [...valid.map(value => make(value)),
+    make('pl-119-162not0155'), make('pl-119-162NOT155'), make('pl-119-162not155and'),
+    make(current, 'pl-119-162not154'),
+    { ...missing, approved: { ...missing.approved, routes: { [section]: routes[section] } } },
+  ];
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 64 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [], browseCases,
+      browseLayoutSource: readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8'),
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  expect(output).toHaveLength(browseCases.length);
+  const legacyMarker = 'name="candidate-edition" content="' + edition + '"';
+  for (const [index, value] of valid.entries()) {
+    const rendered = output[index]!;
+    const marker = 'name="candidate-edition" content="' + value + '"';
+    expect(rendered.error).toBeUndefined();
+    expect(rendered.html).toMatch(/^<!doctype html>/i);
+    expect(rendered.html).toContain('<meta name="robots" content="noindex,nofollow"');
+    expect(rendered.html).toContain('href="' + base + section + '"');
+    expect(rendered.html).toContain(marker);
+    expect(rendered.html?.replace(marker, legacyMarker)).toBe(output[0]!.html);
+  }
+  expect(output.slice(valid.length)).toEqual(Array(5).fill({
+    error: 'Private browse: base, edition or route authority',
+  }));
+});
 
 it('installs search only on seven fresh exact public Chapter 3 owner articles', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
