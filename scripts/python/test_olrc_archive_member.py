@@ -443,5 +443,86 @@ class MemberSelection(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Member byte pin mismatch'):
                 altered(qr,rr)
 
+class SelectedCohortPairTest(unittest.TestCase):
+    def test_two_closed_observations_and_atomic_late_custody_or_budget_failure(self):
+        import olrc_candidate_roster as candidate
+
+        other = (ROSTER_XML.replace(b'/t42', b'/t41')
+                 .replace(b'<docNumber>42</docNumber>', b'<docNumber>41</docNumber>')
+                 .replace(b'<num value="42"/>', b'<num value="41"/>'))
+        contents = BytesIO()
+        with ZipFile(contents, 'w', compression=ZIP_STORED) as out:
+            out.writestr('usc42.xml', ROSTER_XML)
+            out.writestr('usc41.xml', other)
+        raw = contents.getvalue()
+        h = lambda data: hashlib.sha256(data).hexdigest()
+
+        def inputs(second_quota_edit=None):
+            wires, pins = [], []
+            for title, body in [('42', ROSTER_XML), ('41', other)]:
+                def local(text):
+                    return (text.decode('utf-8').replace('/t42', '/t' + title).replace('title-42', 'title-' + title)
+                            .replace('usc42.xml', 'usc' + title + '.xml'))
+                shell = dict(memberSha256=h(body), memberBytes=len(body))
+                roster = json.loads(local(ROSTER_EXPECTED))
+                roster.update(shell)
+                roster_raw = candidate.wire(roster)
+                quota = json.loads(local(ROSTER_QUOTA))
+                quota.update(shell, archiveBytes=len(raw), archiveSha256=h(raw),
+                             archiveEntries=2, memberCrc32=f'{crc32(body):08x}', rosterSha256=h(roster_raw))
+                if title == '41' and second_quota_edit is not None:
+                    second_quota_edit(quota)
+                    roster.update({key: quota[key] for key in ('memberBytes', 'memberSha256')})
+                    roster_raw = candidate.wire(roster)
+                    quota['rosterSha256'] = h(roster_raw)
+                quota_raw = candidate.wire(quota)
+                wires.append((quota_raw, roster_raw))
+                pins.append((h(quota_raw), h(roster_raw)))
+            return dict(scope_wires=tuple(wires), expected_pins=tuple(pins))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'paired.zip'
+            path.write_bytes(raw)
+            expected = inputs()
+            results = candidate.observe_pinned_roster_pair(path, **expected)
+            self.assertEqual([r['scope'][0][1] for r in results], ['/us/usc/t42', '/us/usc/t41'])
+            self.assertTrue(all(r['candidateOnly'] is True and r['releaseEligible'] is False
+                                and len(r['records']) == 2 for r in results))
+            with patch.object(candidate, '_hold_pinned_archive', side_effect=AssertionError('must not open')):
+                malformed = inputs(lambda q: q.update(memberSha256='G' * 64))
+                with self.assertRaisesRegex(ValueError, 'Unsupported selected regular member'):
+                    candidate.observe_pinned_roster_pair(path, **malformed)
+                oversized = inputs(lambda q: q.update(memberBytes=olrc_archive_member.MAX_BYTES))
+                with self.assertRaisesRegex(ValueError, 'aggregate work limits'):
+                    candidate.observe_pinned_roster_pair(path, **oversized)
+                def over_events(q):
+                    original = q['subtrees'][0]
+                    # Keep independently shaped quotas internally coherent but excessive in aggregate.
+                    q['subtrees'] = [dict(original, ordinalPath=[i], start=10000, end=10000, upper=10000)
+                                     for i in range(201)]
+                    q['aggregate'] = dict.fromkeys(('start', 'end', 'upper'), 2_010_000 + q['envelope']['upper'])
+                    q['namespaces'] = {candidate.NS: q['aggregate']['upper']}
+                with self.assertRaisesRegex(ValueError, 'aggregate work limits'):
+                    candidate.observe_pinned_roster_pair(path, **inputs(over_events))
+
+            wrong_member = inputs(lambda q: q.update(memberSha256='0' * 64))
+            with self.assertRaisesRegex(ValueError, 'Member byte pin mismatch'):
+                candidate.observe_pinned_roster_pair(path, **wrong_member)
+
+            real_observe = candidate._observe_scope
+            visited = []
+            def rename_after_second(read, quota, roster, title):
+                got = real_observe(read, quota, roster, title)
+                visited.append(title)
+                if title == '41':
+                    path.rename(Path(tmp) / 'held.zip')
+                    path.write_bytes(raw)  # Same bytes, different named inode.
+                return got
+            with patch.object(candidate, '_observe_scope', side_effect=rename_after_second):
+                with self.assertRaisesRegex(ValueError, 'Archive changed during read'):
+                    candidate.observe_pinned_roster_pair(path, **expected)
+            self.assertEqual(visited, ['42', '41'])
+
+
 if __name__=='__main__':
     unittest.main()

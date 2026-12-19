@@ -8,5 +8,5 @@ it('checks pinned OLRC member selection and CLI refusal without network', () => 
     { encoding: 'utf8', timeout: 20_000, maxBuffer: 64 * 1024 });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(result.stderr).toMatch(/Ran 9 tests? in /);
+  expect(result.stderr).toMatch(/Ran 10 tests? in /);
 }, 25_000);
