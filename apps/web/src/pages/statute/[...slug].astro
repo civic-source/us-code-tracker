@@ -150,7 +150,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
 
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-pagefind-ignore={currentSourceUnavailable ? 'all' : undefined}>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -181,7 +181,7 @@ const releaseDisplay = getCurrentReleaseDisplay();
       <a href={`${base}browse/title-${usc_title}/`}>Title {usc_title}</a> ·
       <a href={`${base}browse/title-${usc_title}/chapter-${chapter}/`}>Chapter {chapter} index</a>
     </nav>
-    <article data-pagefind-body>
+    <article data-pagefind-body={currentSourceUnavailable ? undefined : ''}>
       <header data-current-edition>
         <p data-pagefind-ignore>{classification} · Current through {current_through} · <a href={olrcUrl}>Official OLRC text</a></p>
         {currentSourceUnavailable && <h1>{classification}: {entry.data.title}</h1>}
@@ -271,6 +271,9 @@ const releaseDisplay = getCurrentReleaseDisplay();
       </div>
       <div
         id="current-statute-body"
+        data-statute-route={currentSourceUnavailable ? undefined : entry.id}
+        data-statute-edition={currentSourceUnavailable ? undefined : current_through}
+        data-statute-status={currentSourceUnavailable ? undefined : status}
         data-base={base}
         data-title={String(usc_title)}
         data-chapter={String(chapter)}

@@ -21,6 +21,7 @@ const fixture = JSON.parse(readFileSync(new URL(
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const pagefindBase = new URL('https://private-control.invalid/pagefind/');
 const archiveLimit = 16 * 1024 * 1024;
+const withdrawnSlug = 'title-18/chapter-47/section-1001';
 
 function run(cmd, args, cwd, env, { timeout = 12_000, maxBuffer = 512 * 1024, input } = {}) {
   try {
@@ -31,7 +32,7 @@ function run(cmd, args, cwd, env, { timeout = 12_000, maxBuffer = 512 * 1024, in
   }
 }
 
-function stageApp(web, env) {
+function stageApp(web, env, withdrawnMarkdown) {
   const paths = run('git', ['ls-files', '-z', '--', app], root, env).toString().split('\0').filter(Boolean);
   assert(paths.includes(`${app}/${route}`));
   assert(paths.length < 1_024);
@@ -40,7 +41,7 @@ function stageApp(web, env) {
     if (path === `${app}/content-data` || path.startsWith(`${app}/content-data/`)) continue;
     const rel = path.slice(app.length + 1);
     // The separate route-index endpoint requires pristine complete accepted data Git custody.
-    // It remains unchanged and outside this one-statute/private build scope.
+    // It remains unchanged and outside this two-route private regression scope.
     if (rel.startsWith('src/pages/') && rel !== route && rel !== 'src/pages/index.astro') continue;
     const input = join(root, path);
     const stat = lstatSync(input);
@@ -57,27 +58,15 @@ function stageApp(web, env) {
   for (const name of readdirSync(join(originalApp, 'node_modules'))) {
     if (!name.startsWith('.')) symlinkSync(join(originalApp, 'node_modules', name), join(modules, name));
   }
-  for (const folder of ['statutes/title-15/chapter-1', 'annotations', 'regulations', 'legislative']) {
+  for (const folder of [
+    'statutes/title-15/chapter-1', 'statutes/title-18/chapter-47', 'annotations', 'regulations', 'legislative',
+  ]) {
     mkdirSync(join(web, 'content-data', folder), { recursive: true });
   }
   // These are genuine historical bytes, never a receipt generated for the test.
   writeFileSync(join(web, receipt), fixture.receipt);
   writeFileSync(join(web, 'content-data/statutes/title-15/chapter-1/section-7.md'), fixture.markdown);
-}
-
-function stageReaderMarkers(web) {
-  const path = join(web, route);
-  const source = readFileSync(path, 'utf8');
-  const anchor = '        id="current-statute-body"\n';
-  const markers = [
-    '        data-statute-route={entry.id}',
-    '        data-statute-edition={current_through}',
-    '        data-statute-status={status}',
-  ].join('\n') + '\n';
-  assert.equal(source.split(anchor).length, 2, 'Unique existing public reader owner');
-  if (source.includes(anchor + markers)) return; // Tests the unchanged source when the port is already present.
-  assert(!/data-statute-(?:route|edition|status)=/.test(source), 'Do not override any existing identity markers');
-  writeFileSync(path, source.replace(anchor, anchor + markers));
+  writeFileSync(join(web, `content-data/statutes/${withdrawnSlug}.md`), withdrawnMarkdown);
 }
 
 function assertPagefindName(name) {
@@ -102,10 +91,13 @@ function archiveMember(bytes, name, cwd, env) {
   return run('tar', ['-xOf', '-', './' + name], cwd, env, { input: bytes });
 }
 
-async function checkSearch(archiveBytes, cwd, env) {
+async function checkSearch(archiveBytes, mixedArchiveBytes, cwd, env) {
   const asset = (name) => {
     assertPagefindName(name);
-    return archiveMember(archiveBytes, 'pagefind/' + name, cwd, env);
+    const path = 'pagefind/' + name;
+    const bytes = archiveMember(archiveBytes, path, cwd, env);
+    assert.deepEqual(bytes, archiveMember(mixedArchiveBytes, path, cwd, env), path);
+    return bytes;
   };
   const entry = JSON.parse(asset('pagefind-entry.json').toString());
   assert.equal(entry.version, '1.5.2');
@@ -130,6 +122,12 @@ async function checkSearch(archiveBytes, cwd, env) {
       assert.equal(hits.length, 1);
       assert.equal(hits[0].url, `/us-code-tracker/statute/${fixture.route.slug}/`);
       assert.match(hits[0].content, /corporations and associations existing under or authorized/);
+      const withheld = await pf.search('statements');
+      for (const row of withheld.results) {
+        const hit = await row.data();
+        assert(!new URL(hit.url, pagefindBase).pathname.replace(/\/$/, '').endsWith(`/statute/${withdrawnSlug}`),
+          'Withdrawn statute appeared in native search');
+      }
       assert.equal((await pf.search('prosecutorial')).results.length, 0);
       assert([...visited].some((name) => name.endsWith('.pf_fragment')));
     } finally {
@@ -161,7 +159,18 @@ test('native Pagefind cache-busts only the archive entry metadata', () => {
   ]) assert.throws(() => pagefindArchiveName(invalid), Error, invalid);
 });
 
-test.skipIf(process.platform !== 'linux')('accepted §7: real private public-reader build, archive readback and native search', async () => {
+function captureArchive(dist, web, env, excludes = []) {
+  const bytes = run('tar', ['--sort=name', '--dereference', '--hard-dereference', '-C', dist, '-cf', '-',
+    '--exclude=.git', '--exclude=.github', "--exclude=.[^/]*", ...excludes, '.'], web, env, { maxBuffer: archiveLimit });
+  assert(bytes.length > 0 && bytes.length <= archiveLimit, 'Bounded archive');
+  return bytes;
+}
+
+function tarPaths(bytes, web, env) {
+  return run('tar', ['-tf', '-'], web, env, { input: bytes }).toString().trimEnd().split('\n');
+}
+
+test.skipIf(process.platform !== 'linux')('accepted §7 and withdrawn §1001: one real Astro build and native search', async () => {
   const accepted = '7297bf86fe00c0f850e1da9df5af5a03383fea70';
   const exactReceiptSha = 'efdaa6eddae68d77634c5be8a5e7715ef7686c72f2cd00e805ee9e5df41a578d';
   const exactTextSha = '3b8447a9554bf31924908ca9484bf3dba516ce1a617e2eb9fba9fbae7ca3f308';
@@ -170,13 +179,17 @@ test.skipIf(process.platform !== 'linux')('accepted §7: real private public-rea
     .update(fixture.markdown).digest('hex'), '39be070c9b542111338759a9a67e780c3966b917');
   assert.equal(JSON.parse(fixture.receipt).acceptedDataCommitSha, accepted);
   assert.equal(fixture.route.textSha256, exactTextSha);
+  // Reuse the checked-in withheld body; this is the accepted Git blob, not a fabricated bad input.
+  const bodies = JSON.parse(readFileSync(join(originalApp, 'src/__tests__/fixtures/withdrawn-current-bodies.json'), 'utf8'));
+  const withdrawnMarkdown = "---\ntitle: \"Section 1001 - Statements or entries generally\"\nusc_title: 18\nusc_section: \"1001\"\nchapter: 47\ncurrent_through: \"PL 119-142\"\nclassification: \"18 U.S.C. § 1001\"\ngenerated_at: \"2026-11-23T21:25:44.028Z\"\nstatus: \"active\"\n---\n\n" + bodies['1001'] + '\n';
+  assert.equal(createHash('sha1').update(`blob ${Buffer.byteLength(withdrawnMarkdown)}\0`)
+    .update(withdrawnMarkdown).digest('hex'), 'a1ef0e13a56423c8509effe4807930de9ecce3f7');
   const scratch = mkdtempSync(join(tmpdir(), 'usct-ci-15usc7-'));
   const web = join(scratch, app);
   const env = { PATH: process.env.PATH, HOME: scratch, NODE_OPTIONS: '--max-old-space-size=2048', CI: '1',
     ASTRO_TELEMETRY_DISABLED: '1', npm_config_offline: 'true', GIT_OPTIONAL_LOCKS: '0' };
   try {
-    stageApp(web, env);
-    stageReaderMarkers(web);
+    stageApp(web, env, withdrawnMarkdown);
     run(process.execPath, [join(web, 'node_modules/astro/bin/astro.mjs'), 'build'], web, env, { timeout: 60_000 });
     run(process.execPath, [join(web, 'node_modules/pagefind/lib/runner/bin.cjs'), '--site', 'dist'], web, env);
     const dist = join(web, 'dist');
@@ -185,25 +198,41 @@ test.skipIf(process.platform !== 'linux')('accepted §7: real private public-rea
     const pathname = `statute/${fixture.route.slug}/index.html`;
     const actual = readFileSync(join(dist, pathname));
     assert.match(actual.toString(), /href="https:\/\/www\.govinfo\.gov\/link\/statute\/26\/210">26 Stat\. 210<\/a>/);
-    const artifact = join(scratch, 'control.tar');
-    // Hold the capped TAR bytes once. The verifier gets a private, exclusively created
-    // copy, while the digest and native search consume the captured bytes, never a reopened path.
-    const archiveBytes = run('tar', ['--sort=name', '--dereference', '--hard-dereference', '-C', dist, '-cf', '-',
-      '--exclude=.git', '--exclude=.github', "--exclude=.[^/]*", '.'], web, env, { maxBuffer: archiveLimit });
-    assert(archiveBytes.length > 0 && archiveBytes.length <= archiveLimit, 'Bounded archive');
-    writeFileSync(artifact, archiveBytes, { flag: 'wx', mode: 0o600 });
+    const withheldPath = `statute/${withdrawnSlug}/index.html`;
+    const withheldHTML = readFileSync(join(dist, withheldPath), 'utf8');
+    assert.match(withheldHTML, /<html\b[^>]*\bdata-pagefind-ignore="all"/);
+    assert.match(withheldHTML, /<section\b[^>]*\bdata-current-source-fallback(?=[\s=>])/);
+    assert.match(withheldHTML, /Current text temporarily unavailable/);
+    assert.doesNotMatch(withheldHTML, /\sdata-(?:statute-(?:route|edition|status)|pagefind-body)(?=[\s=>])/);
+    assert.doesNotMatch(withheldHTML, /falsifies, conceals, or covers up/);
+
+    // Same build, two captures. The complete mixed archive must fail the positive manifest.
+    // The separate proof archive removes only the withheld HTML, not any native search data.
+    const mixedArchiveBytes = captureArchive(dist, web, env);
+    const archiveBytes = captureArchive(dist, web, env, [`--exclude=./${withheldPath}`]);
+    const withheldMember = './' + withheldPath;
+    const mixedPaths = tarPaths(mixedArchiveBytes, web, env);
+    assert.equal(mixedPaths.filter((name) => name === withheldMember).length, 1);
+    assert.deepEqual(tarPaths(archiveBytes, web, env), mixedPaths.filter((name) => name !== withheldMember));
     assert.deepEqual(archiveMember(archiveBytes, pathname, web, env), actual);
+    assert.equal(archiveMember(mixedArchiveBytes, withheldPath, web, env).toString(), withheldHTML);
+    const artifact = join(scratch, 'accepted-control.tar');
+    const mixedArtifact = join(scratch, 'mixed-held-control.tar');
+    writeFileSync(artifact, archiveBytes, { flag: 'wx', mode: 0o600 });
+    writeFileSync(mixedArtifact, mixedArchiveBytes, { flag: 'wx', mode: 0o600 });
     const coverage = JSON.stringify({ schema: 'usct.reader-archive-coverage/v1', release: 'pl-119-142',
       dataCommit: accepted, receiptSha256: exactReceiptSha, pages: [{ slug: fixture.route.slug,
         edition: 'PL 119-142', status: 'active', textSha256: exactTextSha }] });
     const expectation = join(scratch, 'control.json');
     writeFileSync(expectation, coverage);
-    const result = JSON.parse(run('python3', ['-B', resolve(root, 'scripts/verify-reader-archive.py'),
-      artifact, expectation, '--expected-coverage-sha256', sha(coverage)], web, env).toString());
+    const verify = (tarPath) => run('python3', ['-B', resolve(root, 'scripts/verify-reader-archive.py'),
+      tarPath, expectation, '--expected-coverage-sha256', sha(coverage)], web, env);
+    assert.throws(() => verify(mixedArtifact), /unplanned or duplicate current-law page: 'statute\/title-18\/chapter-47\/section-1001\/index\.html'/);
+    const result = JSON.parse(verify(artifact).toString());
     assert.equal(result.currentPages, 1);
     assert.equal(result.dataCommit, accepted);
     assert.equal(result.archiveSha256, sha(archiveBytes));
-    await checkSearch(archiveBytes, web, env);
+    await checkSearch(archiveBytes, mixedArchiveBytes, web, env);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
