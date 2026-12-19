@@ -264,7 +264,7 @@ def parse_capsule(raw, expected, context, *, lettered=False, source_chapter=None
     for route, record in bodies.items():
         need(len(route) <= 120 and grammar.fullmatch(route) and type(record) is dict
              and record.get("route") == route and record.get("base") == BASE
-             and type(record.get("edition")) is str and re.fullmatch(r"pl-[1-9][0-9]*-[1-9][0-9]*", record["edition"]),
+             and type(record.get("edition")) is str and re.fullmatch(r"pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?", record["edition"]),
              "unapproved capsule route or edition")
         editions.add(record["edition"])
     need(len(editions) == 1, "mixed capsule editions")
@@ -549,7 +549,7 @@ def notes_input(path, cap):
     return raw
 
 
-def source_notes_lane(model):
+def source_notes_lane(model, *, derivation_sha256=None):
     def node(tag, attrs, children):
         return {"tag": tag, "attrs": attrs, "children": children}
 
@@ -558,6 +558,51 @@ def source_notes_lane(model):
         return {"text": value}
 
     notes = model["notes"]
+    if derivation_sha256 is not None:
+        raw = source_notes_model_wire(model)
+        title_input_pin(raw, derivation_sha256, 8 * 1024, "independent Derivation Notes model")
+        need(type(notes) is list and len(notes) == 1 and type(notes[0]) is dict
+             and notes[0].keys() == {"id", "topic", "publisherRole", "heading", "paragraph"},
+             "unsupported source Derivation wrapper")
+        derivation = notes[0]
+        need(derivation["topic"] == "derivation" and derivation["publisherRole"] is None
+             and type(derivation["heading"]) is dict and type(derivation["heading"].get("level")) is int
+             and derivation["heading"].get("strong") is False
+             and derivation["heading"] == {"level": 3, "text": "Derivation", "strong": False},
+             "unsupported source Derivation heading")
+        ids = [model["wrapper"], derivation["id"], model["owner"]]
+        need(all(type(i) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", i)
+                 for i in ids) and len(set(ids)) == 3, "invalid source Derivation identities")
+        paragraph = derivation["paragraph"]
+        need(type(paragraph) is list and len(paragraph) == 4 and all(type(a) is dict for a in paragraph),
+             "unsupported source Derivation paragraph")
+        act, comma, stat, end = paragraph
+        need(comma == {"kind": "text", "text": ", "} and end == {"kind": "text", "text": "."},
+             "unsupported source Derivation punctuation")
+        from datetime import date
+        n = r"[1-9][0-9]{0,7}"
+        patterns = (rf"/us/act/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})/ch{n}/s{n}", rf"/us/stat/{n}/{n}")
+        spans = []
+        for atom, pattern in zip((act, stat), patterns, strict=True):
+            value = atom.get("locator")
+            matched = re.fullmatch(pattern, value) if type(value) is str else None
+            need(atom.keys() == {"kind", "locator", "text"} and atom["kind"] == "locator" and matched
+                 and type(atom["text"]) is str and bool(atom["text"].strip()),
+                 "unsupported inert Derivation source locator")
+            if matched.lastindex:
+                try:
+                    valid_date = date.fromisoformat(matched[1]).isoformat() == matched[1]
+                except ValueError:
+                    valid_date = False
+                need(valid_date, "unsupported Derivation Act locator date")
+            spans.append(node("span", {"data-source-locator": value}, [text(atom["text"])]))
+        return node("div", {"data-editorial-lane": "notes", "data-pagefind-ignore": "all"}, [
+            node("section", {"aria-label": "Derivation", "id": ids[0]}, [
+                node("div", {"id": ids[1], "data-note-role": "derivation"}, [
+                    node("h3", {}, [text("Derivation")]),
+                    node("p", {}, [spans[0], text(comma["text"]), spans[1], text(end["text"])])])
+            ])
+        ])
     need(type(notes) is list and len(notes) == 2, "unsupported source Notes wrapper")
     heading, amend = notes
     keys = {"id", "topic", "publisherRole", "heading", "paragraph"}
@@ -672,6 +717,75 @@ def source_notes_lane(model):
 
 def admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model):
     return _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_model)
+
+
+ORDINARY_PAIRED_ROSTER = "usct.private-chapter-ordinary-paired-notes-roster/v1"
+ORDINARY_PAIRED_GRANTS = "usct.private-chapter-ordinary-paired-notes-grants/v1"
+
+def _ordinary_notes_wire_object(raw, fields, label):
+    # Source Notes wire preserves established publication key order.
+    try:
+        model = json.loads(raw)
+        valid = source_notes_model_wire(model) == raw
+    except (UnicodeError, ValueError, RecursionError):
+        raise Refused(f"invalid canonical {label}") from None
+    need(valid and type(model) is dict and model.keys() == set(fields.split()),
+         f"invalid canonical {label}")
+    return model
+
+def _admitted_ordinary_paired_chapter_notes(capsule, context, raw_receipt, expected_receipt,
+                                          roster_raw, expected_roster, model_entries):
+    """Explicit ordinary-only installation. Caller must independently hold roster and receipt pins."""
+    title_input_pin(roster_raw, expected_roster, 64 * 1024, "independent ordinary paired Notes roster")
+    roster = title_input_object(roster_raw, "schema capsuleSha256 contextSha256 inventorySha256 rows",
+                                "ordinary paired Notes roster")
+    need(roster["schema"] == ORDINARY_PAIRED_ROSTER
+         and capsule.get("schema") == CHAPTER_SCHEMA
+         and context.get("schema") == "usct.private-reader-chapter-authority/v2"
+         and roster["capsuleSha256"] == digest(wire(capsule))
+         and roster["contextSha256"] == capsule.get("contextSha256") == digest(wire(context))
+         and type(roster["inventorySha256"]) is str and SHA256.fullmatch(roster["inventorySha256"])
+         and "mixedOwnedNotes" not in capsule and "mixedOwnedNotes" not in context
+         and context.get("chapterNotes", False) is None and capsule["browse"].get("content", False) is None,
+         "ordinary paired Notes requires exact independent chapter scope and no outer Notes")
+    ordered = chapter_browse(capsule, context)
+    rows = roster["rows"]
+    need(type(rows) is list and type(model_entries) is list
+         and 1 <= len(ordered) == len(rows) == len(model_entries) <= 64,
+         "incomplete independent ordinary paired Notes collection")
+    models = {}
+    for entry in model_entries:
+        need(type(entry) is tuple and len(entry) == 2 and type(entry[0]) is str
+             and entry[0] in ordered and entry[0] not in models
+             and type(entry[1]) is bytes and 0 < len(entry[1]) <= 8 * 1024,
+             "duplicate or foreign ordinary paired Notes model")
+        models[entry[0]] = entry[1]
+    fields = {"mode", "route", "owner", "identifier", "wrapper", "sourceWrapperSlot",
+              "sourceModelSha256", "bodySha256"}
+    for row, owner in zip(rows, context["owners"], strict=True):
+        need(type(row) is dict and row.keys() == fields and row["mode"] == "ordinary"
+             and all(row[k] == owner[k] for k in ("route", "owner", "identifier", "bodySha256"))
+             and type(row["wrapper"]) is str and type(row["sourceWrapperSlot"]) is int,
+             "wrong ordered independent ordinary paired Notes row")
+        route = row["route"]
+        raw_model = models[route]
+        model = _ordinary_notes_wire_object(raw_model, "owner identifier edition memberSha256 chapterIdentifier chapterId titleId wrapper wrapperSlot notes",
+                                            "ordinary paired source Notes model")
+        need(row["sourceModelSha256"] == digest(raw_model)
+             and all(row[k] == model[k] for k in ("owner", "identifier", "wrapper"))
+             and type(model["wrapperSlot"]) is int and row["sourceWrapperSlot"] == model["wrapperSlot"],
+             "independent ordinary Notes model or slot differs")
+
+    title_input_pin(raw_receipt, expected_receipt, 64 * 1024, "independent ordinary source Notes receipt")
+    receipt = _ordinary_notes_wire_object(raw_receipt, "schema memberSha256 inventorySha256 title edition owners",
+                                 "ordinary source Notes receipt")
+    need(receipt["schema"] == "usct.owned-complete-ordered-notes/v1"
+         and receipt["inventorySha256"] == roster["inventorySha256"],
+         "ordinary source Notes receipt inventory differs")
+    # Reuse the exact ordinary validator and owned wrapper projection; no mixed side paths.
+    grants = {route: _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, models[route])
+              for route in ordered}
+    return {"schema": ORDINARY_PAIRED_GRANTS, "grants": grants}
 
 
 def _paired_notes_installation(capsule, context, raw_receipt, expected_receipt,
@@ -802,7 +916,7 @@ def _admitted_source_notes(capsule, context, raw_receipt, expected_receipt, raw_
     coords = ROUTE.fullmatch(route)
     need(coords and receipt["title"] == route.split("/")[1].removeprefix("title-")
          and type(model["wrapperSlot"]) is int and 0 <= model["wrapperSlot"] <= 63
-         and receipt["edition"] == model["edition"] == context["edition"].upper().replace("PL-", "PL ", 1)
+         and receipt["edition"] == model["edition"] == ("PL " + context["edition"].removeprefix("pl-"))
          and receipt["memberSha256"] == model["memberSha256"] == context["memberSha256"]
          and all(model[k] == context[k] for k in ("chapterIdentifier", "chapterId", "titleId"))
          and model["identifier"] == row["identifier"], "mismatched source Notes identity or ancestry")
@@ -1650,23 +1764,27 @@ def main():
             parent = scratch.lstat()
             need(parent.st_uid == os.geteuid() and stat.S_IMODE(parent.st_mode) == 0o700,
                  "prepare-only scratch must be owned and mode 0700")
+        if args.prepare_only or paired:
+            # Both chapter modes consume the same bounded, held-FD checkout snapshot.
             payloads = prepare_payloads(raw, grant)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
-        if args.prepare_only:
+        if payloads is not None:
             for relative, data in payloads.items():
                 put(stage, relative, data)
-            output = prepared_files(stage, payloads)
+            staged_inputs = prepared_files(stage, payloads)
+        if args.prepare_only:
             print(json.dumps({"schema": "usct.private-reader-chapter-input-stage/v1",
                               "privateDryOnly": True, "releaseEligible": False, "completeSite": False,
                               "rendered": False, "ownershipReceipt": False, "searchEligible": False,
                               "partition": capsule["partition"], "capsuleSha256": args.capsule_sha256,
-                              "contextSha256": args.context_sha256, "stage": str(stage), "files": output,
-                              "stageFilesSha256": digest(wire(output)),
+                              "contextSha256": args.context_sha256, "stage": str(stage), "files": staged_inputs,
+                              "stageFilesSha256": digest(wire(staged_inputs)),
                               "sourceNotesReceiptSha256": args.source_notes_receipt_sha256,
                               "sourceNotesModelSha256": digest(source_model)},
                              sort_keys=True))
         else:
-            paths_for(stage, raw, chapter=source is not None, source_notes=grant)
+            if payloads is None:
+                paths_for(stage, raw, chapter=source is not None, source_notes=grant)
             build(stage)
             output = read_dist(stage, capsule, paired_installation=grant if paired else None)
             print(json.dumps({"privateDryOnly": True, "releaseEligible": False, "completeSite": False,

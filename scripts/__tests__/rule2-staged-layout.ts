@@ -2,11 +2,29 @@ import { createHash } from 'node:crypto';
 
 // Used only by the isolated static test host, never by a maintained route/launcher.
 export function stagedRule2Layout(source: string): string {
-  if (createHash('sha256').update(source).digest('hex') !==
-      '8b1b20dd141b3a05ccbb7394d54d4fcb6e52d2d07b2efc2065bdb70037b11cb8') {
+  // These fixture transports are pinned to historical source bytes. Only the two
+  // exactly reviewed maintained guard changes may be reversed in this test host.
+  const historicalSha = '8b1b20dd141b3a05ccbb7394d54d4fcb6e52d2d07b2efc2065bdb70037b11cb8';
+  const reviewedSha = '644b2a40a196e82c5c8de111bcf0143a5d419be5919821c9290b606ad8bd317a';
+  const historicalEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*$';
+  const reviewedEdition = '^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$';
+  const reviewedRule27Sha = '42c73ac539438a31862930da29d1ebb2edaf1f752bce046090fdae63034b9372';
+  const historicalAppendixGate = "          || (!/^appendix\\/pl-[0-9]+-[0-9]+\\/title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key) && !decimal)) {";
+  const reviewedAppendixGate = "          || (!/^title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key.slice(('appendix/' + edition + '/').length)) && !decimal)) {";
+  const digest = (raw: string) => createHash('sha256').update(raw).digest('hex');
+  let staged = source;
+  if (digest(staged) === reviewedRule27Sha) {
+    if (staged.split(reviewedAppendixGate).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
+    staged = staged.replace(reviewedAppendixGate, () => historicalAppendixGate);
+    if (digest(staged) !== reviewedSha) throw new Error('Protected PrivateOwnerLayout drift');
+  }
+  if (digest(staged) === reviewedSha) {
+    if (staged.split(reviewedEdition).length !== 2) throw new Error('Protected PrivateOwnerLayout drift');
+    staged = staged.replace(reviewedEdition, () => historicalEdition);
+  }
+  if (createHash('sha256').update(staged).digest('hex') !== historicalSha) {
     throw new Error('Protected PrivateOwnerLayout drift');
   }
-  let staged = source;
   const once = (at: string, to: string) => {
     if (staged.split(at).length !== 2) throw new Error('Private Rule 2 layout boundary drift');
     staged = staged.replace(at, () => to);
@@ -50,5 +68,28 @@ export function stagedRule2Layout(source: string): string {
     "<article data-pagefind-body={sourceChapterSearchRequested ? '' : undefined}",
     "        data-pagefind-ignore={appendixOwnerProofRequested ? 'all' : undefined}",
   ].join('\n'));
+  return staged;
+}
+
+/** One current retained fixture; never a maintained app or generic edition grant. */
+export function stagedLatestRule2Layout(source: string): string {
+  let staged = stagedRule2Layout(source);
+  if (createHash('sha256').update(staged).digest('hex') !==
+      '2bc1d94eb2cfaa00a3c9404577c6bc383819fa29bdfcadacbae05e848e852cb1') {
+    throw new Error('Historical staged Rule 2 layout drift');
+  }
+  const once = (at: string, to: string) => {
+    if (staged.split(at).length !== 2) throw new Error('Latest Rule 2 staged layout boundary drift');
+    staged = staged.replace(at, () => to);
+  };
+  const edition = "if (!/^pl-[1-9][0-9]*-[1-9][0-9]*$/.test(edition)) throw new Error('Invalid candidate edition');";
+  const allowed = "const latestRule2Route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';\nconst latestRule2 = appendixOwnerProofRequested && edition === 'pl-119-162not155' && route === latestRule2Route\n  && selected?.identifier === '/us/usc/t18a/courtRules/Crim/rule2'\n  && selected?.memberSha256 === '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388';";
+  once(edition, allowed + '\n' + edition.replace('if (!', 'if (!latestRule2 && !'));
+  const bound = "          || (!/^appendix\\/pl-[0-9]+-[0-9]+\\/title-[a-z0-9]+\\/[a-z0-9-]+\\/rule-[a-z0-9-]+\\/$/.test(key) && !decimal)) {";
+  once(bound, bound.replace('&& !decimal))', '&& !decimal && !(latestRule2 && key === latestRule2Route)))'));
+  if (createHash('sha256').update(staged).digest('hex') !==
+      'f8edad73cccf6bd22f36c5564a355dc5f12075fa1f83d2894f107a499a9817d6') {
+    throw new Error('Latest staged Rule 2 layout drift');
+  }
   return staged;
 }

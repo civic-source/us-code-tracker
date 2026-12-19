@@ -1,0 +1,49 @@
+---
+import { createHash } from 'node:crypto';
+import PrivateOwnerLayout from '../../../../../../components/candidate/PrivateRule2TestOwnerLayout.astro';
+import raw from '../../../../../../inputs/latest-rule2-packet.json';
+import seal from '../../../../../../inputs/latest-rule2-seal.json';
+
+const route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';
+const edition = 'pl-119-162not155';
+const base = '/us-code-tracker/';
+const member = '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388';
+const identifier = '/us/usc/t18a/courtRules/Crim/rule2';
+const fail = () => { throw new Error('Latest private Rule 2 exact input held'); };
+const keys = (x: unknown, k: string) => !!x && typeof x === 'object' && !Array.isArray(x)
+  && Object.keys(x).sort().join(',') === k;
+const uuid = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+if (!keys(seal, 'contextOwner,creditId,expectedFieldsSha256,expectedTapeSha256,label,noteIds,notesWrapper,observationSha256,owner,packetBytes,packetSha256')
+    || seal.expectedFieldsSha256 !== '7f520fda2d6864ecc7dd92948e463f20b7870f2e818707a02851f9aa1821ab3c'
+    || seal.expectedTapeSha256 !== '943e50e1163c4e01b76b272ee5ccad246b094e97fb97d7dcb6304a9b81162bc3'
+    || !Array.isArray(seal.noteIds) || seal.noteIds.length !== 2
+    || ![seal.owner,seal.contextOwner,seal.creditId,seal.notesWrapper,...seal.noteIds].every(x => typeof x === 'string' && uuid.test(x))
+    || new Set([seal.owner,seal.contextOwner,seal.creditId,seal.notesWrapper,...seal.noteIds]).size !== 6
+    || typeof seal.label !== 'string' || seal.label.length < 1 || seal.label.length > 240
+    || !/^[0-9a-f]{64}$/.test(seal.observationSha256)
+    || !Number.isSafeInteger(seal.packetBytes) || seal.packetBytes <= 0 || seal.packetBytes > 16384
+    || typeof raw !== 'string' || Buffer.byteLength(raw) !== seal.packetBytes
+    || !/^[0-9a-f]{64}$/.test(seal.packetSha256)
+    || createHash('sha256').update(raw).digest('hex') !== seal.packetSha256) fail();
+const packet = JSON.parse(raw);
+if (!keys(packet, 'candidateOnly,content,releaseEligible,route,schema,source')
+    || packet.schema !== 'usct.private-latest-rule2-typed-diagnostic/v1'
+    || packet.candidateOnly !== true || packet.releaseEligible !== false
+    || packet.route !== route || !Array.isArray(packet.content) || packet.content.length !== 4) fail();
+const { source, content } = packet;
+if (!keys(source, 'contextOwner,creditId,edition,identifier,memberName,memberSha256,noteIds,notesWrapper,observationSha256,ordinal,publisherId')
+    || source.edition !== 'Online@119-162not155' || source.memberName !== 'usc18a.xml'
+    || source.publisherId !== seal.owner || source.identifier !== identifier
+    || source.memberSha256 !== member || !same(source.ordinal,[2,8,5,4])
+    || source.contextOwner !== seal.contextOwner || source.creditId !== seal.creditId
+    || source.notesWrapper !== seal.notesWrapper || !same(source.noteIds,seal.noteIds)
+    || source.observationSha256 !== seal.observationSha256) fail();
+const selected = Object.freeze({owner:source.publisherId, identifier:source.identifier, memberSha256:source.memberSha256,
+  role:'appendix-rule' as const, label:seal.label});
+const approvedRoutes = Object.freeze({ [route]: { ...selected, externalHrefs: [],
+  appendixContext: { kind: 'none' as const, family: 'criminal-procedure' as const, memberSha256: member } } });
+const sourceAppendixOwnerProof = Object.freeze({token: Symbol.for('usct.test-only-installed-appendix-owner/v1'),
+  route, edition, selected, approvedRoutes, content});
+---
+<PrivateOwnerLayout {route} {edition} {base} {selected} {approvedRoutes} {content} {sourceAppendixOwnerProof} />

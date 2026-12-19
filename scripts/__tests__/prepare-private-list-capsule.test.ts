@@ -561,3 +561,110 @@ test('preserves the public OLRC Title 9 Chapter 3 ownerless Notes model', () => 
   expect(out.stderr).toBe('');
   expect(out.stdout.trim()).toBe('public Title 9 Chapter 3 Notes model and five mutations; no routes or rendering');
 });
+
+test('paired chapter build only consumes the held-FD snapshot checked in the fresh private stage', () => {
+  const fixture = String.raw`
+import argparse, contextlib, io, json, runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+loaded=runpy.run_path(sys.argv[1])
+main=loaded["main"]
+g=main.__globals__
+def need(ok,why):
+    if not ok:
+        raise ValueError(why)
+
+# Only a CLI dispatch test. Neither the stub grant nor this fake stage is operational evidence.
+scratch=Path("/isolated-candidate-scratch")
+stage=scratch/"fixture-stage"
+route="statute/title-9/chapter-2/section-207/"
+source={}
+capsule={"mixedOwnedNotes":{"route":route},"partition":"fixture"}
+grant={"grants":{route:{"fixtureOnly":True}}}
+input_bytes=b"fixture"
+argv=SimpleNamespace(source_notes_receipt=Path("held-receipt"),source_notes_receipt_sha256="receipt",
+    source_notes_model=None,paired_notes_roster=Path("held-roster"),paired_notes_roster_sha256="roster",
+    paired_notes_models=Path("held-models"),chapter_context=Path("held-context"),
+    context_sha256="context",capsule_sha256="capsule",lettered_title27=False,prepare_only=False,scratch_dir=scratch)
+paths={
+    "src/components/ReaderStatuteBody.astro":"apps/web/src/components/ReaderStatuteBody.astro",
+    "src/components/candidate/PrivateOwnerLayout.astro":"apps/web/src/components/candidate/PrivateOwnerLayout.astro",
+    "src/components/candidate/ContentNodes.astro":"apps/web/src/components/candidate/ContentNodes.astro",
+    "src/pages/statute/[...slug].astro":"scripts/private-reader-capsule-route.astro",
+    "src/components/candidate/PrivateBrowseLayout.astro":"apps/web/src/components/candidate/PrivateBrowseLayout.astro",
+    "src/pages/browse/[...slug].astro":"scripts/private-reader-capsule-browse-route.astro",
+}
+def replay(fail=None):
+    events=[]
+    sealed={}
+    written={}
+    def capture(expected,checkout):
+        events.append("held-fd")
+        need(dict(checkout)==paths and len(checkout)==len(paths),"wrong exact paired source roster")
+        need(expected["src/inputs/capsule.json"]==input_bytes
+             and expected["src/inputs/source-notes-grant.json"]==g["wire"](grant),"paired detached inputs changed")
+        if fail=="hold":
+            raise g["Refused"]("test held-FD preflight refused")
+        sealed.update(expected)
+        sealed.update((out,("held "+src).encode()) for out,src in checkout)
+        return sealed.copy()
+    def allocate(**kwargs):
+        need(kwargs.get("dir")==scratch,"wrong stage parent")
+        events.append("allocate")
+        return str(stage)
+    def put(root,relative,data):
+        need(root==stage and relative not in written,"duplicate or foreign write")
+        written[relative]=data
+    def readback(root,payloads):
+        events.append("check")
+        need(root==stage and written==payloads==sealed,"stage did not consume captured bytes")
+        if fail=="readback":
+            raise g["Refused"]("test captured-stage readback refused")
+    def build(root):
+        need(root==stage and written==sealed,"build saw altered input")
+        events.append("build")
+    def dist(root,data,*,paired_installation):
+        need(root==stage and data is capsule and paired_installation is grant,"paired readback scope changed")
+        events.append("read")
+        return {"private-fixture":{"sha256":"fixture"}}
+    def forbidden(*_,**__):
+        raise AssertionError("paired non-prepare reached unchecked checkout reads")
+    models=g["wire"]({"schema":"usct.private-chapter-paired-notes-models/v1",
+        "entries":[{"route":route,"model":"fixture"}]})
+    out,err=io.StringIO(),io.StringIO()
+    replacements={"chapter_context":lambda *_:source,"parse_capsule":lambda *_,**__:capsule,
+        "_paired_notes_installation":lambda *_:grant,"require_chapter_role_grant":lambda *_:None,
+        "notes_input":lambda p,_:models if p==argv.paired_notes_models else b"fixture",
+        "snapshot_checkout_payloads":capture,"put":put,"prepared_files":readback,
+        "paths_for":forbidden,"build":build,"read_dist":dist}
+    with patch.dict(g,replacements), patch.object(argparse.ArgumentParser,"parse_args",return_value=argv), \
+            patch.object(Path,"resolve",lambda p,strict=False:p), \
+            patch.object(Path,"lstat",return_value=SimpleNamespace(st_mode=0o40700,st_uid=g["os"].geteuid())), \
+            patch.object(Path,"is_dir",return_value=True), patch.object(g["tempfile"],"mkdtemp",side_effect=allocate), \
+            patch.object(g["shutil"],"rmtree",side_effect=lambda p:events.append("cleanup")), \
+            patch.object(sys,"stdin",SimpleNamespace(buffer=io.BytesIO(input_bytes))), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status=main()
+    return status,events,out.getvalue(),err.getvalue()
+
+ok,order,out,err=replay()
+need(ok==0 and not err and order==["held-fd","allocate","check","build","read"],"wrong paired capture order")
+report=json.loads(out)
+need(report["privateDryOnly"] is True and report["releaseEligible"] is False and report["completeSite"] is False,
+     "paired diagnostic accidentally gained eligibility")
+for mode,expected in (("hold",["held-fd"]),("readback",["held-fd","allocate","check","cleanup"])):
+    status,order,out,err=replay(mode)
+    need(status==1 and order==expected and not out and "refused" in err,"unsafe fail-open capture or stage")
+print("paired modes: held-FD before allocate, captured stage rechecked before build, two refusals; no launches")
+`;
+  const launcher = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const run = spawnSync('python3', ['-I', '-S', '-BO', '-c', fixture, launcher], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 16384,
+  });
+  expect(run.error).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stderr).toBe('');
+  expect(run.stdout.trim()).toBe('paired modes: held-FD before allocate, captured stage rechecked before build, two refusals; no launches');
+});

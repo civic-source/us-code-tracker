@@ -208,19 +208,21 @@ export function recordReleaseLedgerOutcome(
         ? 'partial'
         : 'failed';
 
+  const tagName = meta?.tagName ?? existing?.tagName;
+  const commitSha = meta?.commitSha ?? existing?.commitSha;
+  const manifestHash = meta?.manifestHash ?? existing?.manifestHash;
+  const revision = meta?.revision ?? existing?.revision;
+  const supersedesTag = meta?.supersedesTag ?? existing?.supersedesTag;
+
   const entry: ReleaseLedgerEntry = {
     releaseKey: key,
     label: rp.label,
     status,
-    ...(meta?.tagName ?? existing?.tagName ? { tagName: meta?.tagName ?? existing?.tagName } : {}),
-    ...(meta?.commitSha ?? existing?.commitSha ? { commitSha: meta?.commitSha ?? existing?.commitSha } : {}),
-    ...(meta?.manifestHash ?? existing?.manifestHash
-      ? { manifestHash: meta?.manifestHash ?? existing?.manifestHash }
-      : {}),
-    ...(meta?.revision ?? existing?.revision ? { revision: meta?.revision ?? existing?.revision } : {}),
-    ...(meta?.supersedesTag ?? existing?.supersedesTag
-      ? { supersedesTag: meta?.supersedesTag ?? existing?.supersedesTag }
-      : {}),
+    ...(tagName ? { tagName } : {}),
+    ...(commitSha ? { commitSha } : {}),
+    ...(manifestHash ? { manifestHash } : {}),
+    ...(revision ? { revision } : {}),
+    ...(supersedesTag ? { supersedesTag } : {}),
     titleOutcomes: mergedOutcomes,
     failedTitles,
     updatedAt: meta?.nowIso ?? new Date().toISOString(),

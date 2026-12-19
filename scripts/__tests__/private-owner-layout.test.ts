@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { adaptIssuedForests, renderSingleUndatedActCredit } from '../../packages/transformer/src/candidate-private-list-forest.js';
 import { projectCourtRuleWithCandidateBookmarks } from '../../packages/transformer/src/candidate-court-rule-bookmarks.js';
 import { projectPinnedAppendixInertRefParagraphs } from '../../packages/transformer/src/candidate-appendix-inert-ref-paragraphs.js';
 import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned-appendix.js';
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
 import { canRunChapterNative, runChapterNative } from './ch3-50a-native-launch.js';
-import { stagedRule2Layout } from './rule2-staged-layout.js';
+import { stagedLatestRule2Layout, stagedRule2Layout } from './rule2-staged-layout.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = readFileSync(new URL('src/components/candidate/PrivateOwnerLayout.astro', web), 'utf8');
@@ -105,6 +106,15 @@ function routeLinker(route, inputs, layoutPath, exactAliases=false) {
    return {rendered,paths};
  };
 }
+async function privateBrowseModule(source) {
+ const layout=await transform(source,{filename:'PrivateBrowseLayout.astro',internalURL});
+ if (layout.diagnostics?.length || !empty.test(layout.code)
+     || (layout.code.match(/^import [^\n]+/gm) ?? []).length!==1
+     || !layout.code.includes('from "'+internalURL+'";')) {
+   throw Error('Unexpected private browse component metadata or import');
+ }
+ return asModule(strip(layout.code,empty));
+}
 if (a.routeFixture) {
  const { routeSource, capsule, grants, envelope, datedRoute, publicChapterOnly, positiveChapterSearch } = a.routeFixture;
  if (positiveChapterSearch && !publicChapterOnly) throw Error('Search test requires the exact public chapter witness');
@@ -136,17 +146,12 @@ if (a.routeFixture) {
  }
  if (publicChapterOnly) {
    const browseLayoutPath='../../components/candidate/PrivateBrowseLayout.astro';
-   const browseLayout=await transform(a.browseLayoutSource,{filename:'PrivateBrowseLayout.astro',internalURL});
-   if (browseLayout.diagnostics?.length || !empty.test(browseLayout.code)
-       || (browseLayout.code.match(/^import [^\n]+/gm) ?? []).length!==1
-       || !browseLayout.code.includes('from "'+internalURL+'";')) {
-     throw Error('Unexpected private browse component metadata or import');
-   }
+   const browseModule=await privateBrowseModule(a.browseLayoutSource);
    const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
    const browseLinker=routeLinker(browseRoute,
      new Map([[browseLayoutPath,'PrivateBrowseLayout'],[capsulePath,'capsule']]),browseLayoutPath,true);
    const {rendered,paths}=await browseLinker(new Map([
-     [browseLayoutPath,asModule(strip(browseLayout.code,empty))],[capsulePath,capsuleModule]]));
+     [browseLayoutPath,browseModule],[capsulePath,capsuleModule]]));
    if (paths.length!==1 || Object.keys(paths[0].params).join()!=='slug'
        || paths[0].params.slug!=='title-9/chapter-3'
        || Object.keys(paths[0].props).join()!=='browse'
@@ -159,7 +164,95 @@ if (a.routeFixture) {
    catch(e){out.push({error:brief(e)});}
  }
 }
-console.log(JSON.stringify(out));
+if (a.browseCases) {
+ const {default: Browse}=await import(await privateBrowseModule(a.browseLayoutSource));
+ for (const props of a.browseCases) {
+   try {out.push({html:await c.renderToString(Browse,{props,partial:false,
+                  request:new Request('https://candidate.invalid'+props.base+props.route)})});}
+   catch(e){out.push({error:brief(e)});}
+ }
+}
+if (a.editorialFragments) {
+ const {default:ContentNodes}=await import(slotUrl);
+ for (const content of a.editorialFragments) {
+   out.push({html:await c.renderToString(ContentNodes,{props:{content},partial:true})});
+ }
+}
+if (a.ordinaryChapterFixture) {
+ const { routeSource, capsule, installation } = a.ordinaryChapterFixture;
+ const sha = x => createHash('sha256').update(x,'utf8').digest('hex');
+ if (sha(routeSource)!=='2b7a9ff95d202aca2dff847d6b0a15fd3b3cf4ea2dfb396cd5fef00f2eaa04ca'
+     || sha(JSON.stringify(capsule))!=='d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd'
+     || sha(JSON.stringify(installation))!=='53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab') {
+   throw Error('Chapter 4 test-only route, prepared capsule or derived installation differs');
+ }
+ const dormant='function requiredOrdinaryContext(): string | null { return null; }';
+ const selected='function requiredOrdinaryContext(): string | null { return "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"; }';
+ if (routeSource.split(dormant).length!==2) throw Error('Chapter 4 test selector is not unique');
+ const selectedSource=routeSource.replace(dormant,selected);
+ if (sha(selectedSource)!=='d802ef53dc7cabb20d517b228b8ee2dee7202314c1b8a8df93f4dcbfb50f37db') {
+   throw Error('Chapter 4 selected test route differs');
+ }
+ const routes=['statute/title-9/chapter-4/section-401/','statute/title-9/chapter-4/section-402/'];
+ const browsePath='browse/title-9/chapter-4/';
+ const layoutPath='../../components/candidate/PrivateOwnerLayout.astro';
+ const capsulePath='../../inputs/capsule.json';
+ const notesPath='../../inputs/source-notes-grant.json';
+ const browseLayoutPath='../../components/candidate/PrivateBrowseLayout.astro';
+ const inputs=new Map([[layoutPath,'PrivateOwnerLayout'],[capsulePath,'capsule'],[notesPath,'stagedNotes']]);
+ const capsuleModule=asModule('export default '+JSON.stringify(capsule)+';');
+ const staged=src=>transform(src,{filename:'private-reader-capsule-route.astro',internalURL});
+ const selectedLinker=routeLinker(await staged(selectedSource),inputs,layoutPath,true);
+ const dormantLinker=routeLinker(await staged(routeSource),inputs,layoutPath,true);
+ const got={}, negatives=[];
+ const render=async (linker,map,reason=null)=>{
+   const {rendered,paths}=await linker(new Map([[layoutPath,asModule(code)],[capsulePath,capsuleModule],
+       [notesPath,asModule('export default '+JSON.stringify(map)+';')]]));
+   if (paths.length!==routes.length || paths.some(({props,params},i)=>
+       params.slug!==routes[i].slice('statute/'.length,-1)
+       || props.input.route!==routes[i] || JSON.stringify(props.input)!==JSON.stringify(capsule.bodies[routes[i]]))) {
+     throw Error('Chapter 4 staged statute paths differ');
+   }
+   for (const {props} of reason ? paths.slice(0,1) : paths) {
+     const route=props.input.route;
+     let html;
+     try {html=await c.renderToString(rendered.default,{props,partial:false,
+                 request:new Request('https://candidate.invalid'+props.input.base+route)});}
+     catch(e) {
+       if (!reason || brief(e)!==reason) throw Error('Chapter 4 staged statute: '+brief(e));
+       negatives.push(brief(e)); continue;
+     }
+     if (reason) throw Error('Chapter 4 wrong staged map unexpectedly rendered');
+     got[route]=html;
+   }
+ };
+ await render(selectedLinker,installation);
+ const wrongRole=structuredClone(installation);
+ wrongRole.grants[routes[0]].profile='chapter-owned-mixed-notes-v1';
+ const wrongOwner=structuredClone(installation);
+ wrongOwner.grants[routes[0]]=wrongOwner.grants[routes[1]];
+ await render(selectedLinker,wrongRole,'Required independent ordinary paired Notes roster differs');
+ await render(selectedLinker,wrongOwner,'Required independent ordinary paired Notes roster differs');
+ await render(selectedLinker,null,'Required independent ordinary paired Notes proof differs');
+ await render(dormantLinker,installation,'Required independent ordinary paired Notes proof differs');
+ if (sha(a.browseLayoutSource)!=='2e77eb690cedf65789657889ac9f12737d8235fdfa131f7253fc43be3d8a6cff') throw Error('Chapter 4 checked-in browse layout differs');
+ const browseModule=await privateBrowseModule(a.browseLayoutSource);
+ const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
+ const browseLinker=routeLinker(browseRoute,new Map([[browseLayoutPath,'PrivateBrowseLayout'],
+   [capsulePath,'capsule']]),browseLayoutPath,true);
+ const {rendered,paths}=await browseLinker(new Map([[browseLayoutPath,browseModule],[capsulePath,capsuleModule]]));
+ if (paths.length!==1 || paths[0].params.slug!=='title-9/chapter-4'
+     || paths[0].props.browse.route!==browsePath
+     || JSON.stringify(paths[0].props.browse)!==JSON.stringify(capsule.browse)) {
+   throw Error('Chapter 4 staged browse path differs');
+ }
+ const {props}=paths[0];
+ got[browsePath]=await c.renderToString(rendered.default,{props,partial:false,
+     request:new Request('https://candidate.invalid'+props.browse.base+browsePath)});
+ console.log(JSON.stringify({got,negatives}));
+} else {
+ console.log(JSON.stringify(out));
+}
 `;
 
 const base = '/us-code-tracker/';
@@ -615,17 +708,21 @@ function title27CapsuleFixture() {
 
 it('keeps numeric and opted-in literal Title 27 lettered layout modes disjoint', () => {
   const { literal, numeric, lettered, regular, malformedRoutes, mutations } = title27CapsuleFixture();
+  const currentEdition = 'pl-119-162not155';
+  const current = { ...regular, edition: currentEdition, navigation: { ...regular.navigation, edition: currentEdition } };
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
     encoding: 'utf8', timeout: 4500,
-    input: JSON.stringify({ source, frameSource, slotSource, cases: [lettered, regular, ...mutations],
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [lettered, regular, current, { ...current, edition: 'pl-119-162not0155' }, ...mutations],
       web: fileURLToPath(new URL('package.json', web)) }),
   });
   if (result.error) throw result.error;
   expect(result.status, result.stderr).toBe(0);
-  const [a, b, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  const [a, b, latest, malformedEdition, ...red] = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
   expect(a?.html).toContain(`data-served-path="${base}${literal}"`);
   expect(b?.html).toContain(`data-served-path="${base}${numeric}"`);
   expect(a?.html).toContain('data-title="27" data-chapter="8"');
+  expect(latest?.html).toContain('name="candidate-edition" content="pl-119-162not155"');
+  expect(malformedEdition?.error).toBe('Invalid candidate edition');
   const badLetter = 'Reader frame requires an admitted literal lettered statute';
   const badNumeric = 'Reader frame requires an admitted numeric capsule statute';
   expect(red.map(x => x.error)).toEqual([
@@ -639,6 +736,10 @@ const title27CliCases = ((): Array<[string, string, string, unknown, boolean, Re
   const schemas = ['usct.private-reader-shard-capsule/v1', 'usct.private-reader-lettered-capsule/v1'] as const;
   return [
     ['numeric schema default', schemas[0], numeric, regular, false, /inaccessible private input/],
+    ['numeric scope with exact OLRC exclusion', schemas[0], numeric, { ...regular, edition: 'pl-119-162not155' },
+      false, /inaccessible private input/],
+    ['numeric scope with malformed OLRC exclusion', schemas[0], numeric, { ...regular, edition: 'pl-119-162not0155' },
+      false, /unapproved capsule route or edition/],
     ['literal schema opted in', schemas[1], literal, lettered, true, /inaccessible private input/],
     ['numeric schema with opt-in', schemas[0], numeric, regular, true, /not an admitted dry capsule/],
     ['literal schema without opt-in', schemas[1], literal, lettered, false, /not an admitted dry capsule/],
@@ -780,6 +881,207 @@ it('renders the installed v2 dated owner with the exact direct TIME and followin
   expect(refused?.error).toBe('Required independent dated heading roster differs');
 }, 12_000);
 
+const ch1EditorialOracle = String.raw`
+import hashlib,json,runpy,sys
+from html.parser import HTMLParser
+g=runpy.run_path(sys.argv[1])
+raw=sys.stdin.buffer.read(24*1024+1)
+need=g["need"]
+need(0<len(raw)<=24*1024,"oversize private Editorial fixture")
+x=json.loads(raw)
+f=x["fixture"].encode()
+need(hashlib.sha256(f).hexdigest()=="f23f7dfed4e617c9095b803353cd0094bd24bbf7c11f21fface027c05f9bf9fb","independent Editorial fixture differs")
+v=json.loads(f)
+need(v["candidateOnly"] is True and v["releaseEligible"] is False and v["stageEligible"] is False
+     and v["edition"]=="PL 119-162not155","noncandidate Editorial fixture")
+notes=[]; negatives=0
+for row in v["rows"]:
+    m=row["notes"]
+    need(m["owner"]==row["owner"] and m["identifier"]==row["identifier"] and m["edition"]==v["edition"]
+         and m["memberSha256"]==v["memberSha256"],"independently pinned Derivation owner differs")
+    notes.append(g["source_notes_lane"](m,derivation_sha256=row["notesSha"]))
+    for mode in ("default","foreign-owner","extra-wrapper"):
+        altered=json.loads(json.dumps(m))
+        if mode=="foreign-owner": altered["owner"]=v["rows"][-1 if row!=v["rows"][-1] else 0]["owner"]
+        if mode=="extra-wrapper": altered["notes"].append(altered["notes"][0])
+        try:
+            g["source_notes_lane"](altered,**({} if mode=="default" else {"derivation_sha256":row["notesSha"]}))
+        except g["Refused"] as exc:
+            expected="unsupported source Notes wrapper" if mode=="default" else "independent Derivation Notes model byte envelope or independent pin mismatch"
+            need(str(exc)==expected,"unexpected Derivation negative")
+            negatives+=1
+        else: raise AssertionError("unexpected Derivation acceptance")
+control=g["source_notes_lane"](v["control"]["notes"])
+need(g["digest"](g["wire"](control))==v["control"]["expectedLaneSha"],"existing statutory Notes changed")
+if "html" not in x:
+    print(json.dumps({"notes":notes,"control":control,"negatives":negatives},ensure_ascii=False))
+    raise SystemExit(0)
+
+class Fragment(HTMLParser):
+    def __init__(self,html):
+        super().__init__(convert_charrefs=True);self.events=[];self.stack=[]
+        self.feed(html);self.close();need(not self.stack,"unbalanced Editorial fragment")
+    def handle_starttag(self,t,a):
+        attrs=dict(a)
+        need(len(attrs)==len(a) and t in {"div","section","h2","h3","h4","b","p","span","time"}
+             and not {"href","data-pagefind-body"} & attrs.keys(),"active or unexpected Editorial fragment element")
+        self.stack.append(t);self.events.append(("start",t,attrs))
+    def handle_endtag(self,t):
+        need(bool(self.stack) and self.stack.pop()==t,"noncanonical Editorial fragment end")
+        self.events.append(("end",t))
+    def handle_data(self,x):self.events.append(("text",x))
+    def reject(self,*_):raise AssertionError("unexpected Editorial fragment token")
+    handle_startendtag=handle_comment=handle_decl=handle_pi=unknown_decl=reject
+
+def emit(tag,attrs,children):
+    return [("start",tag,attrs),*children,("end",tag)]
+def native_atoms(atoms):
+    out=[]
+    for a in atoms:
+        if a["kind"]=="text":out.append(("text",a["text"]))
+        elif a["kind"]=="date":out.extend(emit("time",{"datetime":a["date"]},[("text",a["text"])]))
+        else:
+            need(a["kind"] in ("locator","inert-locator"),"unsupported independently observed source atom")
+            out.extend(emit("span",{"data-source-locator":a["locator"]},[("text",a["text"])]))
+    return out
+def credit_events(credit):
+    return emit("div",{"id":credit["id"],"data-editorial-lane":"credit","data-pagefind-ignore":"all"},
+                emit("h2",{"id":"source-credit"},[("text","Source Credit")])+emit("p",{},native_atoms(credit["atoms"])))
+def derivation_events(m):
+    d,=m["notes"]
+    return emit("div",{"data-editorial-lane":"notes","data-pagefind-ignore":"all"},
+                emit("section",{"aria-label":d["heading"]["text"],"id":m["wrapper"]},
+                     emit("div",{"id":d["id"],"data-note-role":d["topic"]},
+                          emit("h3",{},[("text",d["heading"]["text"])])+emit("p",{},native_atoms(d["paragraph"])))))
+for row,html in zip(v["rows"],x["html"][:-1],strict=True):
+    expected=credit_events(row["credit"])+derivation_events(row["notes"])
+    need(Fragment(html).events==expected,"exact ACT Credit and Derivation editorial sequence differs")
+# Compare the entire unchanged control, not just its dated Credit prefix.
+# The statutory AST was independently pin-checked before render.
+control_html=Fragment(x["html"][-1]).events
+dated=credit_events(v["control"]["credit"])
+need(control_html==dated+g["typed_dom_events"](control),"existing dated Credit or statutory Notes physical events changed")
+need(len(x["html"])==len(v["rows"])+1,"wrong Editorial fragment count")
+print("three exact private ACT/Derivation fragments; one unchanged dated/statutory control; no release")
+`;
+
+it('preserves independently pinned undated ACT Credit and single Derivation Notes as inert fragments', () => {
+  const fixture = readFileSync(new URL('./fixtures/genuine-olrc/title9-act-derivation-public-test-only.json', import.meta.url), 'utf8');
+  expect(createHash('sha256').update(fixture).digest('hex')).toBe('f23f7dfed4e617c9095b803353cd0094bd24bbf7c11f21fface027c05f9bf9fb');
+  const v = JSON.parse(fixture) as { memberSha256: string; rows: Array<{
+    credit: Parameters<typeof renderSingleUndatedActCredit>[0]; creditSha: string;
+  }>; control: { credit: { id: string; atoms: Array<{ kind: string; text: string; date?: string; locator?: string }> };
+    notes: { owner: string; identifier: string }; titleId: string; chapterId: string } };
+  const verifier = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const oracle = (message: object) => spawnSync('python3', ['-I', '-S', '-BO', '-c', ch1EditorialOracle, verifier], {
+    input: JSON.stringify(message), encoding: 'utf8', timeout: 4000, maxBuffer: 24 * 1024,
+  });
+  const prepared = oracle({ fixture });
+  if (prepared.error) throw prepared.error;
+  expect(prepared.status, prepared.stderr.slice(-500)).toBe(0);
+  const { notes, control, negatives } = JSON.parse(prepared.stdout) as { notes: unknown[]; control: unknown; negatives: number };
+  expect(negatives).toBe(9);
+  const editorial = v.rows.map((row, i) => {
+    const wrong = structuredClone(row.credit);
+    const act = wrong.atoms[1];
+    if (act?.kind !== 'inert-locator') throw Error('missing original ACT role');
+    act.locator = act.locator.replace('1947-07-30', '1947-07-31');
+    expect(() => renderSingleUndatedActCredit(wrong, row.creditSha)).toThrow('Independent undated Act Credit pin');
+    return [renderSingleUndatedActCredit(row.credit, row.creditSha), notes[i]];
+  });
+  const { control: dated } = v;
+  const ancestry: [['title', string, string], ['chapter', string, string]] =
+    [['title', '/us/usc/t9', dated.titleId], ['chapter', '/us/usc/t9/ch4', dated.chapterId]];
+  const controlModel = {
+    owner: dated.notes.owner, identifier: dated.notes.identifier, ancestors: ancestry, number: '§ 402.', heading: ' No validity or enforceability',
+    creditId: dated.credit.id, credit: dated.credit.atoms.map(a => a.kind === 'date'
+      ? { kind: 'date', iso: a.date, text: a.text } : a.kind === 'inert-locator'
+      ? { kind: 'locator', locator: a.locator, text: a.text } : a),
+    // Structural test stub, not §402 law; only the fixed dated Credit child is rendered here.
+    blocks: [{ kind: 'paragraph', runs: [{ kind: 'text', text: 'Dated Credit control only.' }] }],
+  };
+  const model = Buffer.from(JSON.stringify([controlModel]), 'utf8');
+  const [legacy] = adaptIssuedForests(model, { modelSha256: createHash('sha256').update(model).digest('hex'),
+    memberSha256: v.memberSha256, positions: [{ owner: dated.notes.owner, identifier: dated.notes.identifier,
+      route: 'statute/title-9/chapter-4/section-402/', ancestors: ancestry }] });
+  const credit = legacy?.content.at(-1);
+  if (!credit) throw Error('missing unchanged dated Credit control');
+  editorial.push([credit, control]);
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 24 * 1024, input: JSON.stringify({
+      source, frameSource, slotSource, cases: [], editorialFragments: editorial, web: fileURLToPath(new URL('package.json', web)),
+    }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const html = (JSON.parse(rendered.stdout) as Array<{ html: string }>).map(row => row.html);
+  const checked = oracle({ fixture, html });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('three exact private ACT/Derivation fragments; one unchanged dated/statutory control; no release');
+}, 14_000);
+
+it('readbacks the exact three ordinary-only public Chapter 4 fixture routes', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch4-ordinary-public-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--public-ch4-container-inputs', witness], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 24 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr.slice(-500)).toBe(0);
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 24 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      ordinaryChapterFixture: { ...JSON.parse(prep.stdout), routeSource }, web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const checked = spawnSync('python3', [...args, '--public-ch4-container-readback', witness], {
+    encoding: 'utf8', timeout: 2500, maxBuffer: 24 * 1024, input: rendered.stdout,
+  });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('three private Chapter 4 Container pages; four exact route refusals; no release');
+}, 14_000);
+
+
+it('replays the exact current Chapter 3 public-source parity delta in private Astro', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-current-source-parity-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--current-ch3-container-inputs', witness], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 96 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr.slice(-500)).toBe(0);
+  const admitted = JSON.parse(prep.stdout) as { capsule: { bodies: Record<string, unknown> }; envelope: {
+    grants: Record<string, unknown>;
+  }; datedRoute: string };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      routeFixture: { ...admitted, grants: admitted.envelope.grants, routeSource, publicChapterOnly: true },
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const checked = spawnSync('python3', [...args, '--current-ch3-container-readback', witness], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, input: rendered.stdout,
+  });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('eight current private Chapter 3 pages; fourteen reciprocal links; no unapproved search roots; no release');
+}, 16_000);
+
 it('readbacks the exact eight staged public Chapter 3 routes through Astro Container', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
@@ -824,6 +1126,54 @@ it('readbacks the exact eight staged public Chapter 3 routes through Astro Conta
   expect(check.status, check.stderr).toBe(0);
   expect(check.stdout.trim()).toBe('eight public Chapter 3 Astro Container routes; 7 owner backlinks and 7 ordered browse links; unapproved search marker rejected; no release');
 }, 14_000);
+
+it('renders private browse exclusion editions without weakening exact edition authority', () => {
+  // Shape-only props for the layout boundary, not a source, stage or release authority.
+  const route = 'browse/title-9/chapter-2/';
+  const section = 'statute/title-9/chapter-2/section-207/';
+  const routes = {
+    [route]: { role: 'browse-chapter', label: 'Fixture chapter', heading: 'Fixture chapter',
+      links: [section], notesId: null, notes: 'none' },
+    [section]: { role: 'statute', label: 'Fixture section' },
+  };
+  const make = (edition: string, approvedEdition = edition) => ({
+    base, edition, route, content: null,
+    approved: { edition: approvedEdition, memberSha256: 'a'.repeat(64), routes },
+  });
+  const current = 'pl-119-162not155';
+  const multiple = 'pl-119-162not155and153';
+  const valid = [edition, current, multiple];
+  const missing = make(current);
+  const browseCases = [...valid.map(value => make(value)),
+    make('pl-119-162not0155'), make('pl-119-162NOT155'), make('pl-119-162not155and'),
+    make(current, 'pl-119-162not154'),
+    { ...missing, approved: { ...missing.approved, routes: { [section]: routes[section] } } },
+  ];
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500, maxBuffer: 64 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, cases: [], browseCases,
+      browseLayoutSource: readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8'),
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (result.error) throw result.error;
+  expect(result.status, result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout) as Array<{ html?: string; error?: string }>;
+  expect(output).toHaveLength(browseCases.length);
+  const legacyMarker = 'name="candidate-edition" content="' + edition + '"';
+  for (const [index, value] of valid.entries()) {
+    const rendered = output[index]!;
+    const marker = 'name="candidate-edition" content="' + value + '"';
+    expect(rendered.error).toBeUndefined();
+    expect(rendered.html).toMatch(/^<!doctype html>/i);
+    expect(rendered.html).toContain('<meta name="robots" content="noindex,nofollow"');
+    expect(rendered.html).toContain('href="' + base + section + '"');
+    expect(rendered.html).toContain(marker);
+    expect(rendered.html?.replace(marker, legacyMarker)).toBe(output[0]!.html);
+  }
+  expect(output.slice(valid.length)).toEqual(Array(5).fill({
+    error: 'Private browse: base, edition or route authority',
+  }));
+});
 
 it('installs search only on seven fresh exact public Chapter 3 owner articles', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
@@ -894,7 +1244,7 @@ it('installs search only on seven fresh exact public Chapter 3 owner articles', 
 
 // Shared one-route static host; the independent nine-route archive/native test below is unchanged.
 function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (path: string, bytes: string) => void) => void,
-  verify: (raw: Buffer) => void) {
+  verify: (raw: Buffer, root: string) => void, fixturePaths?: string[]) {
   const astro = realpathSync(new URL('node_modules/astro/', web));
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'astro-one-private-static-'));
   try {
@@ -903,11 +1253,13 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, bytes, { flag: 'wx' });
     };
-    put('package.json', '{"private":true,"type":"module"}');
-    put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
-    put('src/components/candidate/PrivateOwnerLayout.astro', source);
-    put('src/components/ReaderStatuteBody.astro', frameSource);
-    put('src/components/candidate/ContentNodes.astro', slotSource);
+    if (!fixturePaths) {
+      put('package.json', '{"private":true,"type":"module"}');
+      put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
+      put('src/components/candidate/PrivateOwnerLayout.astro', source);
+      put('src/components/ReaderStatuteBody.astro', frameSource);
+      put('src/components/candidate/ContentNodes.astro', slotSource);
+    }
     stage(root, put);
     mkdirSync(join(root, 'node_modules'));
     symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
@@ -921,7 +1273,7 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
     const dist = join(root, 'dist');
     const output = readdirSync(dist, { withFileTypes: true, recursive: true });
     expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
-    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name)))).toEqual([`${route}index.html`]);
+    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name))).sort()).toEqual((fixturePaths ?? [`${route}index.html`]).slice().sort());
     const fd = openSync(join(dist, route, 'index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = fstatSync(fd);
@@ -940,7 +1292,7 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
           || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) {
         throw new Error('Single private HTML output changed during readback');
       }
-      verify(data.subarray(0, total));
+      verify(data.subarray(0, total), root);
     } finally {
       closeSync(fd);
     }
@@ -948,6 +1300,28 @@ function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (pa
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+it('reads the exact current eight-owner Chapter 2 and its scoped browse through real private Astro output', () => {
+  const fixture = fileURLToPath(new URL('./current-title9-chapter2-fixture.py', import.meta.url));
+  const run = (...args: string[]) => spawnSync('python3', ['-I', '-S', '-B', fixture, ...args], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024,
+  });
+  const prepared = run('--inputs');
+  if (prepared.error) throw prepared.error;
+  expect(prepared.status, prepared.stderr).toBe(0);
+  const payloads = JSON.parse(prepared.stdout) as Record<string, string>;
+  const browse = 'browse/title-9/chapter-2/';
+  const expected = [`${browse}index.html`, ...Array.from({length: 8}, (_, i) =>
+    `statute/title-9/chapter-2/section-${201 + i}/index.html`)];
+  withOnePrivateStaticRoute(browse, (_root, put) => {
+    for (const [path, value] of Object.entries(payloads)) put(path, value);
+  }, (_raw, root) => {
+    const result = run('--readback', root);
+    if (result.error) throw result.error;
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe('nine private Astro output pages; exact V1 Notes and Credit; no search or release');
+  }, expected);
+}, 22000);
 
 it('renders only the three detached inert-ref source paragraphs through ContentNodes', () => {
   const fixtures = new URL('../../packages/transformer/src/__tests__/fixtures/', import.meta.url);
@@ -1407,3 +1781,100 @@ it('checks the same private static Chapter 3 and Title 50A generation', async ()
     rmSync(root, { recursive: true, force: true });
   }
 }, 45_000);
+
+it('readbacks the scoped PL 119-162 except 155 Rule 2 through the private static shell', () => {
+  const fixtures = new URL('./fixtures/genuine-olrc/', import.meta.url);
+  const pin = (name: string, bytes: number, digest: string) => {
+    const at = fileURLToPath(new URL(name, fixtures));
+    const data = readFileSync(at);
+    expect(data).toHaveLength(bytes);
+    expect(createHash('sha256').update(data).digest('hex')).toBe(digest);
+    return { at, data: data.toString('utf8') };
+  };
+  const facts = pin('rule2-latest-source-facts.json', 1609,
+    '7f520fda2d6864ecc7dd92948e463f20b7870f2e818707a02851f9aa1821ab3c');
+  const tape = pin('rule2-latest-source-tape.json', 3102,
+    '943e50e1163c4e01b76b272ee5ccad246b094e97fb97d7dcb6304a9b81162bc3');
+  const packetSha256 = '493919d73b051f4728ba329fd556b28d3bde73fadc4e74d78d013505b71f3817';
+  const packet = pin('rule2-latest-typed-evidence.json', 2912, packetSha256);
+  const routeSource = pin('rule2-latest-static-test-route.astro', 3745,
+    '31a8325d9c5b9afbb16e0e5553208d77b7fe83e26d0fb2e3adaaea4c7c2a7722');
+  const fields = JSON.parse(facts.data) as {
+    ownerId: string; parentIds: [string, string, string]; route: string;
+    roleFacts: { role: string; ids: string[] }[];
+  };
+  const native = JSON.parse(tape.data) as { directRoles: [string, Record<string, string>, string][] };
+  const label = native.directRoles[0]![2] + native.directRoles[1]![2];
+  const [creditId] = fields.roleFacts[3]!.ids;
+  const [notesWrapper, ...noteIds] = fields.roleFacts[4]!.ids;
+  expect(fields.roleFacts.map(x => x.role)).toEqual(['num','heading','content','sourceCredit','notes']);
+  expect(noteIds).toHaveLength(2);
+  const seal = {
+    contextOwner: fields.parentIds[2], creditId, expectedFieldsSha256:
+      '7f520fda2d6864ecc7dd92948e463f20b7870f2e818707a02851f9aa1821ab3c',
+    expectedTapeSha256: '943e50e1163c4e01b76b272ee5ccad246b094e97fb97d7dcb6304a9b81162bc3',
+    label, noteIds, notesWrapper, observationSha256: '8c5d01a6574eed1a03fa40749601cdff0f018a2b38d77b2412393d12cf9a0c57',
+    owner: fields.ownerId, packetBytes: 2912, packetSha256,
+  };
+  const route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';
+  expect(fields.route).toBe(route);
+  const readback = fileURLToPath(new URL('./rule2-static-readback.py', import.meta.url));
+  withOnePrivateStaticRoute(route, (_root, put) => {
+    put('src/components/candidate/PrivateRule2TestOwnerLayout.astro', stagedLatestRule2Layout(source));
+    put('src/inputs/latest-rule2-packet.json', JSON.stringify(packet.data));
+    put('src/inputs/latest-rule2-seal.json', JSON.stringify(seal));
+    put('src/pages/' + route + 'index.astro', routeSource.data);
+  }, raw => {
+    const audit = (bytes: Buffer | string) => spawnSync('python3',
+      ['-I', '-S', '-BO', readback, '--latest-source-tape', facts.at, tape.at],
+      { input: bytes, encoding: 'utf8', timeout: 2000, maxBuffer: 16 * 1024 });
+    const passed = audit(raw);
+    if (passed.error) throw passed.error;
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(passed.stderr).toBe('');
+    expect(passed.stdout).toBe('exact latest private Rule 2 source-derived physical readback; no search or release\n');
+    const html = raw.toString('utf8');
+    const changedIso = html.replace(/datetime=(["']?)(\d{4}-\d{2}-\d{2})\1/, (_whole, quote: string, iso: string) =>
+      'datetime=' + quote + (iso === '2000-01-01' ? '2000-01-02' : '2000-01-01') + quote);
+    const changedEdition = html.replace(/(name=["']?candidate-edition["']?\s+content=["']?)pl-119-162not155/, '$1pl-119-154');
+    const header = html.replace('Private candidate. Not published or accepted.', 'Wrong publisher.');
+    for (const altered of [changedIso, changedEdition, header, html.replace('<article ', '<article data-pagefind-body ')]) {
+      expect(altered).not.toBe(html);
+      const rejected = audit(altered);
+      if (rejected.error) throw rejected.error;
+      expect(rejected.status).toBe(1);
+      expect(rejected.stdout).toBe('');
+    }
+  });
+}, 28_000);
+
+it('preserves the official latest Rule 27 edition at the integer Appendix route gate', () => {
+  // Native source element ordinals [1, 7, 9, 9] in pinned usc18a.xml;
+  // identity only, not a publisher-context or physical-render admission.
+  const edition = 'pl-119-162not155';
+  const root = 'appendix/' + edition + '/title-18a/criminal-procedure/rule-27/';
+  const selected = {
+    role: 'appendix-rule',
+    owner: 'id97890ae8-f306-11f1-9eac-8d1822c3cc36',
+    identifier: '/us/usc/t18a/courtRules/Crim/rule27',
+    memberSha256: '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388',
+    label: 'Rule 27',
+  };
+  const props = (route: string) => ({
+    base, edition, route, selected, peerRoute: route, content: [],
+    approvedRoutes: { [route]: { ...selected, externalHrefs: [] } },
+  });
+  const cases = [root, root.replace('not155', ''), root.replace('not155', 'not154')].map(props);
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 4500,
+    input: JSON.stringify({ source, frameSource, slotSource, cases,
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (run.error) throw run.error;
+  expect(run.status, run.stderr).toBe(0);
+  expect((JSON.parse(run.stdout) as Array<{ error?: string }>).map(row => row.error)).toEqual([
+    'Missing required appendix context disposition',
+    'Invalid candidate appendix route or edition',
+    'Invalid candidate appendix route or edition',
+  ]);
+});

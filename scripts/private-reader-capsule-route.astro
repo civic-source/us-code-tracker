@@ -39,8 +39,37 @@ const installed = stagedNotes as SourceNotesGrant | {
 } | {
   schema: 'usct.private-chapter-paired-notes-grants/v2'; grants: Record<string, SourceNotesGrant>;
   datedHeadings: Record<string, DatedHeading>;
+} | {
+  schema: 'usct.private-chapter-ordinary-paired-notes-grants/v1'; grants: Record<string, SourceNotesGrant>;
 } | null;
+// Lexically selected by the independently checked private test stage, never by capsule or map data.
+function requiredOrdinaryContext(): string | null { return null; }
+const ordinaryContext = requiredOrdinaryContext();
 const paired = installed !== null && 'schema' in installed;
+const ordinary = paired && installed.schema === 'usct.private-chapter-ordinary-paired-notes-grants/v1';
+if ((ordinaryContext !== null) !== ordinary) throw new Error('Required independent ordinary paired Notes proof differs');
+if (ordinary) {
+  const staged = capsule as typeof capsule & { contextSha256?: string; browse?: { content: unknown } };
+  const routes = Object.keys(capsule.bodies);
+  if (Object.keys(installed).length !== 2 || chapterMixed
+    || (staged.schema as string) !== 'usct.private-reader-chapter-capsule/v1'
+    || staged.contextSha256 !== ordinaryContext || staged.browse?.content !== null
+    || Object.hasOwn(staged, 'mixedOwnedNotes') || !installed.grants
+    || Object.keys(installed.grants).length !== routes.length
+    || !routes.every(route => {
+      const row = (capsule.bodies as Record<string, typeof input>)[route];
+      const g = Object.hasOwn(installed.grants, route) ? installed.grants[route] : null;
+      return g && Object.keys(g).sort().join(',') === 'edition,identifier,memberSha256,owner,position,route,wrapper'
+        && g.route === route && row.route === route && g.edition === row.edition
+        && g.owner === row.selected.owner && g.identifier === row.selected.identifier
+        && g.memberSha256 === row.selected.memberSha256 && row.selected.role === 'statute'
+        && Number.isSafeInteger(g.position) && g.position >= 0
+        && row.content[g.position]?.attrs?.['data-editorial-lane'] === 'notes'
+        && row.content[g.position]?.children?.length === 1
+        && row.content[g.position]?.children?.[0]?.tag === 'section'
+        && row.content[g.position]?.children?.[0]?.attrs?.id === g.wrapper;
+    })) throw new Error('Required independent ordinary paired Notes roster differs');
+}
 const dated = paired && installed.schema === 'usct.private-chapter-paired-notes-grants/v2';
 if (dated && (!installed.datedHeadings || !Object.keys(installed.datedHeadings).length
   || !Object.keys(installed.datedHeadings).every(route => Object.hasOwn(capsule.bodies, route))
@@ -49,7 +78,7 @@ if (dated && (!installed.datedHeadings || !Object.keys(installed.datedHeadings).
 }
 const sourceDatedHeading = dated && Object.hasOwn(installed.datedHeadings,input.route)
   ? installed.datedHeadings[input.route] : undefined;
-if (paired && (!chapterMixed || (!dated && installed.schema !== 'usct.private-chapter-paired-notes-grants/v1')
+if (paired && !ordinary && (!chapterMixed || (!dated && installed.schema !== 'usct.private-chapter-paired-notes-grants/v1')
   || !installed.grants || Object.keys(installed.grants).length !== Object.keys(capsule.bodies).length
   || !Object.keys(capsule.bodies).every(route => Object.hasOwn(installed.grants, route)))) {
   throw new Error('Required independent paired Notes roster differs');

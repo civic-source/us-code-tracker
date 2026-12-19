@@ -402,6 +402,110 @@ describe('current OLRC release with one explicit exclusion', () => {
   });
 });
 
+// Compact witness of the rendered publisher structure, not raw publisher response bytes.
+// Only the first two independently observed title ZIPs are retained; CI stays offline.
+const currentOlrcExclusionListing = '<div class="content-width"><h2>Current Release Point</h2>'
+  + '<h3 class="releasepointinformation">Public Law 119-162, except for Public Law 119-155</h3>'
+  + '<p class="releasepointdescription">Each update of the United States Code is a release point. '
+  + 'This page provides downloadable files for the current release point. '
+  + 'All files are current through Public Law 119-162 (December 12, 2026), except for Public Law 119-155. '
+  + 'Titles in <b>bold</b> have been changed since the last release point.</p>'
+  + '<p class="uscxmlresources">A <a href="download/resources/USLM-User-Guide.pdf">User Guide</a> is provided.</p>'
+  + '<p class="releasepointdescription">Information about the currency of United States Code titles is available on the '
+  + '<a href="currency.html">Currency</a> page. Files for prior release points are available on the '
+  + '<a href="priorreleasepoints.html">Prior Release Points</a> page.</p>'
+  + '<hr class="textbreak"><div class="uscitemlist"><div class="uscitem"><div class="itemcurrency">&nbsp;</div>'
+  + '<div class="itemdownloadlinks"><a href="download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip">[XML]</a></div></div>'
+  + ['01', '02'].map(title => '<div class="uscitem"><div class="itemcurrency">119-162, except 119-155</div>'
+    + '<div class="itemdownloadlinks"><a href="download/releasepoints/us/pl/119/162not155/xml_usc'
+    + title + '@119-162not155.zip">[XML]</a></div></div>').join('')
+  + '</div></div>';
+
+describe('observed current OLRC download listing', () => {
+  it('binds one explicit exclusion and date to discovered first-party ZIPs without authorizing the bytes', () => {
+    expect(parseCurrentRelease(currentOlrcExclusionListing)).toEqual({
+      congress: '119', law: '162not155', publicLaw: 'PL 119-162not155', dateET: '2026-12-12T00:00:00.000Z',
+    });
+    const points = parseReleasePoints(currentOlrcExclusionListing);
+    expect(points).toEqual(['01', '02'].map(title => ({
+      title, releaseSegment: '119/162not155', publicLaw: 'PL 119-162not155', dateET: '2026-12-12T00:00:00.000Z',
+      uslmUrl: 'https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_usc'
+        + title + '@119-162not155.zip',
+      sha256Hash: '0'.repeat(64),
+    })));
+  });
+
+  it.each([
+    ['conflicting prose heading', (html: string) => html.replace('except for Public Law 119-155</h3>', 'except for Public Law 119-154</h3>')],
+    ['currency line duplicated', (html: string) => html.replace('<hr', '<p class="releasepointdescription">All files are current through Public Law 119-162 (December 12, 2026), except for Public Law 119-155.</p><hr')],
+    ['changed informational authority', (html: string) => html.replace('href="currency.html"', 'href="https://example.org/currency.html"')],
+    ['contradictory title-row badge', (html: string) => html.replace('119-162, except 119-155', '119-162, except 119-154')],
+    ['contradictory ZIP filename', (html: string) => html.replace('xml_usc02@119-162not155.zip', 'xml_usc02@119-162.zip')],
+    ['date wrapped inside currency authority', (html: string) => html.replace('(December 12, 2026)', '(<b>December 12, 2026</b>)')],
+    ['foreign ZIP origin', (html: string) => html.replace('href="download/releasepoints/us/pl/119/162not155/xml_usc02', 'href="https://example.org/download/releasepoints/us/pl/119/162not155/xml_usc02')],
+    ['foreign aggregate ZIP', (html: string) => html.replace('href="download/releasepoints/us/pl/119/162not155/xml_uscAll', 'href="https://example.org/download/releasepoints/us/pl/119/162not155/xml_uscAll')],
+    ['missing aggregate XML', (html: string) => html.replace('xml_uscAll@119-162not155.zip', 'htm_uscAll@119-162not155.zip')],
+    ['mismatched aggregate edition', (html: string) => html.replace('xml_uscAll@119-162not155.zip', 'xml_uscAll@119-162.zip')],
+    ['aggregate without titles', (html: string) => html.replace(/xml_usc(0[12])@/g, 'htm_usc$1@')],
+  ] as const)('holds %s', (_case, mutate) => {
+    expect(parseCurrentRelease(mutate(currentOlrcExclusionListing))).toBeUndefined();
+    expect(parseReleasePoints(mutate(currentOlrcExclusionListing))).toEqual([]);
+  });
+});
+
+describe('ambiguous current OLRC publisher markup cannot downgrade to legacy', () => {
+  const missingCurrentScope = (marker: string) => '<div>' + marker
+    + '<h3 class="releasepointinformation">Public Law 119-162 (December 12, 2026)</h3>'
+    + '<p class="releasepointdescription">All files are current through Public Law 119-162 (December 12, 2026), '
+    + 'ex<strong>cept</strong> for Public Law 119-155.</p>'
+    + '<a href="download/releasepoints/us/pl/119/162/xml_usc01@119-162.zip">[XML]</a></div>';
+
+  it.each([
+    ['renamed marker', '<h2>Latest Release Point</h2>'],
+    ['nested renamed marker', '<div><h2><span>Latest Release Point</span></h2></div>'],
+    ['missing marker', ''],
+  ] as const)('refuses legacy fallback with %s', (_case, marker) => {
+    const html = missingCurrentScope(marker);
+    expect(parseCurrentRelease(html)).toBeUndefined();
+    expect(parseReleasePoints(html)).toEqual([]);
+  });
+
+  const boundedLegacy = '<h2>Public Law 119-154 (12/02/2026)</h2>'
+    + '<a href="/download/releasepoints/us/pl/119/154/xml_usc01@119-154.zip">[XML]</a>';
+  const oversized = () => boundedLegacy + '<!--' + 'x'.repeat(2 * 1024 * 1024) + '-->';
+
+  it('refuses an over-budget scan before using its otherwise valid legacy prefix', () => {
+    expect(parseCurrentRelease(boundedLegacy)?.law).toBe('154');
+    expect(parseReleasePoints(boundedLegacy).map(point => point.title)).toEqual(['01']);
+    const html = oversized();
+    expect(parseCurrentRelease(html)).toBeUndefined();
+    expect(parseReleasePoints(html)).toEqual([]);
+  });
+
+  it.each([
+    ['ambiguous current scope', () => missingCurrentScope('<div><h2><span>Latest Release Point</span></h2></div>')],
+    ['over-budget publisher response', oversized],
+  ] as const)('holds both current and historical discovery for %s', async (_case, getHtml) => {
+    const html = getHtml();
+    const prior = '<a class="releasepoint" href="/download/releasepoints/us/pl/119/154/usc-rp@119-154.htm">'
+      + 'Public Law 119-154 (12/02/2026)</a>';
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(html))
+      .mockResolvedValueOnce(new Response(prior))
+      .mockResolvedValueOnce(new Response(html));
+    try {
+      const fetcher = new OlrcFetcher();
+      for (const result of [await fetcher.listReleasePoints(), await fetcher.listHistoricalReleasePoints()]) {
+        expect(result.ok).toBe(false);
+        if (result.ok) throw new Error('Ambiguous current listing was accepted');
+        expect(result.error.message).toBe('Unbound current exclusion release identity');
+      }
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+});
+
 // --- fetchWithRetry ---
 
 describe('fetchWithRetry', () => {
@@ -631,12 +735,26 @@ describe('OlrcFetcher', () => {
     }
   });
 
-  it('listHistoricalReleasePoints deduplicates current if already in prior list', async () => {
+  it.each([
+    ['73', '73', ['119-73']],
+    ['73', '73not60', ['119-73', '119-73not60']],
+    ['73not60', '73not60', ['119-73not60']],
+    ['73not60', '73', ['119-73', '119-73not60']],
+  ] as const)('uses the full historical identity (prior %s, current %s)', async (
+    priorLaw, currentLaw, expected,
+  ) => {
+    // Legacy anchor text names only the base law, even on an exclusion path.
     const priorHtml = `
-      <a class="releasepoint" href="/download/releasepoints/us/pl/119/73not60/usc-rp@119-73not60.htm">
+      <a class="releasepoint" href="/download/releasepoints/us/pl/119/${priorLaw}/usc-rp@119-${priorLaw}.htm">
         Public Law 119-73 (01/23/2026)</a>
     `;
-    const currentHtml = `<h2>Public Law 119-73 (01/23/2026)</h2>`;
+    const currentHtml = currentLaw.includes('not')
+      ? '<div><h2>Current Release Point</h2>'
+        + '<h3 class="releasepointinformation">Public Law 119-73, except for Public Law 119-60</h3>'
+        + '<p class="releasepointdescription">All files are current through Public Law 119-73 (01/23/2026), except for Public Law 119-60.</p>'
+        + '<a href="download/releasepoints/us/pl/119/73not60/xml_uscAll@119-73not60.zip">[XML]</a>'
+        + '<a href="download/releasepoints/us/pl/119/73not60/xml_usc01@119-73not60.zip">[XML]</a></div>'
+      : `<h2>Public Law 119-${currentLaw} (01/23/2026)</h2>`;
 
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(priorHtml, { status: 200 }))
@@ -644,10 +762,8 @@ describe('OlrcFetcher', () => {
 
     const fetcher = new OlrcFetcher({ logger });
     const result = await fetcher.listHistoricalReleasePoints();
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value).toHaveLength(1);
-    }
+    if (!result.ok) throw result.error;
+    expect(result.value.map(({ congress, law }) => `${congress}-${law}`).sort()).toEqual(expected);
   });
 
   it('fetchXml returns error for non-ZIP content', async () => {

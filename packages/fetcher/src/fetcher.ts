@@ -368,6 +368,8 @@ function currentExclusionScope(html: string): ExclusionCurrent {
   // Discover the structural current marker before considering legacy parsing.
   // Raw hints only suppress fallback; they cannot select a release.
   const {tags,runs,fault} = exclusionTags(html);
+  // A partial/over-budget scan cannot establish either publisher profile.
+  if (fault!==null) return {kind:'unbound'};
   const chunks = new Map<ScopedTag,string[]>();
   for (const run of runs) {
     const owner = visibleNonInlineParent(run.parent);
@@ -381,11 +383,31 @@ function currentExclusionScope(html: string): ExclusionCurrent {
   const candidates = tags.filter(t => /^h[1-6]$/.test(t.name) && /^Current Release Point$/i.test(visible(t)));
   if (candidates.some(t => t.name!=='h2' || plain(t)!=='Current Release Point')) return {kind:'unbound'};
   const h2 = candidates[0];
+  const exclusionLike = (value: string) => /\bexcept\b|[0-9]not[0-9]/i.test(value);
   if (!h2) {
-    // Hints confined to comments, prior material or inert elements cannot
-    // choose a release. No legacy global-lookalike fallback on scanned input.
-    if (fault!==null && /<h2\b[^>]*>\s*Current Release Point\s*<\/h2\s*>/i.test(html))
-      return {kind:'unbound'};
+    const visibleTags = tags.filter(permittedCurrentTag);
+    const roles = visibleTags.filter(t => t.attrs.class?.split(/\s+/).some(c =>
+      c==='releasepointinformation' || c==='releasepointdescription'));
+    const modernPublisher = visibleTags.some(t => t.attrs.class?.split(/\s+/).some(c =>
+      c==='uscitemlist' || c==='uscxmlresources' || c==='itemcurrency'));
+    const roleTags = new Set(roles);
+    const visibleExclusion = visibleTags.some(t => {
+      const value = visible(t);
+      return exclusionLike(value) && (roleTags.has(t)
+        || /(?:Public\s+Law|\bPL)\s+[0-9]+-[0-9]+(?:not[0-9]+)?/i.test(value));
+    });
+    // Preserve the known bare legacy header (and optional plain sibling
+    // description), but never let modern or ambiguous publisher markup fall
+    // through to an unscoped date/ZIP regex.
+    const legacy = roles[0];
+    const desc = roles[1];
+    const knownLegacyRoles = roles.length===0 || (roles.length<=2 && legacy?.name==='h3'
+      && legacy.attrs.class==='releasepointinformation'
+      && /^Public Law [1-9][0-9]{1,2}-[1-9][0-9]{0,4}(?: \([^<>()&]{4,40}\))?$/.test(plain(legacy))
+      && (!desc || (desc.parent===legacy.parent && desc.name==='p' && desc.attrs.class==='releasepointdescription'
+        && /^All files are current through Public Law [1-9][0-9]{1,2}-[1-9][0-9]{0,4} \([^<>()&]{4,40}\)\.$/.test(plain(desc)))));
+    if (modernPublisher || visibleExclusion || !knownLegacyRoles) return {kind:'unbound'};
+    // Raw hints alone (e.g. comments and inert text) cannot select a release.
     return EXCLUDED_CURRENT_HINT.test(html) ? {kind:'ordinary',points:[]} : {kind:'ordinary'};
   }
   if (candidates.length!==1) return {kind:'unbound'};
@@ -393,30 +415,43 @@ function currentExclusionScope(html: string): ExclusionCurrent {
   const end = next?.start ?? (h2.parent?.closed ? h2.parent.end : html.length);
   const active = tags.filter(t => t.start>h2.end && t.start<end && permittedCurrentTag(t));
   const hs = active.filter(t => t.parent===h2.parent && t.name==='h3' && t.attrs.class==='releasepointinformation');
-  const ds = active.filter(t => t.parent===h2.parent && t.name==='p' && t.attrs.class==='releasepointdescription');
-  const exclusionLike = (value: string) => /\bexcept\b|[0-9]not[0-9]/i.test(value);
+  const descriptions = active.filter(t => t.parent===h2.parent && t.name==='p' && t.attrs.class==='releasepointdescription');
+  const information = descriptions.filter(t => /^Information about the currency of United States Code titles is available on the <a href=(["'])\/?currency\.html\1>Currency<\/a> page\. Files for prior release points are available on the <a href=(["'])\/?priorreleasepoints\.html\2>Prior Release Points<\/a> page\.$/.test(plain(t)));
+  const ds = descriptions.filter(t => !information.includes(t));
+  // Repeated display badges in the official title rows cannot supply release identity.
+  const rowCurrency = active.filter(t => t.name==='div' && t.attrs.class==='itemcurrency'
+    && t.parent?.name==='div' && t.parent.attrs.class==='uscitem'
+    && t.parent.parent?.name==='div' && t.parent.parent.attrs.class==='uscitemlist'
+    && t.parent.parent.parent===h2.parent);
   const firstArchive = active.find(t => t.name==='a' && FIRST_PARTY_ZIP_PREFIX.test(t.attrs.href ?? ''));
   const directProse = h2.parent && recognitionText(runs.filter(r => r.start>h2.end &&
     r.end<=(firstArchive?.start ?? end) && visibleNonInlineParent(r.parent)===h2.parent)
     .map(r => html.slice(r.start,r.end)).join(''));
   if (directProse && exclusionLike(directProse)) return {kind:'unbound'};
-  if (active.some(t => !hs.includes(t) && !ds.includes(t) &&
+  if (active.some(t => !hs.includes(t) && !descriptions.includes(t) && !rowCurrency.includes(t) &&
       (t.attrs.class?.split(/\s+/).includes('releasepointdescription') ||
        /All files are current through Public Law/i.test(visible(t)) ||
        (t.name!=='a' && exclusionLike(visible(t)))))) return {kind:'unbound'};
   const hinted = [...hs,...ds].some(t => exclusionLike(visible(t))) ||
     active.some(t => t.name==='a' && FIRST_PARTY_ZIP_PREFIX.test(t.attrs.href ?? '') &&
       /[0-9]not[0-9]/i.test(t.attrs.href ?? ''));
-  if (fault!==null && fault>=h2.end && fault<end) return {kind:'unbound'};
   const header = hs[0], desc = ds[0];
-  if (hs.length!==1 || ds.length>1 || !header || (desc && header.start>=desc.start))
+  if (hs.length!==1 || ds.length>1 || information.length>1 || !header || (desc && header.start>=desc.start)
+      || information.some(t => !desc || t.start<=desc.end || t.start>=(firstArchive?.start ?? end)))
     return {kind:'unbound'};
-  const heading = /^Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})(?:not([1-9][0-9]{0,4}))?(?: \(([^<>()&]{4,40})\))?$/.exec(plain(header));
-  if (!heading) return {kind:'unbound'};
+  const modernHeading = /^Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4}), except for Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})$/.exec(plain(header));
+  const heading = modernHeading
+    ? [modernHeading[0], modernHeading[1], modernHeading[2], modernHeading[4]]
+    : /^Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})(?:not([1-9][0-9]{0,4}))?(?: \(([^<>()&]{4,40})\))?$/.exec(plain(header));
+  if (!heading || (modernHeading && modernHeading[1]!==modernHeading[3])) return {kind:'unbound'};
+  const rawDescription = desc ? plain(desc) : '';
+  const publisherDescription = /^Each update of the United States Code is a release point\. This page provides downloadable files for the current release point\. (All files are current through Public Law [^<>&]+?\.) Titles in <b>bold<\/b> have been changed since the last release point\.$/.exec(rawDescription);
+  const descriptionText = publisherDescription?.[1] ?? rawDescription;
   if (!hinted) {
+    if (rowCurrency.some(t => exclusionLike(visible(t)))) return {kind:'unbound'};
     // If present, an ordinary description must be complete, plain and agree
     // with the heading. Wrapped/encoded exception text cannot downgrade.
-    const ordinary = desc && /^All files are current through Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4}) \(([^<>()&]{4,40})\)\.$/.exec(plain(desc));
+    const ordinary = desc && /^All files are current through Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4}) \(([^<>()&]{4,40})\)\.$/.exec(descriptionText);
     if (desc && (!ordinary || ordinary[1]!==heading[1] || ordinary[2]!==heading[2]))
       return {kind:'unbound'};
     const headingDate = heading[4] && parseOlrcDateToIso(heading[4]);
@@ -430,7 +465,7 @@ function currentExclusionScope(html: string): ExclusionCurrent {
   }
   if (!h2.parent?.closed || !desc) return {kind:'unbound'};
   // Representative, deliberately closed one-exclusion phrasing.
-  const description = /^All files are current through Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4}) \(([^<>()]{4,40})\), except for (?:Public Law|PL) ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})\.$/.exec(plain(desc));
+  const description = /^All files are current through Public Law ([1-9][0-9]{1,2})-([1-9][0-9]{0,4}) \(([^<>()]{4,40})\), except for (?:Public Law|PL) ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})\.$/.exec(descriptionText);
   if (!description) return {kind:'unbound'};
   const [,congress,baseLaw,printedDate,excludedCongress,excluded] = description;
   if (!congress || !baseLaw || !printedDate || !excluded) return {kind:'unbound'};
@@ -438,6 +473,9 @@ function currentExclusionScope(html: string): ExclusionCurrent {
   if (!dateET || congress!==excludedCongress || heading[1]!==congress || heading[2]!==baseLaw ||
       (heading[3]!==undefined && heading[3]!==excluded) ||
       (heading[4]!==undefined && parseOlrcDateToIso(heading[4])!==dateET) || Number(excluded)>=Number(baseLaw)) return {kind:'unbound'};
+  const display = congress + '-' + baseLaw + ', except ' + congress + '-' + excluded;
+  if (rowCurrency.some(t => exclusionLike(visible(t)) && (t.start<=desc.end || plain(t)!==display)))
+    return {kind:'unbound'};
   const law = baseLaw + 'not' + excluded;
   const current = {congress,law,dateET,publicLaw:'PL '+congress+'-'+law};
   const points = scopedReleasePoints(active,current,true,desc.end);
