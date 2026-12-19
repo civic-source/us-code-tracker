@@ -1049,6 +1049,39 @@ it('readbacks the exact three ordinary-only public Chapter 4 fixture routes', ()
   expect(checked.stdout.trim()).toBe('three private Chapter 4 Container pages; four exact route refusals; no release');
 }, 14_000);
 
+
+it('replays the exact current Chapter 3 public-source parity delta in private Astro', () => {
+  const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
+  const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
+  const witness = fileURLToPath(new URL('./fixtures/genuine-olrc/title9-ch3-current-source-parity-test-only.json', import.meta.url));
+  const args = ['-I', '-S', '-BO', bridge, collector];
+  const prep = spawnSync('python3', [...args, '--current-ch3-container-inputs', witness], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 96 * 1024,
+  });
+  if (prep.error) throw prep.error;
+  expect(prep.status, prep.stderr.slice(-500)).toBe(0);
+  const admitted = JSON.parse(prep.stdout) as { capsule: { bodies: Record<string, unknown> }; envelope: {
+    grants: Record<string, unknown>;
+  }; datedRoute: string };
+  const routeSource = readFileSync(new URL('../private-reader-capsule-route.astro', import.meta.url), 'utf8');
+  const browseRouteSource = readFileSync(new URL('../private-reader-capsule-browse-route.astro', import.meta.url), 'utf8');
+  const browseLayoutSource = readFileSync(new URL('src/components/candidate/PrivateBrowseLayout.astro', web), 'utf8');
+  const rendered = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
+    input: JSON.stringify({ source, frameSource, slotSource, browseRouteSource, browseLayoutSource, cases: [],
+      routeFixture: { ...admitted, grants: admitted.envelope.grants, routeSource, publicChapterOnly: true },
+      web: fileURLToPath(new URL('package.json', web)) }),
+  });
+  if (rendered.error) throw rendered.error;
+  expect(rendered.status, rendered.stderr.slice(-500)).toBe(0);
+  const checked = spawnSync('python3', [...args, '--current-ch3-container-readback', witness], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024, input: rendered.stdout,
+  });
+  if (checked.error) throw checked.error;
+  expect(checked.status, checked.stderr.slice(-500)).toBe(0);
+  expect(checked.stdout.trim()).toBe('eight current private Chapter 3 pages; fourteen reciprocal links; no unapproved search roots; no release');
+}, 16_000);
+
 it('readbacks the exact eight staged public Chapter 3 routes through Astro Container', () => {
   const collector = fileURLToPath(new URL('../render-private-reader-capsule.py', import.meta.url));
   const bridge = fileURLToPath(new URL('./chapter-mixed-fixture.py', import.meta.url));
