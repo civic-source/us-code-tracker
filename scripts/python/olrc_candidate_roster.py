@@ -1,12 +1,13 @@
 """Internal, candidate-only native roster observation from a held selected OLRC member."""
 from collections import Counter
+from io import StringIO
 import hashlib
 import json
 import re
 from xml.etree.ElementTree import Element
 from zipfile import ZipFile
 
-from current_owner_frame_fold import MAX_EVENTS, validate_frame
+from current_owner_frame_fold import MAX_EVENTS, MAX_FRAME, validate_frame
 
 from olrc_archive_member import (
     BLOCK, MAX_BYTES, _hold_pinned_archive, _read_archive_row, _selected_rows,
@@ -336,10 +337,27 @@ class _CandidateOwnerFrame(_CandidateSource):
         self.modes = []
         self.text_count = 0
         self.frame = None
+        self.base_frame = dict(context=[[_expanded(NS + ' ' + kind), i, p]
+                                        for kind, i, p in roster['scope']],
+                               events=[], outcome='ordinary', ownerOrdinal=ordinal)
+        self.encoded_bytes = len(wire(self.base_frame))
+        self.pending_mode = None
+        self.pending_text = None
         super().__init__(quota, roster, title)
 
+    def _charge(self, width):
+        require(width <= MAX_FRAME - self.encoded_bytes, 'Detached frame exceeds byte bound')
+        self.encoded_bytes += width
+
+    def _flush_text(self):
+        if self.pending_text is not None:
+            self.events.append([self.pending_mode, self.pending_text.getvalue()])
+            self.pending_mode = self.pending_text = None
+
     def _append(self, event):
+        self._flush_text()
         require(len(self.events) < MAX_EVENTS, 'Detached frame exceeds event bound')
+        self._charge(len(wire(event)) + 1)  # One conservative byte per event separator.
         self.events.append(event)
 
     def start(self, tag, attrs):
@@ -362,10 +380,15 @@ class _CandidateOwnerFrame(_CandidateSource):
             self.text_count += len(value)
             require(self.text_count <= 128 * 1024, 'Detached frame exceeds text bound')
             mode = self.modes[-1]
-            if self.events and self.events[-1][0] == mode:
-                self.events[-1][1] += value
-            else:
-                self._append([mode, value])
+            if not value:
+                return
+            if self.pending_mode != mode:
+                self._flush_text()
+                require(len(self.events) < MAX_EVENTS, 'Detached frame exceeds event bound')
+                self._charge(len(wire([mode, ''])) + 1)
+                self.pending_mode, self.pending_text = mode, StringIO()
+            self._charge(len(wire(value)) - 2)  # Quotes already charged with the event.
+            self.pending_text.write(value)
 
     def end(self, tag):
         super().end(tag)  # Check the completed exact roster row before sealing the frame.
@@ -376,9 +399,8 @@ class _CandidateOwnerFrame(_CandidateSource):
                 row = self.roster['records'][self.ordinal]
                 require(len(self.rows) == self.ordinal + 1 and self.rows[-1] == row,
                         'Detached frame has no exact roster row')
-                context = [[_expanded(NS + ' ' + kind), i, p] for kind, i, p in self.roster['scope']]
-                raw = wire({"context": context, "events": self.events,
-                            "outcome": "ordinary", "ownerOrdinal": self.ordinal})
+                raw = wire({**self.base_frame, "events": self.events})
+                require(len(raw) <= self.encoded_bytes, 'Detached frame exceeded accounted size')
                 validate_frame(raw)
                 self.frame = raw
                 self.events = None

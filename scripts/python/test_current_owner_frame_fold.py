@@ -131,7 +131,7 @@ class CurrentOwnerFrameFoldTest(TestCase):
 class GuardedSourceFrameTest(TestCase):
     # Publisher-native §26 byte extent [178825,181126) from usc13.xml
     # PL119-162 excluding 119-155. The envelope below is a test carrier only.
-    def fixture(self, root, *, mutation=False):
+    def fixture(self, root, *, mutation=False, oversized=False):
         from collections import Counter
         from xml.etree.ElementTree import fromstring
         from zipfile import ZipFile
@@ -154,6 +154,11 @@ class GuardedSourceFrameTest(TestCase):
         if mutation:
             self.assertEqual(source.count(b'date="1957-08-28"'), 1)
             source = source.replace(b'date="1957-08-28"', b'date="1957-08-27"')
+        if oversized:
+            # Each XML attribute stays under its native lexical cap. Its JSON
+            # escaping doubles the byte cost, so aggregate capture must stop.
+            large = b'<p class="' + bytes([92])*16384 + b'">x</p>'
+            source = source.replace(b'</content>', large*140 + b'</content>', 1)
         data = prefix + source + suffix
         row = {"publisherId": "idbd03528d-76cd-11f0-842a-a3c49cc8bf0c",
                "identifier": "/us/usc/t13/s26", "label": "26", "slot": 1,
@@ -208,6 +213,11 @@ class GuardedSourceFrameTest(TestCase):
                                                      expected_frame_sha256=digest(pinned))
             self.assertEqual((after, frame), (before, pinned))
             self.assertNotIn("events", before)
+            from unittest.mock import patch
+            with patch("olrc_candidate_roster.BLOCK", 3):
+                split = capture_pinned_owner_frame(archive, **args, owner_ordinal=0,
+                                                   expected_frame_sha256=digest(pinned))
+            self.assertEqual(split, (before, pinned))
 
     def test_late_member_pin_or_semantic_pin_cannot_return_frame(self):
         from tempfile import TemporaryDirectory
@@ -228,4 +238,13 @@ class GuardedSourceFrameTest(TestCase):
             altered, mq, mr, _ = self.fixture(Path(folder), mutation=True)
             with self.assertRaisesRegex(ValueError, "Detached source frame differs"):
                 capture_pinned_owner_frame(altered, **self.arguments(mq, mr), owner_ordinal=0,
+                                           expected_frame_sha256=digest(pinned))
+
+    def test_escaped_attribute_budget_refused_before_full_frame_encoding(self):
+        from tempfile import TemporaryDirectory
+        from olrc_candidate_roster import capture_pinned_owner_frame
+        with TemporaryDirectory() as folder:
+            archive, q, r, pinned = self.fixture(Path(folder), oversized=True)
+            with self.assertRaisesRegex(ValueError, "Detached frame exceeds byte bound"):
+                capture_pinned_owner_frame(archive, **self.arguments(q, r), owner_ordinal=0,
                                            expected_frame_sha256=digest(pinned))
