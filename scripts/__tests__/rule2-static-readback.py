@@ -7,7 +7,8 @@ import stat
 import sys
 
 current_fixture = len(sys.argv) == 4 and sys.argv[1] == '--latest-source-tape'
-bookmark_fixture = len(sys.argv) == 3 and sys.argv[2] == '--candidate-bookmarks'
+current_bookmark_fixture = len(sys.argv) == 3 and sys.argv[2] == '--current-rule8-bookmarks'
+bookmark_fixture = current_bookmark_fixture or (len(sys.argv) == 3 and sys.argv[2] == '--candidate-bookmarks')
 if current_fixture:
     model_path = os.path.join(os.path.dirname(__file__), 'rule2_current_source_dom.py')
     model_fd = os.open(model_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -28,6 +29,7 @@ else:
     if not bookmark_fixture and len(sys.argv) != 2:
         raise ValueError('invalid private appendix test invocation')
     fixture_bytes, fixture_digest = (
+        (3661, 'b5f217e24cb011241db41b51721a8f949cb6fe9e96a86dbe3c07f7999dfc360b') if current_bookmark_fixture else
         (3656, 'fb6c7d9eea5a0ca1e6a15b92c092660d9f60e723a69ac6ee31279f13f51337a0') if bookmark_fixture else
         (2757, 'ecfabcf6c62ca8e7fcce4e55e0fc0db12022ee9a48384179b4a69277daf7e9d5')
     )
@@ -166,7 +168,7 @@ def normalize(nodes, parent):
             if attrs.get('data-pagefind-ignore', False) is None:
                 attrs['data-pagefind-ignore'] = ''
             children = normalize(n['children'], n['tag'])
-            if n['tag'] == 'h1' and not current_fixture:
+            if n['tag'] == 'h1' and not current_fixture and not current_bookmark_fixture:
                 # The existing compressed shell may join the num/heading
                 # separator. Restrict comparison normalization to this H1.
                 if not all('text' in a for a in children):
@@ -179,6 +181,8 @@ def normalize(nodes, parent):
 page = RulePage()
 page.feed(raw.decode('utf-8','strict'))
 page.close()
+if current_bookmark_fixture and len(re.findall(rb'<meta name="candidate-edition" content="pl-119-162not155">', raw)) != 1:
+    raise ValueError('wrong current Rule 8 edition marker')
 props = expected['selected']
 if expected['sourceContext']['requiresSeparateShellAside'] is not False:
     raise ValueError('wrong source shell context')

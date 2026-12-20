@@ -93,3 +93,25 @@ export function stagedLatestRule2Layout(source: string): string {
   }
   return staged;
 }
+
+/** Closed, test-only stage for the two reviewed current Appendix packets. */
+export function stagedLatestAppendixPairLayout(source: string): string {
+  let staged = stagedLatestRule2Layout(source);
+  const once = (at: string, to: string) => {
+    if (staged.split(at).length !== 2) throw new Error('Latest Appendix pair layout boundary drift');
+    staged = staged.replace(at, () => to);
+  };
+  once("const latestRule2Route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';", [
+    "const latestRule8Route = 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-8/';",
+    "const isLatestRule8 = route === latestRule8Route;",
+    "const latestRule2Route = isLatestRule8 ? latestRule8Route : 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/';",
+  ].join('\n'));
+  once("  && selected?.identifier === '/us/usc/t18a/courtRules/Crim/rule2'", [
+    "  && selected?.identifier === (isLatestRule8 ? '/us/usc/t18a/courtRules/Crim/rule8' : '/us/usc/t18a/courtRules/Crim/rule2')",
+    "  && selected?.owner === (isLatestRule8 ? 'id976a10d3-f306-11f1-9eac-8d1822c3cc36' : 'id975e29e2-f306-11f1-9eac-8d1822c3cc36')",
+  ].join('\n'));
+  if (createHash('sha256').update(staged).digest('hex') !== '156b236143dbb0dd2a1856233fb3d6d03e598d8e8049700ce667e6be2a3e079b') {
+    throw new Error('Latest staged Appendix pair layout drift');
+  }
+  return staged;
+}
