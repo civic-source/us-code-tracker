@@ -131,7 +131,7 @@ class CurrentOwnerFrameFoldTest(TestCase):
 class GuardedSourceFrameTest(TestCase):
     # Publisher-native §26 byte extent [178825,181126) from usc13.xml
     # PL119-162 excluding 119-155. The envelope below is a test carrier only.
-    def fixture(self, root, *, mutation=False, oversized=False):
+    def fixture(self, root, *, mutation=False, oversized=False, large_tail=None):
         from collections import Counter
         from xml.etree.ElementTree import fromstring
         from zipfile import ZipFile
@@ -159,6 +159,11 @@ class GuardedSourceFrameTest(TestCase):
             # escaping doubles the byte cost, so aggregate capture must stop.
             large = b'<p class="' + bytes([92])*16384 + b'">x</p>'
             source = source.replace(b'</content>', large*140 + b'</content>', 1)
+        # Test-only carrier padding outside the selected owner, after its closing tag.
+        # Keep a single legal XML whitespace byte switch for a real EOF mutant.
+        if large_tail is not None:
+            self.assertIn(large_tail, (b' ', b'\t'))
+            suffix = b' ' * (2 * 1024 * 1024) + large_tail + suffix
         data = prefix + source + suffix
         row = {"publisherId": "idbd03528d-76cd-11f0-842a-a3c49cc8bf0c",
                "identifier": "/us/usc/t13/s26", "label": "26", "slot": 1,
@@ -239,6 +244,51 @@ class GuardedSourceFrameTest(TestCase):
             with self.assertRaisesRegex(ValueError, "Detached source frame differs"):
                 capture_pinned_owner_frame(altered, **self.arguments(mq, mr), owner_ordinal=0,
                                            expected_frame_sha256=digest(pinned))
+
+    def test_large_member_exports_frame_only_after_selected_digest_eof(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from olrc_candidate_roster import _CandidateOwnerFrame, capture_pinned_owner_frame
+
+        with TemporaryDirectory() as folder:
+            archive, q, r, expected_frame = self.fixture(Path(folder), large_tail=b" ")
+            self.assertGreater(q["memberBytes"], 2 * 1024 * 1024)
+            self.assertLess(q["memberBytes"], 3 * 1024 * 1024)
+            # Expected frame comes from the same independently pinned original
+            # public §26 frame as the small-carrier control, not from this capture.
+            pin = digest(expected_frame)
+            metadata, actual = capture_pinned_owner_frame(
+                archive, **self.arguments(q, r), owner_ordinal=0, expected_frame_sha256=pin)
+            self.assertEqual(actual, expected_frame)
+            self.assertEqual(metadata["records"], r["records"])
+            self.assertTrue(metadata["candidateOnly"])
+            self.assertFalse(metadata["releaseEligible"])
+
+            # The new outer bytes/CRC bind the mutant carrier; only the previous
+            # exact logical-member SHA is stale. Both parsed XML tails are legal.
+            altered, aq, ar, _ = self.fixture(Path(folder), large_tail=b"\t")
+            self.assertEqual(aq["memberBytes"], q["memberBytes"])
+            for key in ("archiveSha256", "memberCrc32", "memberSha256"):
+                self.assertNotEqual(aq[key], q[key])
+            ar["memberSha256"] = q["memberSha256"]
+            aq.update(memberSha256=q["memberSha256"], rosterSha256=digest(canon(ar)))
+            published = []
+            observed_private = set()
+            original_end = _CandidateOwnerFrame.end
+
+            def end(receiver, tag):
+                original_end(receiver, tag)
+                if receiver.frame is not None and not observed_private:
+                    # Proven existing frame construction is reached before the
+                    # transport refuses; the test records only its digest.
+                    observed_private.add(digest(receiver.frame))
+
+            with patch.object(_CandidateOwnerFrame, "end", end):
+                with self.assertRaisesRegex(ValueError, "Member byte pin mismatch"):
+                    published.append(capture_pinned_owner_frame(
+                        altered, **self.arguments(aq, ar), owner_ordinal=0, expected_frame_sha256=pin))
+            self.assertEqual(observed_private, {pin})
+            self.assertEqual(published, [])
 
     def test_escaped_attribute_budget_refused_before_full_frame_encoding(self):
         from tempfile import TemporaryDirectory
