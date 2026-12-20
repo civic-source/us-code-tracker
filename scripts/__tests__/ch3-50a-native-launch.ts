@@ -70,7 +70,7 @@ export const canRunChapterNative = process.env.GITHUB_ACTIONS === 'true'
 
 type NativeInvocation =
   | { kind: 'legacy'; fresh: boolean }
-  | { kind: 'current-ch2'; physicalReceiptSha256: string; retainAssets?: true };
+  | { kind: 'current-ch2'; physicalReceiptSha256: string; retainAssets?: true; appendixPair?: true };
 type NativeResult = { report: string; assetPacket: Buffer };
 
 export function runChapterNative(input: string, fresh = false): Promise<string> {
@@ -83,6 +83,14 @@ export function runCurrentChapterNative(input: string, detachedPhysicalReceiptSh
 
 export function runCurrentChapterNativeWithAssets(input: string, detachedPhysicalReceiptSha256: string): Promise<NativeResult> {
   return runBoundedNative(input, {...currentInvocation(detachedPhysicalReceiptSha256), retainAssets:true});
+}
+
+
+export function runCurrentChapterAppendixPairNative(
+  input: string, detachedPhysicalReceiptSha256: string, retainAssets: boolean,
+): Promise<NativeResult> {
+  return runBoundedNative(input, {...currentInvocation(detachedPhysicalReceiptSha256), appendixPair:true,
+    ...(retainAssets ? { retainAssets:true as const } : {}) });
 }
 
 function currentInvocation(detachedPhysicalReceiptSha256: string): Extract<NativeInvocation,{kind:'current-ch2'}> {
@@ -105,7 +113,8 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         : [fileURLToPath(new URL('./ch2-current-native-worker.mjs', import.meta.url)), dir,
           invocation.physicalReceiptSha256,
           fileURLToPath(new URL('../../apps/web/package.json', import.meta.url)),
-          ...(invocation.retainAssets ? ['--emit-validated-assets-fd3'] : [])];
+          ...(invocation.retainAssets ? ['--emit-validated-assets-fd3'] : []),
+          ...(invocation.appendixPair ? ['--current-appendix-pair'] : [])];
       const retainAssets = invocation.kind === 'current-ch2' && invocation.retainAssets === true;
       const child = spawn(process.execPath, ['--max-old-space-size=128', ...args],
         { detached:true, stdio:retainAssets ? ['pipe','pipe','pipe','pipe'] : ['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });

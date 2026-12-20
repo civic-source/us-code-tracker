@@ -106,7 +106,9 @@ export async function runLegacyCh3And50A(nativeDirectory, freshFlag) {
   };
 }
 
-export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPackage, retainAssets = false) {
+export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPackage, retainAssets = false, scope = 'ch2') {
+  assert(scope === 'ch2' || scope === 'ch2-appendix-pair', 'unsupported current native scope');
+  const appendixPair = scope === 'ch2-appendix-pair';
   const r = await boundedInput();
   assert.deepEqual(ordered(Object.keys(r)), ['checkedReadbackRaw','oracleRaw','pages']);
   assert.match(physicalReceiptPin, /^[a-f0-9]{64}$/);
@@ -122,7 +124,8 @@ export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPack
   assert.equal(oracle.candidateOnly, true);
   assert.equal(oracle.releaseEligible, false);
   assert.deepEqual(ordered(Object.keys(receipt)), ['capsuleSha256','edition','installationSha256','pages','profile','routeSha256']);
-  assert.equal(receipt.profile, 'private-ch2-current-positive-physical-readback/v1');
+  assert.equal(receipt.profile, appendixPair ? 'private-current-ch2-appendix-mixed-physical-readback/v1'
+    : 'private-ch2-current-positive-physical-readback/v1');
   assert.equal(receipt.edition, oracle.edition);
   assert.equal(receipt.capsuleSha256, oracle.approvedCandidateInputCapsuleRawSha256);
   assert.equal(receipt.installationSha256, '69b198f4e9d10f2abdbdc7bd8babc7c5937d368f87036b55d330dbfe7edbacfa');
@@ -130,8 +133,11 @@ export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPack
   const registered = Array.from({length:8}, (_,i) => base+'statute/title-9/chapter-2/section-'+(201+i)+'/');
   assert.deepEqual(oracle.owners.map(row => row.url), registered);
   const held = base+'statute/title-42/chapter-21/section-1985/';
-  const excluded = [base+'browse/title-9/chapter-2/',base+'statute/title-42/chapter-21/section-1983/'];
-  assert.deepEqual(oracle.neverIndex, [...excluded, held]);
+  const browse = base+'browse/title-9/chapter-2/';
+  const oldNoindex = base+'statute/title-42/chapter-21/section-1983/';
+  assert.deepEqual(oracle.neverIndex, [browse, oldNoindex, held]);
+  const appendix = base+'appendix/pl-119-162not155/title-18a/criminal-procedure/';
+  const excluded = appendixPair ? [browse, appendix+'rule-2/', appendix+'rule-8/'] : [browse, oldNoindex];
   const seed = r.pages;
   const m = {rows: [...registered, ...excluded].map(url=>({path:url.slice(base.length)+'index.html'}))};
   const paths = ordered(m.rows.map(row=>row.path));
@@ -148,15 +154,23 @@ export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPack
     assert.deepEqual(receipt.pages[leaf], physical, 'physical receipt differs from submitted HTML');
     freshPageBytes[leaf] = physical;
   }
-  assert.deepEqual(freshPageBytes[m.rows[9].path], {bytes:4931,sha256:'ab7d58562d0af977037e7ff88fe4b720044d3f012e950ca45a140669dbb3403a'});
+  if (!appendixPair) {
+    assert.deepEqual(freshPageBytes[m.rows[9].path], {bytes:4931,sha256:'ab7d58562d0af977037e7ff88fe4b720044d3f012e950ca45a140669dbb3403a'});
+  }
   const names = ['operative201','operative207','excludedCredit201','excludedTitle42'];
   assert.equal(oracle.queries.length,names.length);
   const querySpecs = oracle.queries.map((row,i)=>{
     assert(Object.hasOwn(row,'include') !== Object.hasOwn(row,'exclude'));
     return {key:names[i],phrase:row.phrase,urls:row.include ?? [],policy:'current-exact'};
   });
+  if (appendixPair) {
+    // Title 42 is no longer a rendered noindex control in this profile.
+    querySpecs.pop();
+    querySpecs.push({key:'excludedRule2',phrase:'eliminate unjustifiable expense and delay',urls:[],policy:'current-exact'},
+      {key:'excludedRule8',phrase:'Joinder of Offenses or Defendants',urls:[],policy:'current-exact'});
+  }
   const observed=await native({nativeDirectory,webPackage,rows:m.rows,seed,registered,querySpecs,strictCurrent:true,retainAssets});
-  return {evidenceScope:'private-current-ch2-fresh-static-native-fixture-only',
+  return {evidenceScope:appendixPair ? 'private-current-ch2-appendix-fresh-native-only/v1' : 'private-current-ch2-fresh-static-native-fixture-only',
     ...observed,freshPageBytes,physicalReceiptSha256:physicalReceiptPin,candidateOnly:true,releaseEligible:false};
 }
 
@@ -297,7 +311,7 @@ async function native({nativeDirectory,webPackage,rows,seed,registered,querySpec
   assert.deepEqual(Object.keys(entry.languages), ['en']);
   const en = entry.languages.en;
   assert.equal(en.wasm, 'en');
-  assert.equal(en.page_count, registered.length);
+  assert.equal(en.page_count, registered.length, 'native index escaped exact approved owner count');
   const nativeUrls = [];
   let shards = 0;
   const metaPaths = [];
