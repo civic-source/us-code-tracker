@@ -1,11 +1,15 @@
-"""Public synthetic only; exact fixture owner frames are not source authority."""
+"""Candidate frame transaction and a pinned publisher-fragment transport test."""
 import io
 import json
 from pathlib import Path
 from unittest import TestCase
+import sys
 import zlib
 from current_owner_frame_fold import canon, digest, finalize_test_batch
 from olrc_archive_member import _consume_member_stream
+
+# The guarded observer imports a sibling script via the repo root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 FIXTURE_SHA256 = "b8785f440923151fc4b3ee8cafe1067d2dc83737ceb215f3816a0248410ce2f0"
 
@@ -121,3 +125,107 @@ class CurrentOwnerFrameFoldTest(TestCase):
             exposed.extend(_consume_member_stream(Metered(data), len(data), source_sha, source_crc,
                                                   _observer=incorrect_parent)[0])
         self.assertEqual(exposed, [])
+
+
+
+class GuardedSourceFrameTest(TestCase):
+    # Publisher-native §26 byte extent [178825,181126) from usc13.xml
+    # PL119-162 excluding 119-155. The envelope below is a test carrier only.
+    def fixture(self, root, *, mutation=False):
+        from collections import Counter
+        from xml.etree.ElementTree import fromstring
+        from zipfile import ZipFile
+        from olrc_candidate_roster import NS
+
+        fixtures = Path(__file__).parents[1] / "__tests__/fixtures/genuine-olrc"
+        source = (fixtures / "title13-section26-source-fragment.xml").read_bytes()
+        self.assertEqual(digest(source), "86fa8c31bf4c41296769593fc99d3b708810af188770c41c74bae625379a6b43")
+        original = (fixtures / "title13-section26-detached-frame.json").read_bytes()
+        self.assertEqual(digest(original), "5b9fbba40021e01d392365344188a5e82d7d312bf482a2530384a7abbc5faa5f")
+        frame = json.loads(original)
+        frame["ownerOrdinal"] = 0
+        context = [[tag.rsplit("}", 1)[-1], i, p] for tag, i, p in frame["context"]]
+        ancestry = "".join(f'<{tag} identifier="{i}" id="{p}"><num value="{n}">{n}</num>'
+                           for (tag, i, p), n in zip(context, ("13", "1", "II"), strict=True))
+        prefix = (f'<uscDoc xmlns="{NS}" identifier="/us/usc/t13"><meta>'
+                  '<docPublicationName>Online@119-162not155</docPublicationName><docNumber>13</docNumber>'
+                  f'</meta><main>{ancestry}').encode()
+        suffix = b'</subchapter></chapter></title></main></uscDoc>'
+        if mutation:
+            self.assertEqual(source.count(b'date="1957-08-28"'), 1)
+            source = source.replace(b'date="1957-08-28"', b'date="1957-08-27"')
+        data = prefix + source + suffix
+        row = {"publisherId": "idbd03528d-76cd-11f0-842a-a3c49cc8bf0c",
+               "identifier": "/us/usc/t13/s26", "label": "26", "slot": 1,
+               "sourceStatus": None, "disposition": "chapter", "groupMembers": None,
+               "path": "statutes/title-13/chapter-1/section-26.md",
+               "directRoles": ["num", "heading", "content", "sourceCredit", "notes"]}
+        archive = root / "carrier.zip"
+        with ZipFile(archive, "w") as z:
+            z.writestr("usc13.xml", data)
+            z.writestr("usc14.xml", b"unselected")
+        roster = {"candidateOnly": True, "releaseEligible": False,
+                  "completeDirectCohort": True, "edition": "PL 119-162not155",
+                  "member": "usc13.xml", "memberBytes": len(data), "memberSha256": digest(data),
+                  "scope": context, "excludedEditorialOwnerlike": 0, "records": [row]}
+        tree = fromstring(data)
+        def counts(n):
+            return dict(start=n, end=n, upper=n)
+        def depth(t):
+            return 1 + max((depth(c) for c in t), default=0)
+        kids = []
+        for i, child in enumerate(tree.find(f"./{{{NS}}}main/{{{NS}}}title")):
+            kids.append(dict(kind="whole-subtree", ordinalPath=[i], qname=child.tag,
+                             identifier=child.get("identifier"), publisherId=child.get("id"),
+                             **counts(sum(1 for _ in child.iter()))))
+        total = sum(1 for _ in tree.iter())
+        quota = {k: roster[k] for k in ("candidateOnly", "releaseEligible", "edition",
+                                      "member", "memberBytes", "memberSha256")}
+        quota.update(schema="usct.detached-native-structural-meter/v1",
+                     profile="title-direct-or-minimal-native-recursive-split",
+                     rosterSha256=digest(canon(roster)), memberCrc32=f"{zlib.crc32(data):08x}",
+                     archiveEntries=2, archiveBytes=archive.stat().st_size,
+                     archiveSha256=digest(archive.read_bytes()), subtrees=kids,
+                     envelope=counts(total-sum(c["start"] for c in kids)), aggregate=counts(total),
+                     namespaces=dict(Counter(e.tag[1:].split("}", 1)[0] for e in tree.iter())),
+                     maxDepth=depth(tree), maxAttrs=max(len(e.attrib) for e in tree.iter()),
+                     maxAttributeChars=max(sum(len(k)+len(v) for k,v in e.attrib.items())
+                                           for e in tree.iter()))
+        return archive, quota, roster, canon(frame)
+
+    def arguments(self, quota, roster):
+        qr, rr = canon(quota), canon(roster)
+        return dict(quota_raw=qr, quota_sha256=digest(qr), roster_raw=rr, roster_sha256=digest(rr))
+
+    def test_pinned_source_frame_and_unchanged_metadata(self):
+        from tempfile import TemporaryDirectory
+        from olrc_candidate_roster import observe_pinned_roster, capture_pinned_owner_frame
+        with TemporaryDirectory() as folder:
+            archive, q, r, pinned = self.fixture(Path(folder))
+            args = self.arguments(q, r)
+            before = observe_pinned_roster(archive, **args)
+            after, frame = capture_pinned_owner_frame(archive, **args, owner_ordinal=0,
+                                                     expected_frame_sha256=digest(pinned))
+            self.assertEqual((after, frame), (before, pinned))
+            self.assertNotIn("events", before)
+
+    def test_late_member_pin_or_semantic_pin_cannot_return_frame(self):
+        from tempfile import TemporaryDirectory
+        from olrc_candidate_roster import capture_pinned_owner_frame
+        with TemporaryDirectory() as folder:
+            archive, q, r, pinned = self.fixture(Path(folder))
+            valid = self.arguments(q, r)
+            bad_r = {**r, "memberSha256": "f"*64}
+            bad_q = {**q, "memberSha256": "f"*64, "rosterSha256": digest(canon(bad_r))}
+            observed = []
+            for args, expected, ordinal in ((self.arguments(bad_q,bad_r), digest(pinned), 0),
+                                            (valid, "f"*64, 0), (valid, digest(pinned), 1)):
+                with self.assertRaises(ValueError):
+                    observed.extend(capture_pinned_owner_frame(archive, **args, owner_ordinal=ordinal,
+                                                               expected_frame_sha256=expected))
+            self.assertEqual(observed, [])
+            # Refreshed outer and member pins cannot authorize a changed source atom.
+            altered, mq, mr, _ = self.fixture(Path(folder), mutation=True)
+            with self.assertRaisesRegex(ValueError, "Detached source frame differs"):
+                capture_pinned_owner_frame(altered, **self.arguments(mq, mr), owner_ordinal=0,
+                                           expected_frame_sha256=digest(pinned))

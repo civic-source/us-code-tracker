@@ -6,6 +6,8 @@ import re
 from xml.etree.ElementTree import Element
 from zipfile import ZipFile
 
+from current_owner_frame_fold import MAX_EVENTS, validate_frame
+
 from olrc_archive_member import (
     BLOCK, MAX_BYTES, _hold_pinned_archive, _read_archive_row, _selected_rows,
     bound_selected_directory, read_pinned,
@@ -261,7 +263,10 @@ def observe_pinned_roster(archive, *, quota_raw, quota_sha256, roster_raw, roste
 
 
 def _observe_scope(read, q, r, title):
-    g = _CandidateSource(q, r, title)
+    return _feed_scope(read, _CandidateSource(q, r, title))
+
+
+def _feed_scope(read, g):
     g.p.CharacterDataHandler = g.text
     while chunk := read(BLOCK):
         g.feed(chunk)
@@ -315,3 +320,93 @@ def observe_pinned_roster_pair(archive_path, *, scope_wires, expected_pins):
                 reports.append(dict(candidateOnly=True, releaseEligible=False, scope=r['scope'],
                                     records=owners, quotaSha256=qsha, rosterSha256=rsha))
     return tuple(reports)
+
+
+def _expanded(name):
+    uri, _, local = name.rpartition(' ')
+    return '{' + uri + '}' + local if uri else local
+
+
+class _CandidateOwnerFrame(_CandidateSource):
+    """Provisional in-memory frame for one independently pinned ordinary owner."""
+
+    def __init__(self, quota, roster, title, ordinal):
+        self.ordinal = ordinal
+        self.events = None
+        self.modes = []
+        self.text_count = 0
+        self.frame = None
+        super().__init__(quota, roster, title)
+
+    def _append(self, event):
+        require(len(self.events) < MAX_EVENTS, 'Detached frame exceeds event bound')
+        self.events.append(event)
+
+    def start(self, tag, attrs):
+        super().start(tag, attrs)
+        native = self.stack[-1]
+        if native.get('owner') and len(self.rows) == self.ordinal:
+            require(self.events is None and self.frame is None and native['status'] is None,
+                    'Unsupported selected native owner')
+            self.events = []
+        if self.events is not None:
+            if self.modes:
+                self.modes[-1] = 'tail'
+            self.modes.append('text')
+            self._append(['open', _expanded(tag),
+                          sorted([_expanded(k), v] for k, v in attrs.items())])
+
+    def text(self, value):
+        super().text(value)
+        if self.events is not None:
+            self.text_count += len(value)
+            require(self.text_count <= 128 * 1024, 'Detached frame exceeds text bound')
+            mode = self.modes[-1]
+            if self.events and self.events[-1][0] == mode:
+                self.events[-1][1] += value
+            else:
+                self._append([mode, value])
+
+    def end(self, tag):
+        super().end(tag)  # Check the completed exact roster row before sealing the frame.
+        if self.events is not None:
+            self._append(['close', _expanded(tag)])
+            self.modes.pop()
+            if not self.modes:
+                row = self.roster['records'][self.ordinal]
+                require(len(self.rows) == self.ordinal + 1 and self.rows[-1] == row,
+                        'Detached frame has no exact roster row')
+                context = [[_expanded(NS + ' ' + kind), i, p] for kind, i, p in self.roster['scope']]
+                raw = wire({"context": context, "events": self.events,
+                            "outcome": "ordinary", "ownerOrdinal": self.ordinal})
+                validate_frame(raw)
+                self.frame = raw
+                self.events = None
+
+
+def capture_pinned_owner_frame(archive, *, quota_raw, quota_sha256, roster_raw, roster_sha256,
+                               owner_ordinal, expected_frame_sha256):
+    """Return candidate metadata and one detached frame after full archive custody.
+
+    The frame pin must come from an independent reviewed witness, not the
+    observed frame. This interface cannot authorize stages, routes, or search.
+    """
+    q, r, title = admit_candidate_scope(quota_raw, quota_sha256, roster_raw, roster_sha256)
+    require(type(owner_ordinal) is int and 0 <= owner_ordinal < len(r['records'])
+            and r['records'][owner_ordinal]['sourceStatus'] is None
+            and isinstance(expected_frame_sha256, str) and re.fullmatch(r'[a-f0-9]{64}', expected_frame_sha256),
+            'Invalid detached source frame request')
+
+    def observe(read):
+        source = _CandidateOwnerFrame(q, r, title, owner_ordinal)
+        rows = _feed_scope(read, source)
+        require(source.frame is not None and sha(source.frame) == expected_frame_sha256,
+                'Detached source frame differs from the independent pin')
+        return rows, source.frame
+
+    rows, frame = read_pinned(
+        archive, q['archiveBytes'], q['archiveSha256'], q['member'], q['memberBytes'], q['memberSha256'],
+        archive_entries=q['archiveEntries'], member_crc32=int(q['memberCrc32'], 16),
+        verify_only=True, _observer=observe)
+    return (dict(candidateOnly=True, releaseEligible=False, scope=r['scope'], records=rows,
+                 quotaSha256=quota_sha256, rosterSha256=roster_sha256), frame)
