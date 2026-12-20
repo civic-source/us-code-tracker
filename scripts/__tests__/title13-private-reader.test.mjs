@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { projectOrderedEditorialReferencesNotesChildren as projectNotes, projectOrderedNotesChildren as historicalNotes } from '../../packages/transformer/src/candidate-typed-notes.js';
 import { prepareTitle13ReaderFixture } from './title13-private-reader-witness.mjs';
+import { prepareTitle42ReaderFixture } from './title42-private-reader-witness.mjs';
 
 const sha = raw => createHash('sha256').update(raw).digest('hex');
 const read = file => readFileSync(new URL(file, import.meta.url));
@@ -61,10 +62,8 @@ test('authenticates the genuine nested owner and preserves only its exact Notes 
   expect(sha(JSON.stringify(observed))).not.toBe('6de8a112ba5991e84a9c0ab27400fa89b112112ced75f2b4d4be9791ace85830');
 });
 
-test('serves the candidate through the unchanged private Astro route without a search grant', () => {
-  const { input, policy, grant } = prepareTitle13ReaderFixture(frame);
-  expect(policy.contentSha256).toBe('fa9f97b3ec81c76da498454c2e764dae45a6cb60e7a6f16acc27f7c6748bbca4');
-  const stage = mkdtempSync(join(tmpdir(), 'civic-title13-reader-'));
+function verifyStaticReader({ input, policy, grant }, { relative, size, digest }) {
+  const stage = mkdtempSync(join(tmpdir(), 'civic-private-reader-'));
   try {
     for (const location of ['src/components/candidate', 'src/pages/statute', 'src/inputs', 'node_modules', 'tmp', 'home']) {
       mkdirSync(join(stage, location), { recursive: true });
@@ -79,32 +78,46 @@ test('serves the candidate through the unchanged private Astro route without a s
     const paths = readdirSync(join(stage, 'dist'), { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile()).map(entry => entry.name);
     expect(paths).toEqual(['index.html']);
-    const fd = openSync(join(stage, 'dist/statute/title-13/chapter-1/section-26/index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const fd = openSync(join(stage, 'dist', relative, 'index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let body;
     try {
       const info = fstatSync(fd);
       expect(info.isFile()).toBe(true);
-      expect(info.size).toBe(3140);
-      body = Buffer.alloc(3141);
+      expect(info.size).toBe(size);
+      body = Buffer.alloc(size + 1);
       let cursor = 0;
       while (cursor < body.length) {
         const count = readSync(fd, body, cursor, body.length - cursor, null);
         if (count === 0) break;
         cursor += count;
       }
-      expect(cursor).toBe(3140);
+      expect(cursor).toBe(size);
       body = body.subarray(0, cursor);
     } finally {
       closeSync(fd);
     }
-    // Independently read back the XML's operative/Credit/Notes DOM before recording
-    // this exact pinned output, including both native dates and all inert locators.
-    expect(sha(body)).toBe('1cfaed5db018a155653e93094627182069e386c02d866d8e3fd9f2d66f5301ae');
+    // The digest pins the HTML independently checked against its source roles.
+    expect(sha(body)).toBe(digest);
     expect(body.toString('utf8')).toContain('content="noindex,nofollow"');
     expect(body.toString('utf8')).not.toContain('data-pagefind-body');
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
+}
+
+test('serves the Title 13 candidate through the unchanged private Astro route without a search grant', () => {
+  const prepared = prepareTitle13ReaderFixture(frame);
+  expect(prepared.policy.contentSha256).toBe('fa9f97b3ec81c76da498454c2e764dae45a6cb60e7a6f16acc27f7c6748bbca4');
+  verifyStaticReader(prepared, { relative: 'statute/title-13/chapter-1/section-26', size: 3140,
+    digest: '1cfaed5db018a155653e93094627182069e386c02d866d8e3fd9f2d66f5301ae' });
+}, 35_000);
+
+test('renders genuine Title 42 §1983 with exact private roles and no search grant', () => {
+  const native = read('./fixtures/genuine-olrc/title42-section1983-detached-frame.json').toString('utf8');
+  const expected = read('./fixtures/genuine-olrc/title42-section1983-independent-roles.json');
+  const prepared = prepareTitle42ReaderFixture(native, expected);
+  verifyStaticReader(prepared, { relative: 'statute/title-42/chapter-21/section-1983', size: 4931,
+    digest: 'ab7d58562d0af977037e7ff88fe4b720044d3f012e950ca45a140669dbb3403a' });
 }, 35_000);
 
 
