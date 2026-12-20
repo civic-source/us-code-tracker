@@ -1,0 +1,27 @@
+---
+import { createHash } from 'node:crypto';
+import PrivateOwnerLayout from '../../../../../../components/candidate/PrivateRule2TestOwnerLayout.astro';
+import raw from '../../../../../../inputs/rule2-typed-evidence.json';
+
+const fixed = 'b5f217e24cb011241db41b51721a8f949cb6fe9e96a86dbe3c07f7999dfc360b';
+if (typeof raw !== 'string' || Buffer.byteLength(raw) !== 3661
+    || createHash('sha256').update(raw).digest('hex') !== fixed) {
+  throw new Error('Exact retained rule evidence required');
+}
+const { route, selected, content, sourceContext } = JSON.parse(raw);
+const edition = 'pl-119-162not155';
+const base = '/us-code-tracker/';
+if (route !== 'appendix/pl-119-162not155/title-18a/criminal-procedure/rule-8/'
+    || selected.owner !== 'id976a10d3-f306-11f1-9eac-8d1822c3cc36'
+    || selected.identifier !== '/us/usc/t18a/courtRules/Crim/rule8' || selected.role !== 'appendix-rule'
+    || selected.memberSha256 !== '06bbd4cf1ce9b567d85a5a34a723fd00d2f94c2b8830750b9ab1af7b52bde388'
+    || sourceContext.owner !== 'id9765557a-f306-11f1-9eac-8d1822c3cc36'
+    || sourceContext.heading !== 'FEDERAL RULES OF CRIMINAL PROCEDURE' || sourceContext.requiresSeparateShellAside !== false) {
+  throw new Error('Exact reviewed rule/context identity differs');
+}
+const approvedRoutes = { [route]: { ...selected, externalHrefs: [],
+  appendixContext: { kind: 'none' as const, family: 'criminal-procedure' as const, memberSha256: selected.memberSha256 } } };
+const sourceAppendixOwnerProof = Object.freeze({token: Symbol.for('usct.test-only-installed-appendix-owner/v1'),
+  route, edition, selected, approvedRoutes, content});
+---
+<PrivateOwnerLayout {route} {edition} {base} {selected} {approvedRoutes} {content} {sourceAppendixOwnerProof} />
