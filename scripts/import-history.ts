@@ -336,22 +336,21 @@ export async function stageOwnedArchiveTitleCandidate(
  * schedule nor the returned identity report is owner or publication approval.
  * The initial schedule is unchanged; selected reports this one member's outcome.
  */
-export async function stageScheduledOwnedArchiveTitleCandidate(
-  input: Readonly<{
+type ScheduledSourceInput = Readonly<{
     officialRaw: string;
     policyRaw: string;
     archivePath: string;
     inventoryJson?: string;
     generatedAt: string;
-  }>,
-  expected: Readonly<{
+  }>;
+type ScheduledSourceExpected = Readonly<{
     edition: string;
     memberName: string;
     policySha256: string;
     inventorySha256?: string;
-  }>,
-  rateLimiter: TokenBucket,
-) {
+  }>;
+
+function bindScheduledOwnedArchiveTitleCandidate(input: ScheduledSourceInput, expected: ScheduledSourceExpected) {
   // Audit exact inventory and edition before handing any path to the holder.
   const { officialRaw, policyRaw, archivePath, inventoryJson, generatedAt } = input;
   const { edition, memberName, policySha256, inventorySha256 } = expected;
@@ -378,12 +377,86 @@ export async function stageScheduledOwnedArchiveTitleCandidate(
       || !point || point.label !== `PL ${edition}` || declared.members.length !== schedule.members.length) {
     throw new Error('Measured scheduler row is not the exact selected archive member');
   }
-  const selected = await stageOwnedArchiveTitleCandidate(point, match[1]!, {
+  return { schedule, point, paddedTitle: match[1]!, request: {
     archivePath, archivePin: { sha256: declared.archiveSha256, byteLength: declared.archiveBytes },
     memberPin: { name: row.name, sha256: row.sha256, byteLength: row.bytes },
     selection: { archiveEntries: declared.members.length, memberCrc32: row.crc32 },
     ...(inventory === undefined ? {} : { inventory }), generatedAt,
-  }, rateLimiter);
+  } };
+}
+
+export async function stageScheduledOwnedArchiveTitleCandidate(
+  input: ScheduledSourceInput, expected: ScheduledSourceExpected, rateLimiter: TokenBucket,
+) {
+  const { schedule, point, paddedTitle, request } = bindScheduledOwnedArchiveTitleCandidate(input, expected);
+  const selected = await stageOwnedArchiveTitleCandidate(point, paddedTitle, request, rateLimiter);
+  return { schedule, selected };
+}
+
+/** Report a complete held source identity/hold roster, never a legal body or route approval. */
+export async function traceScheduledOwnedArchiveTitleCandidate(
+  input: ScheduledSourceInput, expected: ScheduledSourceExpected,
+) {
+  const { schedule, point, paddedTitle, request } = bindScheduledOwnedArchiveTitleCandidate(input, expected);
+  const { memberPin, inventory } = request;
+  const base = { candidateOnly: true as const, releaseEligible: false as const,
+    edition: point.label, member: memberPin.name, sourceSha256: memberPin.sha256 };
+  const hold = (at: 'pre-read' | 'holder' | 'trace', reason: string) =>
+    ({ schedule, selected: { ...base, state: 'member-held' as const, at, reason } });
+  if (!Number.isSafeInteger(memberPin.byteLength) || memberPin.byteLength < 1
+      || memberPin.byteLength > MAX_OWNED_TITLE_CANDIDATE_BYTES) {
+    return hold('pre-read', 'unsupported-member-width');
+  }
+  if (!inventory || Buffer.byteLength(inventory.json) > 128 * 1024
+      || !/^[0-9a-f]{64}$/.test(inventory.sha256)
+      || createHash('sha256').update(inventory.json).digest('hex') !== inventory.sha256) {
+    return hold('pre-read', 'missing-or-unbound-independent-inventory');
+  }
+  const held = await extractArchiveMember(request);
+  if (!held.ok) return hold('holder', 'pinned-member-unavailable');
+  let source: string;
+  try {
+    source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(held.value);
+  } catch {
+    return hold('trace', 'invalid-source-encoding');
+  }
+  const title = String(Number(paddedTitle));
+  const trace = traceOwnedTitleAdmission(source, { title, release: point.label,
+    generatedAt: request.generatedAt, sourceSha256: memberPin.sha256 }, inventory.json, inventory.sha256);
+  if (!trace.ok) return hold('trace', 'independent-owner-trace-refused');
+  const result = trace.value;
+  if (result.candidateOnly !== true || result.releaseEligible !== false || result.title !== title
+      || result.release !== point.label || result.sourceSha256 !== memberPin.sha256
+      || result.manifestSha256 !== inventory.sha256 || !result.records.length) {
+    return hold('trace', 'bounded-owner-report-refused');
+  }
+  const records: Array<{
+    publisherId: string; identifier: string;
+  } & ({ state: 'identity-only'; reason: null } | {
+    state: 'held';
+    reason: 'typed-grouped-disposition-required' | 'typed-nonoperative-disposition-required' | 'chapterless-routing-required';
+  })> = [];
+  let identityOnlyCount = 0;
+  for (const { publisherId, identifier, state, reason } of result.records) {
+    if (typeof publisherId !== 'string' || !publisherId || typeof identifier !== 'string' || !identifier) {
+      return hold('trace', 'bounded-owner-report-refused');
+    }
+    if (state === 'identity-only' && reason === null) {
+      records.push({ publisherId, identifier, state, reason });
+      identityOnlyCount++;
+    } else if (state === 'held' && (reason === 'typed-grouped-disposition-required'
+        || reason === 'typed-nonoperative-disposition-required' || reason === 'chapterless-routing-required')) {
+      records.push({ publisherId, identifier, state, reason });
+    } else {
+      return hold('trace', 'bounded-owner-report-refused');
+    }
+  }
+  const selected = { ...base, state: 'member-identity-accounted' as const, inventorySha256: inventory.sha256,
+    identityOnlyCount, heldCount: records.length - identityOnlyCount, records };
+  // The report limit excludes the separately bounded, unchanged candidate schedule.
+  if (Buffer.byteLength(JSON.stringify(selected)) > 128 * 1024) {
+    return hold('trace', 'bounded-owner-report-refused');
+  }
   return { schedule, selected };
 }
 

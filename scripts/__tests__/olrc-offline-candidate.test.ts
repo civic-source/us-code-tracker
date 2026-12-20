@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { TokenBucket } from '../../packages/shared/src/index.js';
 import { expect, it } from 'vitest';
-import { stageOwnedArchiveTitleCandidate, stageScheduledOwnedArchiveTitleCandidate } from '../import-history.js';
+import { stageOwnedArchiveTitleCandidate, stageScheduledOwnedArchiveTitleCandidate,
+  traceScheduledOwnedArchiveTitleCandidate } from '../import-history.js';
 import { parseReleasePointStr } from '../lib/release-points.js';
 
 const exec = promisify(execFile);
@@ -148,3 +149,81 @@ print(format(zlib.crc32(member),'08x'))`, archivePath, source], { timeout: 5000 
     await rm(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+it('accounts for a complete mixed owner roster without admitting bodies or routes', async () => {
+  const second = 'id00000000-0000-0000-0000-000000000002';
+  const third = 'id00000000-0000-0000-0000-000000000003';
+  const mixed = source.replace('</chapter>',
+    '<section id="' + second + '" identifier="/us/usc/t9/s2" status="repealed">'
+    + '<num value="2">2</num><heading>Repealed</heading></section>'
+    + '<section id="' + third + '" identifier="/us/usc/t9/s3...4" status="repealed">'
+    + '<num value="3 to 4">3 to 4</num><heading>Repealed</heading></section></chapter>');
+  const detached = JSON.parse(inventory);
+  detached.sourceSha256 = digest(mixed);
+  const parent = { chapterIdentifier: '/us/usc/t9/ch1', sourceStatus: 'repealed' };
+  detached.records.push({ ...parent, publisherId: second, identifier: '/us/usc/t9/s2',
+    label: '2', disposition: 'chapter', path: 'statutes/title-9/chapter-1/section-2.md', members: null });
+  detached.records.push({ ...parent, publisherId: third, identifier: '/us/usc/t9/s3...4',
+    label: '3 to 4', disposition: 'range', path: null, members: ['3', '4'] });
+  const inventoryJson = JSON.stringify(detached);
+  const dir = await mkdtemp(join(tmpdir(), 'olrc-mixed-trace-'));
+  try {
+    const archivePath = join(dir, 'current.zip');
+    const { stdout } = await exec('python3', ['-IB', '-c', `import sys,zipfile,zlib
+data=sys.argv[2].encode('utf-8')
+with zipfile.ZipFile(sys.argv[1],'w',compression=zipfile.ZIP_DEFLATED) as z:
+ z.writestr('usc09.xml',data)
+ z.writestr('usc50A.xml',b'<appendix/>')
+print(format(zlib.crc32(data),'08x'))`, archivePath, mixed], { timeout: 5000 });
+    const zip = await readFile(archivePath);
+    const members = [
+      { name: 'usc09.xml', bytes: Buffer.byteLength(mixed), sha256: digest(mixed), crc32: stdout.trim(), filenameFamily: 'regular' },
+      { name: 'usc50A.xml', bytes: 11, sha256: digest('<appendix/>'), crc32: '63522d7e', filenameFamily: 'appendix' },
+    ];
+    const canonical = (value: unknown) => JSON.stringify(value, (_, entry) =>
+      entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
+    const officialRaw = canonical({ schema: 'usct.all-title-measured-source-members/v1',
+      archiveBytes: zip.length, archiveSha256: digest(zip), edition: '119-162not155', members,
+      releaseEligible: false, sourceManifestOnly: true, uncompressedBytes: members[0]!.bytes + 11,
+      xmlEditionAndMemberMetadataVerified: true,
+    }) + '\n';
+    const policyRaw = canonical({ edition: '119-162not155', manifestSha256: digest(officialRaw),
+      members: members.map(row => ({ name: row.name, memberSha256: row.sha256,
+        lane: row.name === 'usc50A.xml' ? 'notice' : 'owner',
+        noticePath: row.name === 'usc50A.xml' ? 'appendix/pl-119-162not155/title-50a/index.html' : null,
+        sampleReceiptSha256: null,
+      })), releaseEligible: false, reservedTitles: ['53'], schema: 'usct.private-source-member-policy/v1',
+    });
+    const input = { officialRaw, policyRaw, archivePath, generatedAt: '2026-12-19T00:00:00.000Z', inventoryJson };
+    const expected = { edition: '119-162not155', memberName: 'usc09.xml',
+      policySha256: digest(policyRaw), inventorySha256: digest(inventoryJson) };
+    const report = await traceScheduledOwnedArchiveTitleCandidate(input, expected);
+    expect(report.selected).toEqual({ state: 'member-identity-accounted', candidateOnly: true,
+      releaseEligible: false, edition: 'PL 119-162not155', member: expected.memberName,
+      sourceSha256: digest(mixed), inventorySha256: expected.inventorySha256,
+      identityOnlyCount: 1, heldCount: 2,
+      records: [
+        { publisherId: owner, identifier: '/us/usc/t9/s1', state: 'identity-only', reason: null },
+        { publisherId: second, identifier: '/us/usc/t9/s2', state: 'held', reason: 'typed-nonoperative-disposition-required' },
+        { publisherId: third, identifier: '/us/usc/t9/s3...4', state: 'held', reason: 'typed-grouped-disposition-required' },
+      ],
+    });
+    const old = await stageScheduledOwnedArchiveTitleCandidate(input, expected,
+      new TokenBucket({ capacity: 2, refillRate: 2, refillIntervalMs: 10 }));
+    expect(old.selected).toMatchObject({ state: 'member-held', at: 'producer' });
+    expect(old.schedule).toEqual(report.schedule);
+    for (const [other, pin, at] of [
+      [{ ...input, inventoryJson: inventoryJson + ' ' }, expected, 'pre-read'],
+      [{ ...input, archivePath: join(dir, 'absent.zip') }, expected, 'holder'],
+      [{ ...input, inventoryJson: inventoryJson.replace('s3...4', 's3...5') },
+        { ...expected, inventorySha256: digest(inventoryJson.replace('s3...4', 's3...5')) }, 'trace'],
+    ] as const) {
+      const refused = await traceScheduledOwnedArchiveTitleCandidate(other, pin);
+      expect(refused.selected).toMatchObject({ state: 'member-held', at, releaseEligible: false });
+      expect(refused.selected).not.toHaveProperty('records');
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
