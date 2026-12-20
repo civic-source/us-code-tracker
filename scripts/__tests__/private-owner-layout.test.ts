@@ -47,7 +47,8 @@ for (const child of [frame,slot]) {
 const guardedSlot=/\(\) => \$\$render\x60\$\{\$\$renderComponent\(\$\$result, "ContentNodes", ContentNodes, \{ "content": content \}\)\}\x60 \}\)\}/;
 if (!guardedSlot.test(result.code)) throw Error('Native content slot gained whitespace or a wrapper');
 if ((slot.code.match(/\$\$renderComponent\(\$\$result, "Tag", Tag/g) ?? []).length!==10
-    || !/n9\.children\.map\(\(n\) => "text" in n \? n\.text : null\)/.test(slot.code)
+    || !/n9\.children\.map\(renderLeaf\)/.test(slot.code)
+    || !/function renderLeaf\(node\) \{\s*if \(!\("text" in node\)\) throw new Error\("Candidate renderer exceeded content depth limit"\);\s*return node\.text;\s*\}/.test(slot.code)
     || /set:html|current-statute-body|data-pagefind-body|data-publisher-id/.test(a.slotSource)) {
  throw Error('Native content slot departed from the closed serializer boundary');
 }
