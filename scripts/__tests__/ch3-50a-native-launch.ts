@@ -1,8 +1,47 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+type NativeShape = ReadonlyMap<string, NativeShape | null>;
+const nativeLeaves: NativeShape = new Map<string, NativeShape | null>([
+  ['pagefind_extended', null],
+  ['verified-esm', new Map<string, NativeShape | null>([
+    ['package.json', null],
+    ['lib', new Map(['index.js', 'service.js', 'encoding.js', 'resolveBinary.js'].map(name => [name, null]))],
+  ])],
+]);
+
+// Linux-only runner. Anchor traversal to O_NOFOLLOW directory descriptors,
+// even when a failed worker left an incomplete or unexpected tree.
+export function cleanPrivateNativeDirectory(root: string): void {
+  function clean(path: string, allowed: NativeShape): void {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const held = '/proc/self/fd/' + fd;
+      const entries = readdirSync(held);
+      for (const name of entries) {
+        if (!allowed.has(name)) throw new Error('Unexpected native scratch entry');
+        const leaf = join(held, name);
+        const shape = allowed.get(name);
+        if (shape instanceof Map) clean(leaf, shape);
+        else {
+          const st = lstatSync(leaf);
+          if (!st.isFile() || st.nlink !== 1) throw new Error('Unexpected native scratch leaf');
+          unlinkSync(leaf);
+        }
+      }
+      const opened = fstatSync(fd, {bigint:true});
+      const named = lstatSync(path, {bigint:true});
+      if (!named.isDirectory() || opened.dev !== named.dev || opened.ino !== named.ino) {
+        throw new Error('Native scratch directory custody changed');
+      }
+      rmdirSync(path);
+    } finally { closeSync(fd); }
+  }
+  clean(root, nativeLeaves);
+}
 
 async function withPrivateNativeDirectory(run: (dir: string) => Promise<string>): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'usct-native-search-'));
@@ -16,11 +55,7 @@ async function withPrivateNativeDirectory(run: (dir: string) => Promise<string>)
     throw error;
   } finally {
     try {
-      try { unlinkSync(join(dir, 'pagefind_extended')); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      rmdirSync(dir);
+      cleanPrivateNativeDirectory(dir);
     } catch (error) {
       if (failed) throw new AggregateError([failure, error], 'Native test and private directory cleanup failed');
       throw error;
@@ -33,15 +68,35 @@ async function withPrivateNativeDirectory(run: (dir: string) => Promise<string>)
 export const canRunChapterNative = process.env.GITHUB_ACTIONS === 'true'
   && process.platform === 'linux' && process.arch === 'x64';
 
+type NativeInvocation =
+  | { kind: 'legacy'; fresh: boolean }
+  | { kind: 'current-ch2'; physicalReceiptSha256: string };
+
 export function runChapterNative(input: string, fresh = false): Promise<string> {
+  return runBoundedNative(input, { kind: 'legacy', fresh });
+}
+
+export function runCurrentChapterNative(input: string, detachedPhysicalReceiptSha256: string): Promise<string> {
+  if (typeof detachedPhysicalReceiptSha256 !== 'string' || detachedPhysicalReceiptSha256.length !== 64
+      || !/^[0-9a-f]{64}$/.test(detachedPhysicalReceiptSha256)) {
+    throw new Error('Current native test requires a detached physical receipt pin');
+  }
+  return runBoundedNative(input, { kind: 'current-ch2', physicalReceiptSha256: detachedPhysicalReceiptSha256 });
+}
+
+function runBoundedNative(input: string, invocation: NativeInvocation): Promise<string> {
   if (!canRunChapterNative || Buffer.byteLength(input) >= 128 * 1024) {
     throw new Error('Native worker is restricted to its bounded ordinary CI fixture');
   }
   return withPrivateNativeDirectory(dir => new Promise<string>((resolveResult, rejectResult) => {
       // One bounded worker group; never inherit Node preload or binary overrides.
-      const child = spawn(process.execPath,
-        ['--max-old-space-size=128', fileURLToPath(new URL('./ch3-50a-native-worker.mjs', import.meta.url)), dir,
-          ...(fresh ? ['--fresh-static-verified'] : [])],
+      const args = invocation.kind === 'legacy'
+        ? [fileURLToPath(new URL('./ch3-50a-native-worker.mjs', import.meta.url)), dir,
+          ...(invocation.fresh ? ['--fresh-static-verified'] : [])]
+        : [fileURLToPath(new URL('./ch2-current-native-worker.mjs', import.meta.url)), dir,
+          invocation.physicalReceiptSha256,
+          fileURLToPath(new URL('../../apps/web/package.json', import.meta.url))];
+      const child = spawn(process.execPath, ['--max-old-space-size=128', ...args],
         { detached:true, stdio:['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });
       const stdout: Buffer[] = [], stderr: Buffer[] = [];
       let outBytes=0, errBytes=0, settled=false, fault: Error | undefined;
