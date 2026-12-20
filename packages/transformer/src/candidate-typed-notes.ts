@@ -415,7 +415,19 @@ function paragraphGroup(n: CandidateNote): ParagraphNote {
   return { ...fields, paragraphs: paragraph === null ? [] : [paragraph] };
 }
 
-const CODIFICATION_XML_TEXT = /^[\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]*$/u;
+function isCodificationXmlText(value: string): boolean {
+  // for...of coalesces valid surrogate pairs; a lone surrogate remains
+  // in the excluded range U+D800–U+DFFF.
+  for (const character of value) {
+    const point = character.codePointAt(0)!;
+    if (point === 0x09 || point === 0x0a || point === 0x0d
+      || (point >= 0x20 && point <= 0xd7ff)
+      || (point >= 0xe000 && point <= 0xfffd)
+      || (point >= 0x10000 && point <= 0x10ffff)) continue;
+    return false;
+  }
+  return true;
+}
 
 /** A small detached-owner profile, deliberately independent of full-title caps.
  * AST is inert preserve-order data from the source decoder, not an arbitrary JS object API.
@@ -423,7 +435,7 @@ const CODIFICATION_XML_TEXT = /^[\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{
 function boundEditorialCodification(detached: unknown): void {
   let nodes = 0, total = 0;
   function boundedText(v: unknown, limit: number) {
-    need(typeof v === 'string' && v.length <= limit && CODIFICATION_XML_TEXT.test(v),
+    need(typeof v === 'string' && v.length <= limit && isCodificationXmlText(v),
       'bounded Codification source text');
     const width = Buffer.byteLength(v);
     total += width;
