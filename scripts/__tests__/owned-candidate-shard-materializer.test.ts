@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, renameSync,
-  realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -16,6 +17,20 @@ vi.mock('node:fs',async importOriginal=>{
   }};
 });
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+function readHeldMarker(path:string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const identity = fstatSync(fd);
+    expect(identity.isFile()).toBe(true);
+    expect(identity.size).toBeGreaterThan(0);
+    expect(identity.size).toBeLessThanOrEqual(32 * 1024);
+    const raw = readFileSync(fd);
+    expect(raw.length).toBe(identity.size);
+    return {raw, dev:identity.dev, ino:identity.ino};
+  } finally {
+    closeSync(fd);
+  }
+}
 const choose=()=> {
   const row={publisherId:'id00000000-0000-0000-0000-000000000001',identifier:'/us/usc/t52/s1',
     chapterIdentifier:'/us/usc/t52/stI/ch1',path:'statutes/title-52/chapter-1/section-1.md',
@@ -36,19 +51,17 @@ it.skipIf(process.platform!=='linux')('exposes only independently verified shard
   expect(result).toMatchObject({candidateOnly:true,releaseEligible:false,owners:1,shards:1,receiptSha256:p.pin});
   expect(readdirSync(root).sort()).toEqual(['complete.json',result.directory].sort());
   const marker=join(root,'complete.json'), stage=join(root,result.directory);
-  const raw=readFileSync(marker);
-  const content=JSON.parse(raw.toString('utf8'));
+  const before=readHeldMarker(marker);
+  const content=JSON.parse(before.raw.toString('utf8'));
   expect(content).toEqual({schema:'usct.private-owned-body-shards-completion/v1',candidateOnly:true,
     releaseEligible:false,directory:result.directory,receiptSha256:p.pin,receiptRaw:p.receiptRaw});
-  expect(lstatSync(marker).ino).toBe(lstatSync(join(stage,'complete.json')).ino);
+  expect(readHeldMarker(join(stage,'complete.json'))).toEqual(before);
   const name=[...p.files.keys()][0]!;
   expect(readdirSync(stage).sort()).toEqual(['complete.json',name].sort());
   const witness=verifyOwnedCandidateShards(content.receiptRaw,p.pin,new Map([[name,readFileSync(join(stage,name))]]));
   expect(witness.owners).toBe(1);
-  const before=lstatSync(marker);
   expect(run).toThrow(/EEXIST/);
-  expect(lstatSync(marker).ino).toBe(before.ino);
-  expect(readFileSync(marker)).toEqual(raw);
+  expect(readHeldMarker(marker)).toEqual(before);
   expect(readdirSync(root).sort()).toEqual(['complete.json',result.directory].sort());
 }));
 

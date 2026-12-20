@@ -81,9 +81,11 @@ export function materializeOwnedCandidateShards(
   const copied=new Map<string,Uint8Array>();
   need(files.size>0&&files.size<=MAX_COUNT,'candidate shard file count');
   for(const [name,bytes] of files){
-    need(copied.size<MAX_COUNT&&typeof name==='string'&&leafName.test(name)&&!copied.has(name)
-      && bytes instanceof Uint8Array&&bytes.buffer instanceof ArrayBuffer
-      && bytes.length>0&&bytes.length<=MAX_LEAF,'invalid provisional shard input');
+    need(copied.size < MAX_COUNT && typeof name === 'string' && leafName.test(name)
+      && !copied.has(name), 'invalid provisional shard name or count');
+    need((bytes instanceof Uint8Array) && (bytes.buffer instanceof ArrayBuffer),
+      'invalid provisional shard backing');
+    need(bytes.length > 0 && bytes.length <= MAX_LEAF, 'invalid provisional shard width');
     copied.set(name,Buffer.from(bytes));
   }
   // Pin retained by caller before any materialization. No directory opened or created for a bad plan.
@@ -100,12 +102,14 @@ export function materializeOwnedCandidateShards(
       && same(parent,ancestors.at(-1)!.st)&&sameAncestors(ancestors),'candidate shard root must be owned mode 0700');
     const stagePath=mkdtempSync(join(rootHeld,'owner-shards-'));
     stageName=basename(stagePath);
-    stageIdentity=lstatSync(stagePath);
     stagefd=openSync(stagePath,dirFlags);
     const stageHeld=descriptorPath(stagefd);
     const d=fstatSync(stagefd);
     need(d.isDirectory()&&d.dev===parent.dev&&d.uid===parent.uid&&permits(d.mode,0o700)
-      && same(d,stageIdentity)&&same(d,lstatSync(stagePath)),'provisional shard directory custody differs');
+      && same(d,lstatSync(stagePath)),'provisional shard directory custody differs');
+    // Only a verified held directory may be removed on rollback. A failed
+    // open or identity check leaves the unverified name for the scratch owner.
+    stageIdentity=d;
     const snapshots=new Map<string,Uint8Array>();
     for(const [name,bytes] of copied) {
       signal?.throwIfAborted();
