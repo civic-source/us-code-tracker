@@ -225,3 +225,112 @@ def _scan_bound_mixed_archive(artifact, pages, assets, *, capture_assets):
     return stream, meter, packet
 
 
+# Opt-in candidate-only composition for independently pinned ordinary chapter scopes.
+def _bind_scoped_mixed_candidate(*, plan_raw, expected_plan_sha256,
+                                 native_raw, expected_native_sha256, asset_packet, expected_asset_packet_sha256):
+    """Bind independently normalized physical/source expectations before touching a TAR.
+
+    The plan is the normalized physical witness: source-owned scope relationships, exact
+    pre-index HTML leaf pins, independently checked source query oracle pins and query sets.
+    The caller independently pins this witness and the exact baseline native observation and
+    transferred packet. This parse never creates authority from emitted archive contents.
+    """
+    plan = approved_json(plan_raw, expected_plan_sha256, 16 * 1024, "unbound private scope plan")
+    native = approved_json(native_raw, expected_native_sha256, 32 * 1024, "unbound scoped native observation")
+    need(set(plan) == {"schema", "edition", "scopes", "queries"} and
+         plan["schema"] == "usct.private-ordinary-chapter-search-plan/v1" and
+         type(plan["edition"]) is str and re.fullmatch(r"pl-[1-9][0-9]{0,2}-[1-9][0-9]{0,4}(?:not[1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4})*)?", plan["edition"])
+         and type(plan["scopes"]) is list and 2 <= len(plan["scopes"]) <= 8, "invalid private scope plan")
+    pages, source_members, registered, order, owners, coordinates = {}, {}, [], [], set(), set()
+    oracles = []
+    for scope in plan["scopes"]:
+        need(type(scope) is dict and set(scope) == {"chapter", "memberSha256", "sourceOracleSha256", "browse", "owners"}
+             and type(scope["chapter"]) is str and is_pin(scope["memberSha256"]) and is_pin(scope["sourceOracleSha256"])
+             and type(scope["owners"]) is list and 1 <= len(scope["owners"]) <= 30, "invalid private chapter scope")
+        match = re.fullmatch(r"title-([1-9][0-9]?)/chapter-([1-9][0-9]{0,6})", scope["chapter"])
+        need(match is not None and scope["chapter"] not in order, "unknown or duplicate private chapter scope")
+        title, chapter = match.groups()
+        need(title not in source_members or source_members[title] == scope["memberSha256"],
+             "private title member changed between scopes")
+        source_members[title] = scope["memberSha256"]
+        order.append(scope["chapter"])
+        oracles.append(scope["sourceOracleSha256"])
+        pages["browse/" + scope["chapter"] + "/index.html"] = scope["browse"]
+        for row in scope["owners"]:
+            need(type(row) is dict and set(row) == {"owner", "identifier", "section", "page"} and
+                 type(row["owner"]) is str and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["owner"])
+                 and type(row["section"]) is str and re.fullmatch(r"[1-9][0-9]{0,7}", row["section"])
+                 and row["identifier"] == f"/us/usc/t{title}/s{row['section']}",
+                 "invalid private ordinary owner coordinates")
+            route = f"statute/{scope['chapter']}/section-{row['section']}/"
+            need(row["owner"] not in owners and row["identifier"] not in coordinates and route + "index.html" not in pages,
+                 "duplicate private owner or path")
+            owners.add(row["owner"]); coordinates.add(row["identifier"])
+            pages[route + "index.html"] = row["page"]
+            registered.append(BASE + route)
+    need(len(pages) <= 32, "private chapter page roster exceeds bound")
+    queries = plan["queries"]
+    need(type(queries) is dict and 2 <= len(queries) <= 24
+         and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", k) and type(v) is list
+                 and len(v) <= len(registered) and all(type(u) is str and u in registered for u in v)
+                 and len(set(v)) == len(v) for k,v in queries.items())
+         and any(queries.values()) and not all(queries.values()), "wrong private query oracle")
+    old_baseline = native.get("scope") == "fixed-current-two-chapter-private-native-only"
+    normalized_baseline = native.get("scope") == "usct.private-scoped-native-baseline/v1"
+    need((old_baseline and len(order)==2 and "archiveAssetQueryOnly" not in native
+          and "baselineNativeBuild" not in native)
+         or (normalized_baseline and native.get("archiveAssetQueryOnly") is False
+             and native.get("baselineNativeBuild") is True), "expected witnessed baseline native observation")
+    need(native.get("sourceOracleSha256") == oracles, "scoped native source query witness differs")
+    need(native.get("edition") == plan["edition"] and native.get("candidateOnly") is True
+         and native.get("releaseEligible") is False and native.get("version") == "1.5.2"
+         and native.get("checkedMarkedPages") == pages
+         and native.get("expectedNativeUrls") == registered and native.get("nativeUrls") == sorted(registered)
+         and native.get("queries") == queries, "native report does not bind approved scoped generation")
+    # Existing real host reports one scalar when every source scope is the same title.
+    # The future multi-title host must explicitly report its exact independently checked source member map.
+    if "sourceMembers" in native:
+        need("sourceMemberSha256" not in native and native["sourceMembers"] == source_members,
+             "native title member map differs")
+    else:
+        need(len(source_members) == 1 and native.get("sourceMemberSha256") == next(iter(source_members.values())),
+             "native scalar source member cannot bind these scopes")
+    page_assets = native.get("assetManifest")
+    need(type(page_assets) is dict and 4 <= len(page_assets) <= 64
+         and all(ASSET.fullmatch(k) for k in page_assets)
+         and {"pagefind-entry.json", "pagefind.js", "wasm.en.pagefind", "wasm.unknown.pagefind"} <= page_assets.keys()
+         and sum(k.endswith(".pf_meta") for k in page_assets) == 1
+         and sum(k.endswith(".pf_fragment") for k in page_assets) == len(registered)
+         and any(k.startswith("index/") for k in page_assets), "wrong scoped native asset roster")
+    need(sha(json.dumps(page_assets, separators=(",", ":"), ensure_ascii=False).encode()) ==
+         native.get("assetManifestSha256"), "scoped native manifest digest differs")
+    loaded=native.get("loaded")
+    need(type(loaded) is list and 0 < len(loaded) <= len(page_assets)
+         and all(type(k) is str and k in page_assets for k in loaded)
+         and sorted(set(loaded)) == loaded and {"pagefind-entry.json","wasm.en.pagefind"} <= set(loaded)
+         and any(k.endswith(".pf_meta") for k in loaded) and any(k.startswith("index/") for k in loaded)
+         and any(k.startswith("fragment/") for k in loaded)
+         and type(native.get("requests")) is int and len(loaded) <= native["requests"] <= 128,
+         "missing scoped native broker observations")
+    for listing, per, cap in ((pages, 16 * 1024, HTML_CAP), (page_assets, 256 * 1024, ASSET_CAP)):
+        need(all(type(row) is dict and set(row) == {"bytes", "sha256"}
+                 and type(row["bytes"]) is int and 0 < row["bytes"] <= per and is_pin(row["sha256"])
+                 for row in listing.values()), "invalid scoped physical/native leaf pin")
+        need(sum(row["bytes"] for row in listing.values()) <= cap, "scoped payload cap")
+    need(type(asset_packet) is bytes and 4 < len(asset_packet) <= ASSET_CAP + 16 * 1024 + 4
+         and is_pin(expected_asset_packet_sha256) and sha(asset_packet) == expected_asset_packet_sha256,
+         "unbound scoped native asset packet")
+    return pages,page_assets,len(order)
+
+
+def read_scoped_mixed_candidate_tar(artifact, *, plan_raw, expected_plan_sha256,
+                                    native_raw, expected_native_sha256, asset_packet, expected_asset_packet_sha256):
+    pages,assets,scope_count = _bind_scoped_mixed_candidate(plan_raw=plan_raw,
+        expected_plan_sha256=expected_plan_sha256,native_raw=native_raw,expected_native_sha256=expected_native_sha256,
+        asset_packet=asset_packet,expected_asset_packet_sha256=expected_asset_packet_sha256)
+    stream,meter,packet = _scan_bound_mixed_archive(artifact,pages,assets,capture_assets=True)
+    need(packet == asset_packet, "held archive assets differ from exact scoped native packet")
+    return (dict(candidateOnly=True,releaseEligible=False,nativeRuntimeReexecuted=False,
+                 scope="private-planned-chapter-snapshot-parity-only",scopeCount=scope_count,
+                 expectedPlanSha256=expected_plan_sha256,expectedNativeSha256=expected_native_sha256,
+                 archiveBytes=stream.count,archiveSha256=stream.digest.hexdigest(),**meter),packet)
