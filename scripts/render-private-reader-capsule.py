@@ -1768,7 +1768,9 @@ def main():
             source_model = notes_input(args.source_notes_model, 8 * 1024)
             grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
                                           args.source_notes_receipt_sha256, source_model)
-        if capsule["schema"] == MIXED_CHAPTER_SCHEMA:
+        ordinary_context = (args.context_sha256
+                            if paired and grant.get("schema") == ORDINARY_PAIRED_GRANTS else None)
+        if ordinary_context is None:
             require_chapter_role_grant(capsule, grants[capsule["mixedOwnedNotes"]["route"]] if paired else grant)
         if paired:
             need(args.scratch_dir.is_absolute() and args.scratch_dir.resolve(strict=True) == args.scratch_dir,
@@ -1786,8 +1788,6 @@ def main():
                  "prepare-only scratch must be owned and mode 0700")
         if args.prepare_only or paired:
             # Both chapter modes consume the same bounded, held-FD checkout snapshot.
-            ordinary_context = (args.context_sha256
-                                if paired and grant["schema"] == ORDINARY_PAIRED_GRANTS else None)
             payloads = prepare_payloads(raw, grant, ordinary_context_sha256=ordinary_context)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
         if payloads is not None:
