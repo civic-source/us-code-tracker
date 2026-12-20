@@ -274,6 +274,88 @@ def prepare_pinned_native_court_rules(raw_member, independent_batch_raw, *, expe
     return tuple(prepared)
 
 
+# Distinct opt-in, source-observation only profile for two current criminal rules.
+_CURRENT_PAIR_PIN = "faae7cbb02a65d9aebdcbce93e678390e7f2db407b66b4b435a0576f1f569736"
+_CURRENT_PAIR_EDITION = "119-162not155"
+_CURRENT_PAIR_PREFIX = "/us/usc/t18a/courtRules/Crim/"
+_CURRENT_PAIR_ROUTES = {
+    _CURRENT_PAIR_PREFIX + f"rule{number}":
+        f"appendix/pl-{_CURRENT_PAIR_EDITION}/title-18a/criminal-procedure/rule-{number}/index.html"
+    for number in (2, 8)
+}
+
+
+def _current_pair_batch(raw, expected_pin):
+    require_native(type(raw) is bytes and 0 < len(raw) <= 4 * 1024 and
+                   expected_pin == _CURRENT_PAIR_PIN and sha(raw) == expected_pin,
+                   "wrong detached current appendix pair")
+    batch = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_source_pairs)
+    require_native(type(batch) is dict and set(batch) == {
+        "schema", "edition", "member", "memberBytes", "memberSha256", "ownerCount", "criminalRuleCount",
+        "candidateOnly", "releaseEligible", "typedAdmission", "rows",
+    } and _native_wire(batch) == raw and
+        batch["schema"] == "usct.appendix-current-native-pair/v1" and
+        batch["edition"] == "Online@" + _CURRENT_PAIR_EDITION and batch["member"] == "usc18a.xml" and
+        batch["memberBytes"] == 2034712 and type(batch["memberSha256"]) is str and
+        _NATIVE_SHA.fullmatch(batch["memberSha256"]) and
+        batch["ownerCount"] == 104 and batch["criminalRuleCount"] == 77 and
+        batch["candidateOnly"] is True and batch["releaseEligible"] is False and
+        batch["typedAdmission"] is False, "wrong detached current pair scope")
+    rows = batch["rows"]
+    require_native(type(rows) is list and len(rows) == len(_CURRENT_PAIR_ROUTES), "wrong detached current pair count")
+    owners = set()
+    for row, (identifier, route) in zip(rows, _CURRENT_PAIR_ROUTES.items(), strict=True):
+        require_native(type(row) is dict and set(row) == {
+            "identifier", "owner", "ordinal", "route", "observationSha256",
+        } and row["identifier"] == identifier and row["route"] == route and
+            type(row["owner"]) is str and _NATIVE_OWNER.fullmatch(row["owner"]) and row["owner"] not in owners and
+            type(row["ordinal"]) is list and len(row["ordinal"]) == 4 and
+            all(type(n) is int and n > 0 for n in row["ordinal"]) and
+            type(row["observationSha256"]) is str and _NATIVE_SHA.fullmatch(row["observationSha256"]),
+            "wrong detached current pair row")
+        owners.add(row["owner"])
+    return batch
+
+
+def prepare_pinned_current_criminal_rule_pair(raw_member, independent_batch_raw, *, expected_batch_sha256):
+    """Verify the two detached native observations, not typed or route admission.
+
+    Accepts held bytes only, performs no filesystem or network I/O, and preserves the
+    separate historical profile. Other criminal rules stay explicitly held.
+    """
+    expected = _current_pair_batch(independent_batch_raw, expected_batch_sha256)
+    root, all_owners = _read_title18a_edition_pair_member(raw_member, edition=_CURRENT_PAIR_EDITION)
+    require_native(sha(raw_member) == expected["memberSha256"] and len(all_owners) == expected["ownerCount"],
+                   "current pair member census differs")
+    app = one(root, NS + "appendix")
+    appendix = metadata(app, locator("/*", list(root).index(app) + 1))
+    criminal = [(row, node) for row, node in all_owners if row["role"] == "courtRule" and
+                isinstance(row["identifier"], str) and row["identifier"].startswith(_CURRENT_PAIR_PREFIX)]
+    require_native(len(criminal) == expected["criminalRuleCount"] and
+                   len({row["identifier"] for row, _ in criminal}) == len(criminal),
+                   "current criminal-rule source census differs")
+    candidates = {row["identifier"]: row for row in expected["rows"]}
+    budget, selected, held = [0, 0], [], []
+    for row, node in criminal:
+        identifier = row["identifier"]
+        expected_row = candidates.get(identifier)
+        if expected_row is None:
+            held.append((row["publisherId"], identifier, "not-qualified-by-current-pair"))
+            continue
+        observation = _native_observation(row, node, appendix, budget)
+        ordinal = json.loads(observation)["ordinal"]
+        require_native(row["publisherId"] == expected_row["owner"] and ordinal == expected_row["ordinal"] and
+                       sha(observation) == expected_row["observationSha256"],
+                       "current pair observation differs")
+        selected.append((row["publisherId"], expected_row["route"], observation))
+    require_native([e[0] for e in selected] == [e["owner"] for e in expected["rows"]] and
+                   len(held) == expected["criminalRuleCount"] - len(expected["rows"]),
+                   "current pair order or coverage differs")
+    return {"candidateOnly": True, "releaseEligible": False, "typedAdmission": False,
+            "selected": tuple(selected), "heldCriminalRules": tuple(held),
+            "outsideCriminalRuleScope": len(all_owners) - len(criminal)}
+
+
 def appendix_members(archive):
     matches = [entry for entry in archive.infolist() if re.search(r"(^|[/\\])usc\d{2}a\.xml$", entry.filename, re.I)]
     if sorted(entry.filename for entry in matches) != sorted(PINS):
