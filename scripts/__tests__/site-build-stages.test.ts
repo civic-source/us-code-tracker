@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
 const posix = process.platform === 'linux' || process.platform === 'darwin';
@@ -102,3 +104,133 @@ it.skipIf(!posix)('reports distinct site build stages while preserving chain and
     expect(noDiagnostics.diagnostics).toBe('');
   }
 }, 12_000);
+
+// Test-compatible GNU CLI with real Linux child wait4 values. This covers the
+// wrapper's shell boundary without requiring a GNU time package in local tests.
+const timeDouble = String.raw`#!/usr/bin/env python3
+import os, sys, time
+opts = sys.argv[1:]
+if len(opts) < 7 or opts[:3] != ["-q", "-f", "%e %M"] or opts[3] != "-o" or opts[5] != "--":
+    raise SystemExit(90)
+command = opts[6:]
+if command == ["/bin/true"] and os.environ.get("PROBE_FAIL"):
+    raise SystemExit(93)
+before = time.monotonic()
+pid = os.fork()
+if pid == 0:
+    os.execvp(command[0], command)
+_, status, usage = os.wait4(pid, 0)
+elapsed = time.monotonic() - before
+with open(opts[4], "w", encoding="ascii") as f:
+    if command == ["/bin/true"]:
+        report = os.environ.get("PROBE_REPORT") or "valid"
+    else:
+        report = os.environ.get("COMMAND_REPORT") or "valid"
+    line = f"{elapsed:.2f} {usage.ru_maxrss}"
+    f.write({
+        "valid": line + "\n",
+        "raw": "/private/path/without/valid/fields\n",
+        "unterminated": line,
+        "trailing": line + "\n\n",
+        "oversized": line + "\n" + ("a" * 120) + "\n",
+        "stale": "",
+    }[report])
+code = os.waitstatus_to_exitcode(status)
+raise SystemExit(code if code >= 0 else 128 - code)
+`;
+
+type StageReadMode = 'raw' | 'unterminated' | 'trailing' | 'oversized' | 'stale';
+type Options = {
+  off?: true; skip?: 'absent' | 'invalid-temp' | 'probe'; probeReport?: StageReadMode;
+  commandReport?: StageReadMode; pipe?: true; childSignal?: true;
+};
+
+function checkLinuxMeasurements(actualTime: boolean) {
+  const stage = mkdtempSync(join(tmpdir(), 'civic-site-usage-'));
+  try {
+    const commandDir = join(stage, 'bin');
+    const measurementDir = join(stage, 'metrics');
+    mkdirSync(commandDir);
+    mkdirSync(measurementDir);
+    const timer = join(commandDir, 'time');
+    writeFileSync(timer, timeDouble, { mode: 0o700 });
+    const targetScript = readFileSync(new URL('../../apps/web/scripts/build-site.sh', import.meta.url), 'utf8');
+    const script = actualTime ? targetScript : targetScript.replace('time_binary=/usr/bin/time', 'time_binary="$TEST_TIMER"');
+    const entry = tiny.slice(tiny.indexOf('astro()'));
+    for (const name of ['astro', 'pagefind'] as const) {
+      // Execute a real leaf process via PATH, not an inherited shell function.
+      const signalAstro = name === 'astro' ? '[ "${KILL_ASTRO:-}" != 1 ] || kill -KILL $$\n' : '';
+      // A bounded real child touches memory; a sub-tick /bin/true can report zero.
+      const useMemory = 'python3 -I -B -c "import time; p=bytearray(8*1024*1024); p[::4096]=bytes([1])*len(p[::4096]); time.sleep(.025)" || exit 96\n';
+      writeFileSync(join(commandDir, name), '#!/bin/sh\n' + entry
+        + '\n[ "$LC_ALL" = C.UTF-8 ] || exit 95\n' + signalAstro + useMemory + name + ' "$@"\n', { mode: 0o700 });
+    }
+    function run(astro: number, pagefind: number, opts: Options = {}) {
+      const extra = ['--glob', 'directory with spaces/**/*.html', '--verbose'];
+      const argv = opts.pipe ? ['-I', '-B', '-c', brokenPipe, script, ...extra] : ['-c', script, 'stages', ...extra];
+      const result = spawnSync(opts.pipe ? 'python3' : '/bin/sh', argv, {
+        encoding: 'utf8', timeout: 4000, maxBuffer: 4096,
+        env: { PATH: commandDir + ':' + (process.env.PATH ?? '/usr/bin:/bin'), NODE_OPTIONS: '--trace-warnings',
+          ASTRO_STUB_CODE: String(astro), PAGEFIND_STUB_CODE: String(pagefind), PAGEFIND_STUB_EXTRA: 'yes',
+          GITHUB_ACTIONS: opts.off ? 'false' : 'true', LC_ALL: 'C.UTF-8', TEST_TIMER: opts.skip === 'absent' ? timer + '-missing' : timer,
+          RUNNER_TEMP: opts.skip === 'invalid-temp' ? measurementDir + '/missing' : measurementDir,
+          ...(opts.skip === 'probe' ? { PROBE_FAIL: '1' } : {}),
+          ...(opts.probeReport ? { PROBE_REPORT: opts.probeReport } : {}),
+          ...(opts.commandReport ? { COMMAND_REPORT: opts.commandReport } : {}),
+          ...(opts.childSignal ? { KILL_ASTRO: '1' } : {}),
+        },
+      });
+      if (result.error) throw result.error;
+      expect(result.signal).toBeNull();
+      expect(readdirSync(measurementDir)).toEqual([]);
+      return { code: result.status, calls: result.stdout.trim().split('\n'), diagnostics: result.stderr };
+    }
+    const success = run(0, 0);
+    expect(success.code).toBe(0);
+    expect(success.calls).toEqual(['astro-invoked', 'pagefind-invoked']);
+    for (const name of ['astro', 'pagefind']) {
+      const usage = new RegExp('^\\[site-build\\] stage=' + name + ' elapsed_seconds=(\\d+\\.\\d{2}) wait4_maxrss_kib=([0-9]+)$', 'm').exec(success.diagnostics);
+      expect(Number(usage?.[1])).toBeGreaterThan(0);
+      expect(Number(usage?.[2])).toBeGreaterThan(0);
+    }
+
+    const astroFailure = run(137, 0);
+    expect(astroFailure.code).toBe(137);
+    expect(astroFailure.calls).toEqual(['astro-invoked']);
+    expect(astroFailure.diagnostics).toContain('stage=astro outcome=failure reason=signal-or-high-exit status=137');
+    expect(astroFailure.diagnostics).toContain('stage=pagefind outcome=skipped');
+    expect(astroFailure.diagnostics).not.toMatch(/oom|cancel/i);
+    const signaled = run(0, 0, { childSignal: true });
+    expect(signaled.code).toBe(137);
+    expect(signaled.calls).toEqual(['']);
+    expect(signaled.diagnostics).toContain('stage=astro outcome=failure reason=signal-or-high-exit status=137');
+    expect(signaled.diagnostics).not.toMatch(/oom|cancel/i);
+    expect(run(0, 37).code).toBe(37);
+
+    const modes = ['raw', 'unterminated', 'trailing', 'oversized', 'stale'] as const;
+    const unavailable: Options[] = actualTime ? [{ off: true }, { skip: 'invalid-temp' }] :
+      [{ off: true }, { skip: 'absent' }, { skip: 'invalid-temp' }, { skip: 'probe' },
+        ...modes.flatMap(report => [{ probeReport: report }, { commandReport: report }])];
+    for (const opts of unavailable) {
+      const absent = run(0, 37, opts);
+      expect(absent.code).toBe(37);
+      expect(absent.calls).toEqual(['astro-invoked', 'pagefind-invoked']);
+      expect(absent.diagnostics).not.toMatch(/wait4_maxrss_kib|private\/path/);
+    }
+
+    const disconnected = run(0, 37, { pipe: true });
+    expect(disconnected.code).toBe(37);
+    expect(disconnected.calls).toEqual(['astro-invoked', 'pagefind-invoked']);
+    expect(disconnected.diagnostics).toBe('');
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+it.skipIf(process.platform !== 'linux')('validates optional Linux measurements with a deterministic wait4 timer double',
+  () => checkLinuxMeasurements(false), 16_000);
+
+// Ubuntu GitHub-hosted images include GNU time. On lean local Linux images
+// only this real-binary check is skipped; the deterministic check remains.
+it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/time'))(
+  'validates the installed GNU time format, real child status, and closed diagnostics',
+  () => checkLinuxMeasurements(true), 16_000);
