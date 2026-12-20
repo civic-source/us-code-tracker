@@ -795,6 +795,8 @@ def _paired_notes_installation(capsule, context, raw_receipt, expected_receipt,
     need(type(value) is dict, "invalid canonical paired Notes roster")
     version = value.get("schema")
     args = (capsule, context, raw_receipt, expected_receipt, roster_raw, expected_roster, model_entries)
+    if version == ORDINARY_PAIRED_ROSTER:
+        return _admitted_ordinary_paired_chapter_notes(*args)
     if version == "usct.private-chapter-paired-notes-roster/v2":
         return _admitted_paired_chapter_notes(*args, for_installation=True)
     need(version == "usct.private-chapter-paired-notes-roster/v1", "unknown paired Notes roster version")
@@ -983,7 +985,7 @@ def paths_for(root, raw, *, chapter=False, source_notes=None):
 PREPARE_CAP = 512 * 1024
 
 
-def prepare_payloads(raw, grant):
+def prepare_payloads(raw, grant, *, ordinary_context_sha256=None):
     """Snapshot only the fixed checkout sources, after cap preflight on all opened descriptors."""
     expected = {"package.json": b'{"private":true,"type":"module"}',
                 "astro.config.mjs": CONFIG.encode(), "src/inputs/capsule.json": raw,
@@ -995,7 +997,19 @@ def prepare_payloads(raw, grant):
          "apps/web/src/components/candidate/PrivateBrowseLayout.astro"),
         ("src/pages/browse/[...slug].astro", "scripts/private-reader-capsule-browse-route.astro"),
     ])
-    return snapshot_checkout_payloads(expected, paths)
+    payloads = snapshot_checkout_payloads(expected, paths)
+    if ordinary_context_sha256 is not None:
+        need(type(grant) is dict and grant.get("schema") == ORDINARY_PAIRED_GRANTS
+             and type(ordinary_context_sha256) is str and SHA256.fullmatch(ordinary_context_sha256),
+             "private route selector requires independently admitted ordinary Notes")
+        route = "src/pages/statute/[...slug].astro"
+        selector = b"function requiredOrdinaryContext(): string | null { return null; }"
+        need(payloads[route].count(selector) == 1, "ordinary private route selector changed")
+        selected = selector.replace(b"return null", b'return "' + ordinary_context_sha256.encode("ascii") + b'"')
+        need(sum(map(len, payloads.values())) + len(selected) - len(selector) <= PREPARE_CAP,
+             "ordinary private route exceeds prepared input byte cap")
+        payloads[route] = payloads[route].replace(selector, selected, 1)
+    return payloads
 
 
 def snapshot_checkout_payloads(expected, paths, *, cap=PREPARE_CAP):
@@ -1621,16 +1635,20 @@ def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
     chapter = capsule.get("schema") in (CHAPTER_SCHEMA, MIXED_CHAPTER_SCHEMA)
     headings = {}
     paired_v2 = False
+    paired_ordinary = False
     if paired_installation is not None:
         need(paired_grants is None and type(paired_installation) is dict, "ambiguous paired Notes installation")
         version = paired_installation.get("schema")
         paired_v2 = version == "usct.private-chapter-paired-notes-grants/v2"
+        paired_ordinary = version == ORDINARY_PAIRED_GRANTS
         if paired_v2:
             need(paired_installation.keys() == {"schema", "grants", "datedHeadings"},
                  "missing exact installed dated heading evidence")
             headings = paired_installation["datedHeadings"]
         else:
-            need(version == "usct.private-chapter-paired-notes-grants/v1"
+            need((version == "usct.private-chapter-paired-notes-grants/v1"
+                  or (paired_ordinary and capsule.get("schema") == CHAPTER_SCHEMA
+                      and "mixedOwnedNotes" not in capsule))
                  and paired_installation.keys() == {"schema", "grants"}, "unknown paired Notes installation")
         paired_grants = paired_installation["grants"]
         need(type(paired_grants) is dict, "missing exact installed paired Notes grants")
@@ -1671,12 +1689,13 @@ def read_dist(root, capsule, *, paired_grants=None, paired_installation=None):
                  "output exceeds private reader role")
             if chapter:
                 route = rel.removesuffix("index.html")
-                is_paired_owner = paired_v2 and route in capsule["bodies"]
+                is_paired_owner = (paired_v2 or paired_ordinary) and route in capsule["bodies"]
                 check_chapter_output(raw, route, capsule,
                                      paired_grant=(None if paired_grants is None or route == capsule["browse"]["route"]
                                                    else paired_grants[route]),
                                      dated_heading=headings.get(route),
-                                     check_credit=is_paired_owner, require_no_search_body=is_paired_owner)
+                                     check_credit=is_paired_owner,
+                                     require_no_search_body=paired_ordinary or is_paired_owner)
             total += len(raw)
             files[rel] = {"bytes": len(raw), "sha256": digest(raw)}
     need(files.keys() == expected, "incomplete private output")
@@ -1749,7 +1768,10 @@ def main():
             source_model = notes_input(args.source_notes_model, 8 * 1024)
             grant = admitted_source_notes(capsule, source, notes_input(args.source_notes_receipt, 64 * 1024),
                                           args.source_notes_receipt_sha256, source_model)
-        require_chapter_role_grant(capsule, grants[capsule["mixedOwnedNotes"]["route"]] if paired else grant)
+        ordinary_context = (args.context_sha256
+                            if paired and grant.get("schema") == ORDINARY_PAIRED_GRANTS else None)
+        if ordinary_context is None:
+            require_chapter_role_grant(capsule, grants[capsule["mixedOwnedNotes"]["route"]] if paired else grant)
         if paired:
             need(args.scratch_dir.is_absolute() and args.scratch_dir.resolve(strict=True) == args.scratch_dir,
                  "paired Notes scratch must be a canonical absolute directory")
@@ -1766,7 +1788,7 @@ def main():
                  "prepare-only scratch must be owned and mode 0700")
         if args.prepare_only or paired:
             # Both chapter modes consume the same bounded, held-FD checkout snapshot.
-            payloads = prepare_payloads(raw, grant)
+            payloads = prepare_payloads(raw, grant, ordinary_context_sha256=ordinary_context)
         stage = Path(tempfile.mkdtemp(dir=scratch, prefix="reader-capsule-preview-"))
         if payloads is not None:
             for relative, data in payloads.items():
