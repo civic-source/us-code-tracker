@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { canRunChapterNative, runCurrentChapterNative } from './ch3-50a-native-launch.js';
+import { canRunChapterNative, runCurrentChapterNativeWithAssets } from './ch3-50a-native-launch.js';
 import { renderPinnedTitle42SearchControl } from './private-single-reader-test-support.mjs';
 import { withOnePrivateStaticRoute } from './private-static-fixture-host.js';
 
@@ -23,6 +24,11 @@ const installationSha256 = '69b198f4e9d10f2abdbdc7bd8babc7c5937d368f87036b55d330
 const routeSha256 = 'c475d89488218304e0443a62390b7c3bc38d348e253a355ff7cbe19973845907';
 const physicalPin = '92dc2a2a07dac0d757dae6eb8ab283da0af7afa5af0e3e730d68147c3bb8deef';
 const packetPin = '96b2a83bd7552741b251eafdd0c6d3615460a8c389c34a2f69e7fca21309456a';
+const nativePin = 'd0bddba816aa6c8556970ba52e0dec0ce528978c077b3073a190af7b032ea769';
+const assetPacketPin = 'ce28e3a744a635b25e873d3a3d90c8c37f8ba8db18aa6f32da5f4348434dbf1f';
+const joinPin = '025f8b9d266688fe39a4937944d254da4f2b1324e9d4d98c7dcb37aaaeb35cad';
+const archivePin = 'ee60ac248dd7e70c8c9e1a3ba6c81b47e324a21905c65301ad24b145e0df8bc2';
+const tarCheck = fileURLToPath(new URL('./current-ch2-mixed-tar-fixture.py', import.meta.url));
 const forceUtf8 = new TextDecoder('utf-8', { fatal: true });
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const canonical = (value: unknown) => JSON.stringify(value, (_, node) =>
@@ -111,7 +117,11 @@ it.skipIf(!canRunChapterNative)('renders latest Chapter 2 and admits only eight 
   expect(sha(oracleRaw)).toBe('8fb6960db1e1469323daabe93915d308c4a67389255413b025dea58e00b461a8');
   const packet = canonical({ oracleRaw, checkedReadbackRaw, pages });
   expect(sha(packet)).toBe(packetPin);
-  const result = JSON.parse(await runCurrentChapterNative(packet, physicalPin));
+  const {report, assetPacket} = await runCurrentChapterNativeWithAssets(packet, physicalPin);
+  expect(sha(report)).toBe(nativePin);
+  expect(assetPacket.length).toBe(654093);
+  expect(sha(assetPacket)).toBe(assetPacketPin);
+  const result = JSON.parse(report);
   const url = (num: number) => '/us-code-tracker/statute/title-9/chapter-2/section-' + num + '/';
   expect(result.version).toBe('1.5.2');
   expect(result.nativeUrls).toEqual(Array.from({ length: 8 }, (_, i) => url(201 + i)));
@@ -120,4 +130,30 @@ it.skipIf(!canRunChapterNative)('renders latest Chapter 2 and admits only eight 
   expect(result.physicalReceiptSha256).toBe(physicalPin);
   expect(result.candidateOnly).toBe(true);
   expect(result.releaseEligible).toBe(false);
+
+  // Come from independently witnessed previous source/native results, not the TAR.
+  // The known independently observed wire must match the same output.
+  const receiptRaw = canonical({
+    schema: 'usct.private-current-ch2-mixed-tar-receipt/v1',
+    edition: 'pl-119-162not155', candidateOnly: true, releaseEligible: false,
+    oracleSha256: sha(oracleRaw), html:physical, assets:result.assetManifest, nativeUrls:result.nativeUrls,
+    nativeResultSha256:nativePin, physicalReceiptSha256:physicalPin,
+  });
+  expect(Buffer.byteLength(receiptRaw)).toBe(4904);
+  expect(sha(receiptRaw)).toBe(joinPin);
+  const dir = mkdtempSync(join(tmpdir(), 'civic-current-ch2-mixed-tar-'));
+  try {
+    writeFileSync(join(dir, 'asset-packet.bin'), assetPacket, { flag:'wx', mode:0o600 });
+    writeFileSync(join(dir, 'candidate-input.json'), JSON.stringify({
+      pages, physicalRaw:checkedReadbackRaw, nativeRaw:report, receiptRaw,
+    }), { flag:'wx', mode:0o600 });
+    const artifact = JSON.parse(python(tarCheck, dir, physicalPin, nativePin, joinPin));
+    expect(artifact).toMatchObject({
+      candidateOnly:true, releaseEligible:false, liveAdmissionChecked:false, nativeRuntimeReexecuted:false,
+      htmlFiles:10, assetFiles:22, archiveBytes:727040, archiveSha256:archivePin, expectedReceiptSha256:joinPin,
+      negativeCases:['extraNoindex','missingWasm','nonzeroTrailer','sameWidthIndex','selfRepinnedJoin','unalignedTrailer','wrongPriorNativePin'],
+    });
+  } finally {
+    rmSync(dir, { recursive:true, force:true });
+  }
 }, 75_000);

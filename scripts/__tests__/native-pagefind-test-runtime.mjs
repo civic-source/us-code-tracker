@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync,
+  closeSync, constants, createWriteStream, fchmodSync, fstatSync, mkdirSync, openSync,
   readSync, realpathSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -106,7 +106,7 @@ export async function runLegacyCh3And50A(nativeDirectory, freshFlag) {
   };
 }
 
-export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPackage) {
+export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPackage, retainAssets = false) {
   const r = await boundedInput();
   assert.deepEqual(ordered(Object.keys(r)), ['checkedReadbackRaw','oracleRaw','pages']);
   assert.match(physicalReceiptPin, /^[a-f0-9]{64}$/);
@@ -155,12 +155,12 @@ export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPack
     assert(Object.hasOwn(row,'include') !== Object.hasOwn(row,'exclude'));
     return {key:names[i],phrase:row.phrase,urls:row.include ?? [],policy:'current-exact'};
   });
-  const observed=await native({nativeDirectory,webPackage,rows:m.rows,seed,registered,querySpecs,strictCurrent:true});
+  const observed=await native({nativeDirectory,webPackage,rows:m.rows,seed,registered,querySpecs,strictCurrent:true,retainAssets});
   return {evidenceScope:'private-current-ch2-fresh-static-native-fixture-only',
     ...observed,freshPageBytes,physicalReceiptSha256:physicalReceiptPin,candidateOnly:true,releaseEligible:false};
 }
 
-async function native({nativeDirectory,webPackage,rows,seed,registered,querySpecs,strictCurrent}) {
+async function native({nativeDirectory,webPackage,rows,seed,registered,querySpecs,strictCurrent,retainAssets=false}) {
   // The trusted parent supplies the exact installed dependency anchor and an
   // exclusive scratch directory, with separate OS/process supervision.
   const pkgDir = realpathSync(join(dirname(webPackage), 'node_modules', 'pagefind'));
@@ -351,5 +351,24 @@ async function native({nativeDirectory,webPackage,rows,seed,registered,querySpec
       'exact native runtime asset classes not observed');
   }
   const assetManifest = Object.fromEntries(ordered(assets.keys()).map(k => [k, { bytes:assets.get(k).length, sha256:H(assets.get(k)) }]));
+  if (retainAssets) {
+    assert(strictCurrent);
+    // One fixed inherited pipe, after all physical/semantic/runtime checks.
+    // The default and legacy stdout JSON are unchanged.
+    const keys = ordered(assets.keys());
+    const header = Buffer.from(JSON.stringify(keys.map(name => ({
+      name, bytes:assetManifest[name].bytes, sha256:assetManifest[name].sha256,
+    }))));
+    assert(header.length <= 16 * 1024);
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(header.length);
+    const capsule = Buffer.concat([prefix, header, ...keys.map(name => assets.get(name))]);
+    assert(capsule.length <= 2 * 1024 * 1024 + 16 * 1024 + 4);
+    await new Promise((resolve, reject) => {
+      const pipe = createWriteStream('', {fd:3, autoClose:false});
+      pipe.once('error', reject);
+      pipe.end(capsule, resolve);
+    });
+  }
   return {version:entry.version,nativeUrls:ordered(nativeUrls),queries,assetManifest,loaded:ordered(loaded),requests};
 }

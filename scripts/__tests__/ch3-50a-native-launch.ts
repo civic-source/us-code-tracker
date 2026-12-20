@@ -43,7 +43,7 @@ export function cleanPrivateNativeDirectory(root: string): void {
   clean(root, nativeLeaves);
 }
 
-async function withPrivateNativeDirectory(run: (dir: string) => Promise<string>): Promise<string> {
+async function withPrivateNativeDirectory<T>(run: (dir: string) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'usct-native-search-'));
   let failure: unknown;
   let failed = false;
@@ -70,35 +70,48 @@ export const canRunChapterNative = process.env.GITHUB_ACTIONS === 'true'
 
 type NativeInvocation =
   | { kind: 'legacy'; fresh: boolean }
-  | { kind: 'current-ch2'; physicalReceiptSha256: string };
+  | { kind: 'current-ch2'; physicalReceiptSha256: string; retainAssets?: true };
+type NativeResult = { report: string; assetPacket: Buffer };
 
 export function runChapterNative(input: string, fresh = false): Promise<string> {
-  return runBoundedNative(input, { kind: 'legacy', fresh });
+  return runBoundedNative(input, { kind: 'legacy', fresh }).then(value => value.report);
 }
 
 export function runCurrentChapterNative(input: string, detachedPhysicalReceiptSha256: string): Promise<string> {
+  return runBoundedNative(input, currentInvocation(detachedPhysicalReceiptSha256)).then(value => value.report);
+}
+
+export function runCurrentChapterNativeWithAssets(input: string, detachedPhysicalReceiptSha256: string): Promise<NativeResult> {
+  return runBoundedNative(input, {...currentInvocation(detachedPhysicalReceiptSha256), retainAssets:true});
+}
+
+function currentInvocation(detachedPhysicalReceiptSha256: string): Extract<NativeInvocation,{kind:'current-ch2'}> {
   if (typeof detachedPhysicalReceiptSha256 !== 'string' || detachedPhysicalReceiptSha256.length !== 64
       || !/^[0-9a-f]{64}$/.test(detachedPhysicalReceiptSha256)) {
     throw new Error('Current native test requires a detached physical receipt pin');
   }
-  return runBoundedNative(input, { kind: 'current-ch2', physicalReceiptSha256: detachedPhysicalReceiptSha256 });
+  return { kind: 'current-ch2', physicalReceiptSha256: detachedPhysicalReceiptSha256 };
 }
 
-function runBoundedNative(input: string, invocation: NativeInvocation): Promise<string> {
+function runBoundedNative(input: string, invocation: NativeInvocation): Promise<NativeResult> {
   if (!canRunChapterNative || Buffer.byteLength(input) >= 128 * 1024) {
     throw new Error('Native worker is restricted to its bounded ordinary CI fixture');
   }
-  return withPrivateNativeDirectory(dir => new Promise<string>((resolveResult, rejectResult) => {
+  return withPrivateNativeDirectory(dir => new Promise<NativeResult>((resolveResult, rejectResult) => {
       // One bounded worker group; never inherit Node preload or binary overrides.
       const args = invocation.kind === 'legacy'
         ? [fileURLToPath(new URL('./ch3-50a-native-worker.mjs', import.meta.url)), dir,
           ...(invocation.fresh ? ['--fresh-static-verified'] : [])]
         : [fileURLToPath(new URL('./ch2-current-native-worker.mjs', import.meta.url)), dir,
           invocation.physicalReceiptSha256,
-          fileURLToPath(new URL('../../apps/web/package.json', import.meta.url))];
+          fileURLToPath(new URL('../../apps/web/package.json', import.meta.url)),
+          ...(invocation.retainAssets ? ['--emit-validated-assets-fd3'] : [])];
+      const retainAssets = invocation.kind === 'current-ch2' && invocation.retainAssets === true;
       const child = spawn(process.execPath, ['--max-old-space-size=128', ...args],
-        { detached:true, stdio:['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });
+        { detached:true, stdio:retainAssets ? ['pipe','pipe','pipe','pipe'] : ['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });
+      const stdin = child.stdin!, out = child.stdout!, err = child.stderr!;
       const stdout: Buffer[] = [], stderr: Buffer[] = [];
+      const assetPipe=child.stdio[3]; const assetChunks: Buffer[]=[]; let assetBytes=0;
       let outBytes=0, errBytes=0, settled=false, fault: Error | undefined;
       let deadline: ReturnType<typeof setTimeout> | undefined;
       let grace: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +121,7 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         if (deadline) clearTimeout(deadline);
         if (grace) clearTimeout(grace);
         if (error) rejectResult(error);
-        else resolveResult(value);
+        else resolveResult({report:value,assetPacket:Buffer.concat(assetChunks,assetBytes)});
       };
       const signalGroup = (signal: 0 | 'SIGKILL') => {
         if (child.pid === undefined) return false;
@@ -128,9 +141,10 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         grace = setTimeout(() => {
           if (settled) return;
           try {
-            child.stdin.destroy();
-            child.stdout.destroy();
-            child.stderr.destroy();
+            stdin.destroy();
+            out.destroy();
+            err.destroy();
+            assetPipe?.destroy();
             child.unref();
           } catch (e) {
             fault = new AggregateError([fault, asError(e)], 'Native stream teardown failed');
@@ -139,19 +153,26 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         }, 1000);
       };
       deadline = setTimeout(() => stop(new Error('Native snapshot deadline')), 12000);
-      child.stdout.on('data',(b: Buffer) => {
+      out.on('data',(b: Buffer) => {
         if (settled || fault) return;
         outBytes += b.length;
         if (outBytes > 32768) stop(new Error('Native snapshot output cap'));
         else stdout.push(b);
       });
-      child.stderr.on('data',(b: Buffer) => {
+      err.on('data',(b: Buffer) => {
         if (settled || fault) return;
         errBytes += b.length;
         if (errBytes > 16384) stop(new Error('Native snapshot stderr cap'));
         else stderr.push(b);
       });
-      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+      assetPipe?.on('data',(b: Buffer) => {
+        if (settled || fault) return;
+        assetBytes += b.length;
+        if (assetBytes > 2 * 1024 * 1024 + 16 * 1024 + 4) stop(new Error('Native asset pipe cap'));
+        else assetChunks.push(b);
+      });
+      assetPipe?.on('error', e => stop(asError(e)));
+      for (const stream of [stdin, out, err]) {
         stream.on('error', e => stop(asError(e)));
       }
       child.once('error', e => stop(asError(e)));
@@ -164,12 +185,12 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
             return;
           }
           if (fault) settle(fault);
-          else if (code !== 0 || signal !== null || errBytes !== 0) settle(new Error(
+          else if (code !== 0 || signal !== null || errBytes !== 0 || (retainAssets && assetBytes < 5)) settle(new Error(
             'Native snapshot worker failed: '+String(code)+' '+String(signal)+' '+Buffer.concat(stderr).toString()));
           else settle(undefined, Buffer.concat(stdout).toString());
         } catch (e) { stop(asError(e)); }
       });
-      try { child.stdin.end(input); }
+      try { stdin.end(input); }
       catch (e) { stop(asError(e)); }
     }));
 }
