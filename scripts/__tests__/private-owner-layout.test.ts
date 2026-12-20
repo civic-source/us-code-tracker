@@ -181,17 +181,13 @@ if (a.editorialFragments) {
  }
 }
 if (a.ordinaryChapterFixture) {
- const { routeSource, capsule, installation } = a.ordinaryChapterFixture;
+ const { routeSource, selectedSource, capsule, installation } = a.ordinaryChapterFixture;
  const sha = x => createHash('sha256').update(x,'utf8').digest('hex');
  if (sha(routeSource)!=='2b7a9ff95d202aca2dff847d6b0a15fd3b3cf4ea2dfb396cd5fef00f2eaa04ca'
      || sha(JSON.stringify(capsule))!=='d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd'
      || sha(JSON.stringify(installation))!=='53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab') {
    throw Error('Chapter 4 test-only route, prepared capsule or derived installation differs');
  }
- const dormant='function requiredOrdinaryContext(): string | null { return null; }';
- const selected='function requiredOrdinaryContext(): string | null { return "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"; }';
- if (routeSource.split(dormant).length!==2) throw Error('Chapter 4 test selector is not unique');
- const selectedSource=routeSource.replace(dormant,selected);
  if (sha(selectedSource)!=='d802ef53dc7cabb20d517b228b8ee2dee7202314c1b8a8df93f4dcbfb50f37db') {
    throw Error('Chapter 4 selected test route differs');
  }
