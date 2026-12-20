@@ -10,6 +10,7 @@
  * - Uses immutable release tagging (`publishImmutableReleaseTag`) without `git tag -f`.
  */
 
+import { planOwnedCandidateShards } from './lib/owned-candidate-shards.js';
 import { extractArchiveMember } from './lib/olrc-archive-member.js';
 import { scheduleCandidateSourceMembers } from './lib/candidate-source-member-scheduler.js';
 import { createHash } from 'node:crypto';
@@ -184,30 +185,30 @@ const MAX_OWNED_TITLE_CANDIDATE_BYTES = 2 * 1024 * 1024;
  * member. Deliberately not a StagedTitleUpdate: nothing for the legacy
  * transaction to commit and no publisher, source-text or release authority.
  */
+type OwnedTitleCandidateScope = Readonly<{
+  memberName: string; memberBytes: number; sourceSha256: string; generatedAt: string;
+  inventoryJson: string; inventorySha256: string;
+}>;
+type OwnedTitleIdentity = { publisherId: string; identifier: string; chapterIdentifier: string;
+  sourceStatus: 'active' | null; path: string };
+type OwnedTitleBodyRow = OwnedTitleIdentity & {bodyMarkdown: string};
+type OwnedTitleCandidateMeta = { candidateOnly: true; releaseEligible: false; manifestSha256: string;
+  sourceSha256: string; release: string };
+
 export async function stageOwnedTitleCandidate(
-  rp: ReleasePointId,
-  paddedTitle: string,
-  scope: Readonly<{
-    memberName: string;
-    memberBytes: number;
-    sourceSha256: string;
-    generatedAt: string;
-    inventoryJson: string;
-    inventorySha256: string;
-  }>,
-  rateLimiter: TokenBucket,
-  fetcher: typeof downloadAndExtractXml,
-): Promise<Result<{
-  candidateOnly: true;
-  releaseEligible: false;
-  manifestSha256: string;
-  sourceSha256: string;
-  release: string;
-  sections: Array<{
-    publisherId: string; identifier: string; chapterIdentifier: string;
-    sourceStatus: 'active' | null; path: string; bodyMarkdown: string;
-  }>;
-}>> {
+  rp: ReleasePointId, paddedTitle: string, scope: OwnedTitleCandidateScope,
+  rateLimiter: TokenBucket, fetcher: typeof downloadAndExtractXml,
+): Promise<Result<OwnedTitleCandidateMeta & { sections: OwnedTitleBodyRow[] }>> {
+  return consumeOrdinaryOwnedTitleCandidate(rp, paddedTitle, scope, rateLimiter, fetcher, 512 * 1024,
+    (meta, sections) => ({ ...meta, sections }));
+}
+
+async function consumeOrdinaryOwnedTitleCandidate<T>(
+  rp: ReleasePointId, paddedTitle: string, scope: OwnedTitleCandidateScope,
+  rateLimiter: TokenBucket, fetcher: typeof downloadAndExtractXml,
+  legacyBodyLimit: number | null,
+  consume: (meta: OwnedTitleCandidateMeta, rows: OwnedTitleBodyRow[], expected: OwnedTitleIdentity[]) => T,
+): Promise<Result<T>> {
   const { memberName, memberBytes, sourceSha256, generatedAt, inventoryJson, inventorySha256 } = scope;
   const release = parseReleasePointStr(`pl/${rp.congress}/${rp.lawSegment ?? rp.law}`);
   if (!release || release.label !== rp.label || release.law !== rp.law
@@ -234,10 +235,7 @@ export async function stageOwnedTitleCandidate(
     // Trace just reconciled these exact external fields against actual source.
     // Read that same pinned receipt again only for the field-by-field emitted join.
     const expected = (JSON.parse(inventoryJson) as {
-      records: Array<{
-        publisherId: string; identifier: string; chapterIdentifier: string;
-        sourceStatus: 'active' | null; path: string;
-      }>;
+      records: OwnedTitleIdentity[];
     }).records;
     const compiled = compileOwnedTitle(fetched.xml, options);
     if (!compiled.ok) return compiled;
@@ -261,13 +259,15 @@ export async function stageOwnedTitleCandidate(
         return err(new Error('Owned title emitted empty body'));
       }
       bodyBytes += Buffer.byteLength(item.bodyMarkdown);
-      if (bodyBytes > 512 * 1024) return err(new Error('Bounded owned title body output'));
+      if (legacyBodyLimit !== null && bodyBytes > legacyBodyLimit) {
+        return err(new Error('Bounded owned title body output'));
+      }
       sections.push({ publisherId: item.owner.publisherId, identifier: item.owner.identifier,
         chapterIdentifier: row.chapterIdentifier, sourceStatus: row.sourceStatus, path: item.path,
         bodyMarkdown: item.bodyMarkdown });
     }
-    return ok({ candidateOnly: true, releaseEligible: false, manifestSha256: inventorySha256,
-      sourceSha256, release: release.label, sections });
+    return ok(consume({ candidateOnly: true, releaseEligible: false, manifestSha256: inventorySha256,
+      sourceSha256, release: release.label }, sections, expected));
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error('Owned title candidate failed'));
   }
@@ -277,18 +277,28 @@ export async function stageOwnedTitleCandidate(
  * Optional offline candidate member. The caller owns independently verified
  * archive/member/roster pins; this is not a publisher or release approval.
  */
-export async function stageOwnedArchiveTitleCandidate(
-  rp: ReleasePointId,
-  paddedTitle: string,
-  input: Readonly<{
+type HeldOwnedArchiveTitleInput = Readonly<{
     archivePath: string;
     archivePin: { sha256: string; byteLength: number };
     memberPin: { name: string; sha256: string; byteLength: number };
     selection: { archiveEntries: number; memberCrc32: string };
     inventory?: { json: string; sha256: string };
     generatedAt: string;
-  }>,
-  rateLimiter: TokenBucket,
+  }>;
+
+export async function stageOwnedArchiveTitleCandidate(
+  rp: ReleasePointId, paddedTitle: string, input: HeldOwnedArchiveTitleInput, rateLimiter: TokenBucket,
+) {
+  return consumeHeldOwnedArchiveTitle(rp, paddedTitle, input,
+    (scope, fetcher) => stageOwnedTitleCandidate(rp, paddedTitle, scope, rateLimiter, fetcher),
+    value => ({ state: 'member-projected' as const, inventorySha256: value.manifestSha256,
+      projectedOwnerCount: value.sections.length }));
+}
+
+async function consumeHeldOwnedArchiveTitle<T extends OwnedTitleCandidateMeta, U>(
+  rp: ReleasePointId, paddedTitle: string, input: HeldOwnedArchiveTitleInput,
+  consume: (scope: OwnedTitleCandidateScope, fetcher: typeof downloadAndExtractXml) => Promise<Result<T>>,
+  selected: (value: T) => U,
 ) {
   const { archivePath, generatedAt } = input;
   const archivePin = { ...input.archivePin };
@@ -305,10 +315,10 @@ export async function stageOwnedArchiveTitleCandidate(
     return { ...base, state: 'member-held' as const, at: 'pre-read' as const, reason: 'missing-independent-inventory' as const };
   }
   let attempted = false, verified = false;
-  const result = await stageOwnedTitleCandidate(rp, paddedTitle, {
+  const result = await consume({
     memberName: memberPin.name, memberBytes: memberPin.byteLength, sourceSha256: memberPin.sha256,
     generatedAt, inventoryJson: inventory.json, inventorySha256: inventory.sha256,
-  }, rateLimiter, async (boundRelease, boundTitle) => {
+  }, async (boundRelease, boundTitle) => {
     if (attempted || boundRelease.label !== base.edition || boundTitle !== paddedTitle) {
       throw new Error('Unexpected held member selection');
     }
@@ -327,8 +337,7 @@ export async function stageOwnedArchiveTitleCandidate(
   if (!verified || value.candidateOnly !== true || value.releaseEligible !== false
       || value.sourceSha256 !== memberPin.sha256 || value.manifestSha256 !== inventory.sha256
       || value.release !== base.edition) throw new Error('Candidate member result scope differs');
-  return { ...base, state: 'member-projected' as const, inventorySha256: value.manifestSha256,
-    projectedOwnerCount: value.sections.length };
+  return { ...base, ...selected(value) };
 }
 
 /** Offline preview of identity and body presence for one ordinary member, not legal fidelity.
@@ -390,6 +399,27 @@ export async function stageScheduledOwnedArchiveTitleCandidate(
 ) {
   const { schedule, point, paddedTitle, request } = bindScheduledOwnedArchiveTitleCandidate(input, expected);
   const selected = await stageOwnedArchiveTitleCandidate(point, paddedTitle, request, rateLimiter);
+  return { schedule, selected };
+}
+
+/** One held ordinary member, source pin and full ordered join, then private prewrite shard plan.
+ * No materializer/handoff here. Keep the receipt bytes and SHA as a separate prewrite observation.
+ * XML and compiler arrays still materialize; caps on the original member and legacy API are unchanged. */
+export async function planScheduledOwnedArchiveTitleCandidate(
+  input: ScheduledSourceInput, expected: ScheduledSourceExpected, rateLimiter: TokenBucket,
+) {
+  const { schedule, point, paddedTitle, request } = bindScheduledOwnedArchiveTitleCandidate(input, expected);
+  const selected = await consumeHeldOwnedArchiveTitle(point, paddedTitle, request,
+    (scope, fetcher) => consumeOrdinaryOwnedTitleCandidate(point, paddedTitle, scope, rateLimiter, fetcher, null,
+      (meta, sections, expectedRows) => {
+        const plan = planOwnedCandidateShards(sections, expectedRows, {
+          edition: meta.release, memberSha256: meta.sourceSha256, inventorySha256: meta.manifestSha256,
+        });
+        return { ...meta, ...plan, projectedOwnerCount: sections.length };
+      }),
+    value => ({ state: 'member-planned' as const, inventorySha256: value.manifestSha256,
+      projectedOwnerCount: value.projectedOwnerCount, receiptRaw: value.receiptRaw,
+      receiptSha256: createHash('sha256').update(value.receiptRaw).digest('hex'), files: value.files }));
   return { schedule, selected };
 }
 

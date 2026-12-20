@@ -1,13 +1,14 @@
+import { verifyOwnedCandidateShards } from '../lib/owned-candidate-shards.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { TokenBucket } from '../../packages/shared/src/index.js';
 import { expect, it } from 'vitest';
 import { stageOwnedArchiveTitleCandidate, stageScheduledOwnedArchiveTitleCandidate,
-  traceScheduledOwnedArchiveTitleCandidate } from '../import-history.js';
+  planScheduledOwnedArchiveTitleCandidate, traceScheduledOwnedArchiveTitleCandidate } from '../import-history.js';
 import { parseReleasePointStr } from '../lib/release-points.js';
 
 const exec = promisify(execFile);
@@ -99,6 +100,32 @@ print(format(zlib.crc32(member),'08x'))`, archivePath, source], { timeout: 5000 
       { ...preview, inventoryJson: changedRoster }, expected, rate,
     );
     expect(unbound.selected).toMatchObject({ state: 'member-held', at: 'pre-read', releaseEligible: false });
+
+    // The real held selected-member path now supplies a separate prewrite receipt and payload;
+    // no output path, file creation or materializer is involved.
+    const planned = await planScheduledOwnedArchiveTitleCandidate(preview, expected, rate);
+    expect(planned.schedule).toEqual(scheduled.schedule);
+    expect(planned.selected.state).toBe('member-planned');
+    if (planned.selected.state !== 'member-planned') throw Error('expected complete private body plan');
+    expect(planned.selected).toMatchObject({ candidateOnly: true, releaseEligible: false,
+      edition: 'PL 119-162not155', inventorySha256: expected.inventorySha256, projectedOwnerCount: 1 });
+    const {receiptRaw, receiptSha256, files} = planned.selected;
+    expect(digest(receiptRaw)).toBe(receiptSha256);
+    expect(verifyOwnedCandidateShards(receiptRaw, receiptSha256, files)).toMatchObject({
+      owners: 1, shards: 1, candidateOnly: true, releaseEligible: false,
+    });
+    const XMLChanged = inventory.replace('/us/usc/t9/s1', '/us/usc/t9/s2');
+    const tests = [
+      [{ ...preview, archivePath: join(dir, 'not-present.zip') }, expected, 'holder'],
+      [{ ...preview, inventoryJson: XMLChanged }, expected, 'pre-read'],
+      [{ ...preview, inventoryJson: XMLChanged }, { ...expected, inventorySha256: digest(XMLChanged) }, 'producer'],
+    ] as const;
+    for (const [input, detached, at] of tests) {
+      const { selected } = await planScheduledOwnedArchiveTitleCandidate(input, detached, rate);
+      expect(selected).toMatchObject({ state: 'member-held', at, releaseEligible: false });
+      expect(selected).not.toHaveProperty('files');
+      expect(selected).not.toHaveProperty('receiptRaw');
+    }
 
     // Real current manifest/policy; nothing from the real archive is accessed.
     const fixtures = new URL('./fixtures/genuine-olrc/', import.meta.url);
@@ -227,3 +254,78 @@ print(format(zlib.crc32(data),'08x'))`, archivePath, mixed], { timeout: 5000 });
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('keeps the legacy aggregate cap while planning every owner from the same held member', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'olrc-large-ordinary-plan-'));
+  try {
+    const records = Array.from({ length: 7 }, (_, i) => {
+      const n = String(i + 1);
+      return {
+        publisherId: 'id00000000-0000-0000-0000-' + n.padStart(12, '0'),
+        identifier: '/us/usc/t9/s' + n, chapterIdentifier: '/us/usc/t9/ch1',
+        label: n, sourceStatus: null, disposition: 'chapter',
+        path: 'statutes/title-9/chapter-1/section-' + n + '.md', members: null,
+      };
+    });
+    const body = 'Synthetic ordinary content. '.repeat(3_000);
+    expect(Buffer.byteLength(body) * records.length).toBeGreaterThan(512 * 1024);
+    const xml = source.replace(/<section .+<\/section>/, records.map(({ publisherId, identifier, label }) =>
+      '<section id="' + publisherId + '" identifier="' + identifier + '"><num value="' + label
+      + '">' + label + '</num><heading>Fixture heading</heading><content><p>' + body
+      + '</p></content></section>').join(''));
+    const inventoryJson = JSON.stringify({ schema: 'usct.publisher-owner-inventory/v1',
+      title: '9', release: 'PL 119-162not155', sourceSha256: digest(xml), records });
+    const xmlPath = join(dir, 'ordinary.fixture');
+    const archivePath = join(dir, 'held.zip');
+    await writeFile(xmlPath, xml, { flag: 'wx' });
+    const { stdout } = await exec('python3', ['-IB', '-c', `import sys,zipfile,zlib
+with open(sys.argv[2],'rb') as src: body=src.read()
+with zipfile.ZipFile(sys.argv[1],'x',compression=zipfile.ZIP_DEFLATED) as z:
+ z.writestr('usc09.xml',body)
+ z.writestr('usc50A.xml',b'<appendix/>')
+print(format(zlib.crc32(body),'08x'))`, archivePath, xmlPath], { timeout: 5000 });
+    const bytes = await readFile(archivePath);
+    const fixtureMembers = [
+      { bytes: Buffer.byteLength(xml), crc32: stdout.trim(), filenameFamily: 'regular',
+        name: 'usc09.xml', sha256: digest(xml) },
+      { bytes: 11, crc32: '63522d7e', filenameFamily: 'appendix',
+        name: 'usc50A.xml', sha256: digest('<appendix/>') },
+    ];
+    const officialRaw = JSON.stringify({
+      archiveBytes: bytes.length, archiveSha256: digest(bytes), edition: '119-162not155',
+      members: fixtureMembers, releaseEligible: false, schema: 'usct.all-title-measured-source-members/v1',
+      sourceManifestOnly: true, uncompressedBytes: Buffer.byteLength(xml) + 11,
+      xmlEditionAndMemberMetadataVerified: true,
+    }) + '\n';
+    const policyRaw = JSON.stringify({
+      edition: '119-162not155', manifestSha256: digest(officialRaw),
+      members: fixtureMembers.map(row => ({
+        lane: row.name === 'usc50A.xml' ? 'notice' : 'owner', memberSha256: row.sha256, name: row.name,
+        noticePath: row.name === 'usc50A.xml' ? 'appendix/pl-119-162not155/title-50a/index.html' : null,
+        sampleReceiptSha256: null,
+      })),
+      releaseEligible: false, reservedTitles: ['53'], schema: 'usct.private-source-member-policy/v1',
+    });
+    const expected = { edition: '119-162not155', memberName: 'usc09.xml',
+      policySha256: digest(policyRaw), inventorySha256: digest(inventoryJson) };
+    const input = { officialRaw, policyRaw, archivePath, inventoryJson, generatedAt: '2026-12-19T00:00:00.000Z' };
+    const rate = new TokenBucket({ capacity: 10, refillRate: 10, refillIntervalMs: 10 });
+    const legacy = await stageScheduledOwnedArchiveTitleCandidate(input, expected, rate);
+    expect(legacy.selected).toMatchObject({ state: 'member-held', at: 'producer', releaseEligible: false });
+    expect(legacy.selected).not.toHaveProperty('files');
+    expect(legacy.selected).not.toHaveProperty('receiptRaw');
+    const { selected } = await planScheduledOwnedArchiveTitleCandidate(input, expected, rate);
+    expect(selected.state).toBe('member-planned');
+    if (selected.state !== 'member-planned') throw Error('expected bounded private shard plan');
+    expect(verifyOwnedCandidateShards(selected.receiptRaw, selected.receiptSha256, selected.files)).toMatchObject({
+      candidateOnly: true, releaseEligible: false, owners: 7, shards: 7,
+    });
+    const damagedPath = join(dir, 'truncated.zip');
+    await writeFile(damagedPath, bytes.subarray(0, bytes.length - 1), { flag: 'wx' });
+    const damaged = await planScheduledOwnedArchiveTitleCandidate({ ...input, archivePath: damagedPath }, expected, rate);
+    expect(damaged.selected).toMatchObject({ state: 'member-held', at: 'holder', releaseEligible: false });
+    expect(damaged.selected).not.toHaveProperty('files');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
