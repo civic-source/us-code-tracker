@@ -1,11 +1,12 @@
-// Closed test-only host. Only the two pinned adapters are exported.
+// Closed test-only host for pinned native search and its bounded backend lifecycle.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync, constants, createWriteStream, fchmodSync, fstatSync, mkdirSync, openSync,
   readSync, realpathSync, writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
@@ -174,6 +175,42 @@ export async function runCurrentCh2(nativeDirectory, physicalReceiptPin, webPack
     ...observed,freshPageBytes,physicalReceiptSha256:physicalReceiptPin,candidateOnly:true,releaseEligible:false};
 }
 
+
+/** Pinned Pagefind starts the verified service synchronously inside createIndex(). */
+export function startWithObservedNativeBackend(binary, start, observe) {
+  assert(typeof binary === 'string' && isAbsolute(binary), 'expected verified native executable path');
+  const spawn = childProcess.spawn;
+  let spawned = false;
+  childProcess.spawn = function (file, args, options) {
+    assert(!spawned && file === binary, 'unexpected Pagefind service launch');
+    assert.deepEqual(args, ['--service'], 'unexpected Pagefind service arguments');
+    spawned = true;
+    const backend = spawn.call(this, file, args, options);
+    observe(new Promise(resolve => backend.once('close', (code, signal) => resolve({code, signal}))));
+    return backend;
+  };
+  try {
+    return start();
+  } finally {
+    childProcess.spawn = spawn;
+  }
+}
+
+/** The pinned library's public close() unrefs, kills and returns without waiting. */
+export async function awaitNativeBackendClose(closed) {
+  let timer;
+  try {
+    // Deliberately referenced: Pagefind unrefs its child and stdio before close.
+    const {code, signal} = await Promise.race([closed, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Verified Pagefind backend close deadline')), 2500);
+    })]);
+    assert((code === 0 && signal === null) || (code === null && signal === 'SIGTERM'),
+      'Verified Pagefind backend exited unexpectedly');
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function native({nativeDirectory,webPackage,rows,seed,registered,querySpecs,strictCurrent,retainAssets=false}) {
   // The trusted parent supplies the exact installed dependency anchor and an
   // exclusive scratch directory, with separate OS/process supervision.
@@ -265,8 +302,12 @@ async function native({nativeDirectory,webPackage,rows,seed,registered,querySpec
   const pf = await import(pathToFileURL(join(copy,'lib','index.js')));
   const assets = new Map();
   let index;
+  let backendClosed;
+  let indexingFailure;
   try {
-    const created = await pf.createIndex();
+    const created = await startWithObservedNativeBackend(bin, () => pf.createIndex(),
+      closed => { backendClosed = closed; });
+    assert(backendClosed, 'pinned Pagefind did not expose its service child');
     index = created.index;
     assert(index && created.errors.length === 0, 'native createIndex');
     for (const row of rows) {
@@ -289,8 +330,18 @@ async function native({nativeDirectory,webPackage,rows,seed,registered,querySpec
       assert(data.length > 0 && data.length <= 256 * 1024 && total <= 2 * 1024 * 1024, 'asset cap');
       assets.set(k, data);
     }
+  } catch (error) {
+    indexingFailure = {error};
+    throw error;
   } finally {
-    try { if (index) await index.deleteIndex(); } finally { await pf.close(); }
+    const teardown = [];
+    try { if (index) await index.deleteIndex(); } catch (error) { teardown.push(error); }
+    try { await pf.close(); } catch (error) { teardown.push(error); }
+    try { if (backendClosed) await awaitNativeBackendClose(backendClosed); } catch (error) { teardown.push(error); }
+    if (teardown.length) {
+      throw new AggregateError(indexingFailure ? [indexingFailure.error, ...teardown] : teardown,
+        indexingFailure ? 'Native indexing and backend cleanup failed' : 'Verified native backend cleanup failed');
+    }
   }
 
   const runtime = {

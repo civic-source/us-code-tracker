@@ -118,7 +118,7 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
       const retainAssets = invocation.kind === 'current-ch2' && invocation.retainAssets === true;
       const child = spawn(process.execPath, ['--max-old-space-size=128', ...args],
         { detached:true, stdio:retainAssets ? ['pipe','pipe','pipe','pipe'] : ['pipe','pipe','pipe'], env:{ LANG:'C.UTF-8', TZ:'UTC', PATH:'/usr/bin:/bin' } });
-      const stdin = child.stdin!, out = child.stdout!, err = child.stderr!;
+      const stdin = child.stdin!, out = child.stdout!, stderrStream = child.stderr!;
       const stdout: Buffer[] = [], stderr: Buffer[] = [];
       const assetPipe=child.stdio[3]; const assetChunks: Buffer[]=[]; let assetBytes=0;
       let outBytes=0, errBytes=0, settled=false, fault: Error | undefined;
@@ -141,24 +141,23 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         }
       };
       const asError = (e: unknown) => e instanceof Error ? e : new Error(String(e));
-      const stop = (err: Error) => {
+      const stop = (reason: Error) => {
         if (settled || fault) return;
-        fault = err;
+        fault = reason;
         try { signalGroup('SIGKILL'); }
-        catch (e) { fault = new AggregateError([err, asError(e)], 'Native group termination failed'); }
+        catch (e) { fault = new AggregateError([reason, asError(e)], 'Native group termination failed'); }
         // A child can fail to produce close, e.g. a stuck descendant holds a pipe.
         grace = setTimeout(() => {
           if (settled) return;
-          try {
-            stdin.destroy();
-            out.destroy();
-            err.destroy();
-            assetPipe?.destroy();
-            child.unref();
-          } catch (e) {
-            fault = new AggregateError([fault, asError(e)], 'Native stream teardown failed');
+          const failed: Error[] = [];
+          for (const attempt of [
+            () => stdin.destroy(), () => out.destroy(), () => stderrStream.destroy(),
+            () => assetPipe?.destroy(), () => child.unref(),
+          ]) {
+            try { attempt(); } catch (e) { failed.push(asError(e)); }
           }
-          settle(fault ?? new Error('Native worker never closed after kill'));
+          const cause = fault ?? reason;
+          settle(failed.length ? new AggregateError([cause, ...failed], 'Native stream teardown failed') : cause);
         }, 1000);
       };
       deadline = setTimeout(() => stop(new Error('Native snapshot deadline')), 12000);
@@ -168,7 +167,7 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         if (outBytes > 32768) stop(new Error('Native snapshot output cap'));
         else stdout.push(b);
       });
-      err.on('data',(b: Buffer) => {
+      stderrStream.on('data',(b: Buffer) => {
         if (settled || fault) return;
         errBytes += b.length;
         if (errBytes > 16384) stop(new Error('Native snapshot stderr cap'));
@@ -181,23 +180,34 @@ function runBoundedNative(input: string, invocation: NativeInvocation): Promise<
         else assetChunks.push(b);
       });
       assetPipe?.on('error', e => stop(asError(e)));
-      for (const stream of [stdin, out, err]) {
+      for (const stream of [stdin, out, stderrStream]) {
         stream.on('error', e => stop(asError(e)));
       }
       child.once('error', e => stop(asError(e)));
       child.once('close',(code, signal) => {
         if (settled) return;
+        const workerFailure = code !== 0 || signal !== null || errBytes !== 0 || (retainAssets && assetBytes < 5)
+          ? new Error('Native snapshot worker failed: '+String(code)+' '+String(signal)+' '+Buffer.concat(stderr).toString())
+          : undefined;
+        const preserveGroupFailure = (reason: Error) => {
+          const causes = [fault, workerFailure, reason].filter((error): error is Error => error !== undefined);
+          const failure = causes.length > 1 ? new AggregateError(causes, 'Native worker and group cleanup failed') : reason;
+          if (fault) fault = failure; // Existing stop already owns the bounded grace timer.
+          else stop(failure);
+        };
         try {
           if (signalGroup(0)) {
             // close only covers stdio, not an unobserved descendant.
-            stop(new Error('Native child process group did not drain'));
+            preserveGroupFailure(new Error('Native child process group did not drain'));
             return;
           }
-          if (fault) settle(fault);
-          else if (code !== 0 || signal !== null || errBytes !== 0 || (retainAssets && assetBytes < 5)) settle(new Error(
-            'Native snapshot worker failed: '+String(code)+' '+String(signal)+' '+Buffer.concat(stderr).toString()));
-          else settle(undefined, Buffer.concat(stdout).toString());
-        } catch (e) { stop(asError(e)); }
+          const combined = fault && workerFailure && code !== null && signal === null
+            ? new AggregateError([fault, workerFailure], 'Native worker and supervision failed')
+            : fault ?? workerFailure;
+          settle(combined, Buffer.concat(stdout).toString());
+        } catch (e) {
+          preserveGroupFailure(asError(e));
+        }
       });
       try { stdin.end(input); }
       catch (e) { stop(asError(e)); }

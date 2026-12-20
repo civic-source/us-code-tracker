@@ -254,5 +254,5 @@ async function verifyNativeAndArchive(pages: Record<string, string>, physicalRaw
   const phantomRaw = canonical(transport);
   await expect(runCurrentChapterAppendixPairNative(canonical({
     oracleRaw, checkedReadbackRaw: phantomRaw, pages: phantom,
-  }), sha(phantomRaw), false)).rejects.toThrow(/native index escaped exact approved owner count|fr\.url\.startsWith|query escaped native owner scope/);
+  }), sha(phantomRaw), false)).rejects.toThrow(/^Native snapshot worker failed: 1 null (?![\s\S]*AggregateError)[\s\S]*AssertionError \[ERR_ASSERTION\]: native index escaped exact approved owner count/);
 }
