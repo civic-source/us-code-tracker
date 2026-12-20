@@ -12,6 +12,18 @@ OWNERS = [f"statute/title-9/chapter-2/section-{n}/" for n in range(201, 209)]
 HTML = {s + "index.html" for s in OWNERS} | {
     "browse/title-9/chapter-2/index.html", "statute/title-42/chapter-21/section-1983/index.html",
 }
+
+CH2_SCHEMA = "usct.private-current-ch2-mixed-tar-receipt/v1"
+APPENDIX_PAIR_SCHEMA = "usct.private-current-ch2-appendix-mixed-tar-receipt/v1"
+APPENDIX_PAIR = {
+    "appendix/pl-119-162not155/title-18a/criminal-procedure/rule-2/index.html": {
+        "bytes": 2328, "sha256": "7f8237da51d8aafa523195cfb161b6035fbc54ca53e26d43c751d61c45e081f5",
+    },
+    "appendix/pl-119-162not155/title-18a/criminal-procedure/rule-8/index.html": {
+        "bytes": 2846, "sha256": "5417e28c2fd97b110a85506d8e8ca93bc1db5d895fe8662107d5d7dc99a1d95a",
+    },
+}
+APPENDIX_PAIR_HTML = (HTML - {"statute/title-42/chapter-21/section-1983/index.html"}) | APPENDIX_PAIR.keys()
 HELD = "statute/title-42/chapter-21/section-1985/index.html"
 ORACLE = "8fb6960db1e1469323daabe93915d308c4a67389255413b025dea58e00b461a8"
 HTML_CAP = 96 * 1024
@@ -51,13 +63,14 @@ def manifest(raw, expected_sha):
     need(type(current) is dict and set(current) == {
         "schema", "edition", "candidateOnly", "releaseEligible", "oracleSha256",
         "html", "assets", "nativeUrls", "nativeResultSha256", "physicalReceiptSha256",
-    } and current["schema"] == "usct.private-current-ch2-mixed-tar-receipt/v1"
+    } and current["schema"] in (CH2_SCHEMA, APPENDIX_PAIR_SCHEMA)
         and current["edition"] == EDITION and current["oracleSha256"] == ORACLE
         and current["candidateOnly"] is True and current["releaseEligible"] is False
         and is_pin(current["nativeResultSha256"]) and is_pin(current["physicalReceiptSha256"])
         and current["nativeUrls"] == [BASE + s for s in OWNERS], "wrong mixed TAR receipt scope")
+    appendix_pair = current["schema"] == APPENDIX_PAIR_SCHEMA
     pages, assets = current["html"], current["assets"]
-    need(type(pages) is dict and pages.keys() == HTML
+    need(type(pages) is dict and pages.keys() == (APPENDIX_PAIR_HTML if appendix_pair else HTML)
          and type(assets) is dict and 4 <= len(assets) <= 64, "wrong mixed TAR leaf roster")
     need(all(ASSET.fullmatch(k) for k in assets), "unexpected Pagefind asset path")
     need({"pagefind-entry.json", "pagefind.js", "wasm.en.pagefind", "wasm.unknown.pagefind"} <= assets.keys()
@@ -69,9 +82,13 @@ def manifest(raw, expected_sha):
                  and type(row["bytes"]) is int and 0 < row["bytes"] <= per and is_pin(row["sha256"])
                  for row in roster.values()), "invalid mixed TAR leaf pin")
         need(sum(row["bytes"] for row in roster.values()) <= total, "mixed TAR payload cap")
-    need(pages["statute/title-42/chapter-21/section-1983/index.html"] == {
-        "bytes":4931, "sha256":"ab7d58562d0af977037e7ff88fe4b720044d3f012e950ca45a140669dbb3403a",
-    }, "wrong noindex Title 42 witness")
+    if appendix_pair:
+        need({leaf: pages[leaf] for leaf in APPENDIX_PAIR} == APPENDIX_PAIR,
+             "wrong exact current appendix pages")
+    else:
+        need(pages["statute/title-42/chapter-21/section-1983/index.html"] == {
+            "bytes":4931, "sha256":"ab7d58562d0af977037e7ff88fe4b720044d3f012e950ca45a140669dbb3403a",
+        }, "wrong noindex Title 42 witness")
     return current
 
 
@@ -86,12 +103,17 @@ def approved_json(raw, external_pin, limit, message):
 def bind_prior_reports(current, *, physical_raw, native_raw, physical_pin, native_pin):
     # These pins are held by the witness coordinator before TAR assembly,
     # never supplied by the TAR or recovered from its join receipt.
+    appendix_pair = current["schema"] == APPENDIX_PAIR_SCHEMA
+    physical_profile = ("private-current-ch2-appendix-mixed-physical-readback/v1" if appendix_pair
+                        else "private-ch2-current-positive-physical-readback/v1")
+    native_scope = ("private-current-ch2-appendix-fresh-native-only/v1" if appendix_pair
+                    else "private-current-ch2-fresh-static-native-fixture-only")
     physical = approved_json(physical_raw, physical_pin, 16*1024, "unbound prior physical report")
     native = approved_json(native_raw, native_pin, 32*1024, "unbound prior native result")
     need(current["physicalReceiptSha256"] == physical_pin and current["nativeResultSha256"] == native_pin,
          "mixed receipt prior evidence pins differ")
     need(set(physical) == {"capsuleSha256","edition","installationSha256","pages","profile","routeSha256"}
-         and physical["profile"] == "private-ch2-current-positive-physical-readback/v1"
+         and physical["profile"] == physical_profile
          and physical["edition"] == EDITION
          and physical["capsuleSha256"] == "fae904042a90c80149b05e223cd2ff2cee1a9be30b5d1c1443f74962fc9a1837"
          and physical["installationSha256"] == "69b198f4e9d10f2abdbdc7bd8babc7c5937d368f87036b55d330dbfe7edbacfa"
@@ -99,14 +121,15 @@ def bind_prior_reports(current, *, physical_raw, native_raw, physical_pin, nativ
          and physical["pages"] == current["html"], "physical page report differs")
     need(set(native) == {"evidenceScope","version","nativeUrls","queries","assetManifest","loaded",
                          "requests","freshPageBytes","physicalReceiptSha256","candidateOnly","releaseEligible"}
-         and native["evidenceScope"] == "private-current-ch2-fresh-static-native-fixture-only"
+         and native["evidenceScope"] == native_scope
          and native["version"] == "1.5.2" and native["candidateOnly"] is True
          and native["releaseEligible"] is False and native["physicalReceiptSha256"] == physical_pin
          and native["freshPageBytes"] == physical["pages"] == current["html"]
          and native["assetManifest"] == current["assets"]
          and native["nativeUrls"] == current["nativeUrls"], "native report does not bind exact pages and assets")
-    need(native["queries"] == {"operative201":[BASE + OWNERS[0]], "operative207":[BASE + OWNERS[6]],
-                               "excludedCredit201":[], "excludedTitle42":[]}, "wrong native semantic query result")
+    queries = {"operative201":[BASE + OWNERS[0]], "operative207":[BASE + OWNERS[6]], "excludedCredit201":[]}
+    queries.update({"excludedRule2": [], "excludedRule8": []} if appendix_pair else {"excludedTitle42": []})
+    need(native["queries"] == queries, "wrong native semantic query result")
     loaded, requests = native["loaded"], native["requests"]
     assets = current["assets"]
     require_assets = {"pagefind-entry.json", "wasm.en.pagefind",

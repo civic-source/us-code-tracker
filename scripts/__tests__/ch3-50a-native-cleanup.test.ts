@@ -1,8 +1,10 @@
+import childProcess from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { cleanPrivateNativeDirectory } from './ch3-50a-native-launch.js';
+import { awaitNativeBackendClose, startWithObservedNativeBackend } from './native-pagefind-test-runtime.mjs';
 
 it.skipIf(process.platform !== 'linux')('removes only known native scratch leaves, including partial stages', () => {
   const outer = mkdtempSync(join(tmpdir(), 'usct-native-cleanup-test-'));
@@ -32,4 +34,27 @@ it.skipIf(process.platform !== 'linux')('removes only known native scratch leave
   } finally {
     rmSync(outer, { recursive: true, force: true });
   }
+});
+
+it.skipIf(process.platform !== 'linux')('observes and drains the real backend child without a standing spawn hook', async () => {
+  const spawn = childProcess.spawn;
+  const observed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>[] = [];
+  const observe = (closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>) => {
+    observed.push(closed);
+  };
+  expect(() => startWithObservedNativeBackend('/bin/true',
+    () => childProcess.spawn('/bin/true', ['--not-service']), observe)).toThrow('unexpected Pagefind service arguments');
+  expect(childProcess.spawn).toBe(spawn);
+  expect(observed).toHaveLength(0);
+  const child = startWithObservedNativeBackend('/bin/true', () => {
+    const launched = childProcess.spawn('/bin/true', ['--service']);
+    launched.unref();
+    return launched;
+  }, observe);
+  expect(childProcess.spawn).toBe(spawn);
+  expect(observed).toHaveLength(1);
+  await expect(awaitNativeBackendClose(observed[0]!)).resolves.toBeUndefined();
+  expect(child.exitCode).toBe(0);
+  await expect(awaitNativeBackendClose(Promise.resolve({ code: 7, signal: null })))
+    .rejects.toThrow('Verified Pagefind backend exited unexpectedly');
 });
