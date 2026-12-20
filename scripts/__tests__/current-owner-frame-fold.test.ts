@@ -14,6 +14,6 @@ test('candidate owner frames stay private until the exact member closes', () => 
   if (result.error) throw result.error;
   expect(result.status, [result.stdout, result.stderr].join('\n')).toBe(0);
   expect(result.stdout).toBe('');
-  expect(result.stderr).toMatch(/^Ran 3 tests in \d+\.\d+s$/m);
+  expect(result.stderr).toMatch(/^Ran 6 tests in \d+\.\d+s$/m);
   expect(result.stderr).toMatch(/^OK$/m);
 }, 15_000);
