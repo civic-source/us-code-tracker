@@ -85,7 +85,7 @@ def compose_candidate_tar(archive, *, html, asset_packet, receipt_raw, expected_
         result = verify_mixed_candidate_tar(temp_path, receipt_raw=receipt_raw,
             expected_receipt_sha256=expected_receipt_sha256, physical_raw=physical_raw,
             expected_physical_sha256=expected_physical_sha256, native_raw=native_raw,
-            expected_native_sha256=expected_native_sha256)
+            expected_native_sha256=expected_native_sha256, expected_asset_packet=asset_packet)
 
         def proof(st):
             return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_ctime_ns, st.st_mtime_ns

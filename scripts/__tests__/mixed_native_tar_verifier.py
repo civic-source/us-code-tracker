@@ -143,19 +143,49 @@ def bind_prior_reports(current, *, physical_raw, native_raw, physical_pin, nativ
 
 
 def verify_mixed_candidate_tar(artifact, *, receipt_raw, expected_receipt_sha256,
-                               physical_raw, expected_physical_sha256, native_raw, expected_native_sha256):
+                               physical_raw, expected_physical_sha256, native_raw, expected_native_sha256,
+                               expected_asset_packet=None):
     # expected_receipt_sha256 is obtained independently of the TAR, from the
     # prior same-buffer physical readback and native worker run. This verifier
     # neither creates nor approves the receipt, nor interprets native code.
     current = manifest(receipt_raw, expected_receipt_sha256)
     bind_prior_reports(current, physical_raw=physical_raw, native_raw=native_raw,
                        physical_pin=expected_physical_sha256, native_pin=expected_native_sha256)
-    files = {**current["html"], **{"pagefind/" + k: v for k,v in current["assets"].items()}}
+    need(expected_asset_packet is None or (type(expected_asset_packet) is bytes
+         and 4 < len(expected_asset_packet) <= ASSET_CAP + 16 * 1024 + 4),
+         "unbound native asset packet expectation")
+    stream, meter, packet = _scan_bound_mixed_archive(
+        artifact, current["html"], current["assets"], capture_assets=expected_asset_packet is not None,
+    )
+    if expected_asset_packet is not None:
+        need(packet == expected_asset_packet, "held archive assets differ from the exact native packet")
+    return dict(candidateOnly=True, releaseEligible=False, liveAdmissionChecked=False,
+                nativeRuntimeReexecuted=False, scope="physical-parity-to-checked-asset-and-page-receipt",
+                htmlFiles=len(current["html"]), assetFiles=len(current["assets"]),
+                archiveBytes=stream.count, archiveSha256=stream.digest.hexdigest(),
+                expectedReceiptSha256=expected_receipt_sha256, **meter)
+
+
+def _scan_bound_mixed_archive(artifact, pages, assets, *, capture_assets):
+    # Internal seam only: owner/path policy and report pins belong to the caller.
+    # The synthetic regression exercises these exact held scans without Pagefind.
+    need(type(pages) is dict and type(assets) is dict and 0 < len(pages) <= 32
+         and 0 < len(assets) <= 64 and all(ASSET.fullmatch(k) for k in assets),
+         "wrong internal mixed leaf roster")
+    asset_paths = {"pagefind/" + k: v for k, v in assets.items()}
+    need(not (pages.keys() & asset_paths.keys()), "mixed TAR HTML and asset paths overlap")
+    files = {**pages, **asset_paths}
+    for listing, per, cap in ((pages, 16 * 1024, HTML_CAP), (assets, 256 * 1024, ASSET_CAP)):
+        need(all(type(row) is dict and set(row) == {"bytes", "sha256"}
+                 and type(row["bytes"]) is int and 0 < row["bytes"] <= per and is_pin(row["sha256"])
+                 for row in listing.values()), "invalid internal mixed leaf pin")
+        need(sum(row["bytes"] for row in listing.values()) <= cap, "mixed internal payload cap")
     dirs = {""}
     for path in files:
         dirs.update("" if str(p) == "." else str(p) for p in PurePosixPath(path).parents)
     reader = runpy.run_path(str(Path(__file__).resolve().parents[1] / "verify-reader-archive.py"))
     seen_files, seen_dirs = set(), set()
+    held_assets = {}
     meter = dict(regularFiles=0, directories=0, payloadBytes=0, statuteFiles=0)
 
     def visit(tar, member, path):
@@ -165,20 +195,33 @@ def verify_mixed_candidate_tar(artifact, *, receipt_raw, expected_receipt_sha256
             return
         need(path in files and member.size == files[path]["bytes"], "unexpected mixed TAR file or width")
         digest, remaining = hashlib.sha256(), member.size
+        retained = bytearray() if capture_assets and path in asset_paths else None
         with tar.extractfile(member) as data:
             while remaining:
                 chunk = data.read(min(remaining, 64 * 1024))
                 need(0 < len(chunk) <= remaining, "incomplete mixed TAR leaf")
                 digest.update(chunk)
+                if retained is not None:
+                    retained.extend(chunk)
                 remaining -= len(chunk)
         need(digest.hexdigest() == files[path]["sha256"], "mixed TAR leaf digest mismatch")
+        if retained is not None:
+            held_assets[path] = bytes(retained)
         seen_files.add(path)
 
     stream,_ = reader["_scan_held_archive"](artifact, TAR_CAP, lambda fd:
         reader["inspect_archive"](fd, None, None, meter=meter, visit=visit))
     need(seen_files == files.keys() and seen_dirs == dirs, "incomplete mixed TAR roster")
-    return dict(candidateOnly=True, releaseEligible=False, liveAdmissionChecked=False,
-                nativeRuntimeReexecuted=False, scope="physical-parity-to-checked-asset-and-page-receipt",
-                htmlFiles=len(current["html"]), assetFiles=len(current["assets"]),
-                archiveBytes=stream.count, archiveSha256=stream.digest.hexdigest(),
-                expectedReceiptSha256=expected_receipt_sha256, **meter)
+    packet = None
+    if capture_assets:
+        keys = sorted(assets)
+        # Match the existing native worker FD3 canonical header and sorted payload.
+        header = json.dumps([{"name": name, "bytes": assets[name]["bytes"], "sha256": assets[name]["sha256"]}
+                             for name in keys],
+                            separators=(",", ":"), ensure_ascii=False).encode()
+        need(0 < len(header) <= 16 * 1024, "native asset header cap")
+        packet = b"".join([len(header).to_bytes(4, "big"), header,
+                           *(held_assets["pagefind/" + name] for name in keys)])
+    return stream, meter, packet
+
+
