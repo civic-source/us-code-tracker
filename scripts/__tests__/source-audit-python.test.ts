@@ -16,3 +16,19 @@ it('checks independently pinned typed reader and composed query archive fixtures
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 30_000);
+
+it('checks the independent ownerless appendix notice source census without publishing', () => {
+  const result = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_appendix_notice_census.py'],
+  { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 15_000);
+
+it('checks the source-free streamed owner roster protocol without publishing', () => {
+  const result = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_streamed_owner_roster.py'],
+  { encoding: 'utf8', timeout: 20_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 25_000);
