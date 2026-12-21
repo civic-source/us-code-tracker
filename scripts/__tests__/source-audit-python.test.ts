@@ -40,3 +40,11 @@ it('checks independent ordered regular-title census without publication', () => 
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 15_000);
+
+it('checks source-free coverage accounting and digest-only census isolation without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_release_coverage.py'],
+  { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 15_000);
