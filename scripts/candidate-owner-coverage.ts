@@ -10,6 +10,14 @@ const sourceHolds = [
   'chapterless-routing-required',
 ] as const;
 const projectionHolds = ['unsupported-source-shape', 'physical-readback-unavailable'] as const;
+const memberHoldReasons = {
+  'pre-read': ['unsupported-member-width', 'missing-or-unbound-independent-inventory'],
+  holder: ['pinned-member-unavailable'],
+  trace: ['invalid-source-encoding', 'independent-owner-trace-refused', 'bounded-owner-report-refused'],
+} as const;
+type MemberHold = {
+  [Stage in keyof typeof memberHoldReasons]: { at: Stage; reason: typeof memberHoldReasons[Stage][number] }
+}[keyof typeof memberHoldReasons];
 type SourceHold = typeof sourceHolds[number];
 type ProjectHold = typeof projectionHolds[number];
 type Reason = SourceHold | ProjectHold | 'source-member-unavailable' | 'independent-role-mismatch';
@@ -112,8 +120,15 @@ function resultRow(owner: Identity, reason: Reason | null) {
   return { ...owner, state: reason === null ? 'candidate-roles-matched' as const : 'held' as const,
     reason, ...noSearch };
 }
+function memberHold(at: unknown, reason: unknown): MemberHold {
+  if (at === 'pre-read' && isOne(memberHoldReasons[at], reason)) return { at, reason };
+  if (at === 'holder' && isOne(memberHoldReasons[at], reason)) return { at, reason };
+  if (at === 'trace' && isOne(memberHoldReasons[at], reason)) return { at, reason };
+  throw new Error('invalid candidate member hold diagnostic');
+}
+
 function boundTrace(
-  trace: Trace, expected: Work,
+  trace: Trace, expected: Work, captureHold?: (hold: MemberHold) => void,
 ): readonly { state: 'identity-only' | 'held'; reason: SourceHold | null }[] | null {
   const t = trace.selected;
   const scheduled = trace.schedule.members.filter(r => r.source.memberName === expected.member);
@@ -124,7 +139,10 @@ function boundTrace(
     && t.member === expected.member && t.sourceSha256 === expected.memberSha256, 'wrong held scheduler member');
   // This is a private adapter for actual intact results from the existing held
   // importer, not a service accepting JSON that alleges transport authority.
-  if (t.state === 'member-held') return null;
+  if (t.state === 'member-held') {
+    if (captureHold) captureHold(memberHold(t.at, t.reason));
+    return null;
+  }
   need(t.state === 'member-identity-accounted' && t.inventorySha256 === expected.inventorySha256
     && t.records.length === expected.owners.length, 'incomplete held scheduler owner roster');
   let counted = 0;
@@ -176,9 +194,9 @@ function expectedMembers(scope: Dict, oracle: Dict, edition: string) {
  * responsible for child input custody, memory/time and output byte ceilings.
  * No network, page, body, or search publication is authorized.
  */
-export async function executeSmallCandidateCoverage(
+async function executeCoverage(
   scopeRaw: string, expectedScopeSha256: string, oracleRaw: string, expectedOracleSha256: string,
-  traces: readonly Trace[], execute: CandidateShardExecutor,
+  traces: readonly Trace[], execute: CandidateShardExecutor, withDiagnostics: boolean,
 ) {
   need(hash(expectedScopeSha256) && hash(expectedOracleSha256), 'missing independent coverage pins');
   const scope = obj(parse(scopeRaw, expectedScopeSha256), ['schema', 'edition', 'members']);
@@ -193,11 +211,14 @@ export async function executeSmallCandidateCoverage(
   const prepared = members.map((m, i) => {
     const work = { edition: m.edition, member: m.member, memberBytes: m.memberBytes, memberSha256: m.memberSha256,
       inventorySha256: m.inventorySha256, owners: Object.freeze(m.rows.map(r => Object.freeze(r.identity))) };
-    const trace = boundTrace(traces[i]!, work);
+    const diagnostic: { member: string; memberSha256: string; sourceHold: MemberHold | null } = {
+      member: work.member, memberSha256: work.memberSha256, sourceHold: null,
+    };
+    const trace = boundTrace(traces[i]!, work, withDiagnostics ? hold => { diagnostic.sourceHold = hold; } : undefined);
     if (trace) for (const [i, x] of trace.entries()) {
       need(x.state === 'identity-only' || m.rows[i]!.lanes === null, 'independent source hold was upgraded');
     }
-    return { work, trace, rows: m.rows };
+    return { work, trace, rows: m.rows, diagnostic };
   });
   const observed = [];
   for (const { work, trace, rows } of prepared) {
@@ -242,7 +263,31 @@ export async function executeSmallCandidateCoverage(
     observed.push({ member: work.member, memberBytes: work.memberBytes, memberSha256: work.memberSha256, inventorySha256: work.inventorySha256,
       owners: rows.map(r => out.get(r.identity.ordinal)!) });
   }
-  return { schema: 'usct.private-candidate-coverage-receipt/v1', edition: scope.edition,
+  const receipt = { schema: 'usct.private-candidate-coverage-receipt/v1', edition: scope.edition,
     candidateOnly: true as const, releaseEligible: false as const, bodyAdmitted: false as const,
     searchable: false as const, scopeSha256: expectedScopeSha256, oracleSha256: expectedOracleSha256, members: observed };
+  return { receipt, diagnostics: {
+    schema: 'usct.private-candidate-member-diagnostics/v1' as const, edition: scope.edition,
+    scopeSha256: expectedScopeSha256, oracleSha256: expectedOracleSha256,
+    candidateOnly: true as const, releaseEligible: false as const,
+    members: prepared.map(({ diagnostic }) => diagnostic),
+  } };
+}
+
+export async function executeSmallCandidateCoverage(
+  scopeRaw: string, expectedScopeSha256: string, oracleRaw: string, expectedOracleSha256: string,
+  traces: readonly Trace[], execute: CandidateShardExecutor,
+) {
+  const { receipt } = await executeCoverage(
+    scopeRaw, expectedScopeSha256, oracleRaw, expectedOracleSha256, traces, execute, false,
+  );
+  return receipt;
+}
+
+/** Opt in to a separate member diagnostics receipt; ordinary owner accounting is unchanged. */
+export function executeSmallCandidateCoverageWithDiagnostics(
+  scopeRaw: string, expectedScopeSha256: string, oracleRaw: string, expectedOracleSha256: string,
+  traces: readonly Trace[], execute: CandidateShardExecutor,
+) {
+  return executeCoverage(scopeRaw, expectedScopeSha256, oracleRaw, expectedOracleSha256, traces, execute, true);
 }

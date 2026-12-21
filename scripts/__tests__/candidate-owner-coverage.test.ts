@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { executeSmallCandidateCoverage, type CandidateShardExecutor } from '../candidate-owner-coverage.js';
+import { executeSmallCandidateCoverage, executeSmallCandidateCoverageWithDiagnostics,
+  type CandidateShardExecutor } from '../candidate-owner-coverage.js';
 
 type Trace = Parameters<typeof executeSmallCandidateCoverage>[4][number];
 const D = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -190,4 +191,64 @@ it('refuses changed selected schedule width, digest or kind before starting any 
     await expect(invoke(f,stage)).rejects.toThrow('wrong scheduled member custody');
     expect(stage).not.toHaveBeenCalled();
   }
+});
+
+const diagnosticCases = [
+  ['pre-read', 'unsupported-member-width'],
+  ['pre-read', 'missing-or-unbound-independent-inventory'],
+  ['holder', 'pinned-member-unavailable'],
+  ['trace', 'invalid-source-encoding'],
+  ['trace', 'independent-owner-trace-refused'],
+  ['trace', 'bounded-owner-report-refused'],
+] as const;
+const invokeWithDiagnostics = (f: ReturnType<typeof fixture>, via=execute) =>
+  executeSmallCandidateCoverageWithDiagnostics(J(f.plan), D(J(f.plan)), J(f.oracle), D(J(f.oracle)), f.traces, via);
+
+function allHeld(at: typeof diagnosticCases[number][0], reason: string) {
+  const f = fixture();
+  for (const trace of f.traces) {
+    const { edition, candidateOnly, releaseEligible, member, sourceSha256 } = trace.selected;
+    trace.selected = { edition, candidateOnly, releaseEligible, member, sourceSha256,
+      state: 'member-held', at, reason };
+  }
+  return f;
+}
+
+it.each(diagnosticCases)('reports %s/%s separately with unchanged owner accounting and no worker', async (at, reason) => {
+  const f = allHeld(at, reason);
+  const stage = vi.fn(execute);
+  const ordinary = await invoke(f, stage);
+  const out = await invokeWithDiagnostics(f, stage);
+  expect(stage).not.toHaveBeenCalled();
+  expect(J(out.receipt)).toBe(J(ordinary));
+  expect(out.receipt.members.flatMap(m => m.owners).every(o =>
+    o.state === 'held' && o.reason === 'source-member-unavailable' && !o.searchable)).toBe(true);
+  expect(out.diagnostics).toEqual({ schema: 'usct.private-candidate-member-diagnostics/v1', edition,
+    scopeSha256: D(J(f.plan)), oracleSha256: D(J(f.oracle)), candidateOnly: true, releaseEligible: false,
+    members: f.plan.members.map(({ member, memberSha256 }) => ({ member, memberSha256, sourceHold: { at, reason } })) });
+});
+
+it('refuses an invalid stage/reason only for diagnostics, without entering any worker', async () => {
+  const f = allHeld('holder', 'bounded-owner-report-refused');
+  const stage = vi.fn(execute);
+  await expect(invoke(f, stage)).resolves.toMatchObject({ candidateOnly: true, releaseEligible: false });
+  await expect(invokeWithDiagnostics(f, stage)).rejects.toThrow('invalid candidate member hold diagnostic');
+  expect(stage).not.toHaveBeenCalled();
+});
+
+it('snapshots member diagnostics before dispatch and does not return a partial sidecar after a late shard failure', async () => {
+  const f = fixture();
+  const accounted = await invokeWithDiagnostics(f, async work => {
+    const held = f.traces[1]!.selected;
+    if (held.state !== 'member-held') throw new Error('bad synthetic held trace');
+    held.reason = 'mutated-after-dispatch';
+    return execute(work);
+  });
+  expect(accounted.diagnostics.members.map(m => m.sourceHold)).toEqual([
+    null, { at: 'holder', reason: 'pinned-member-unavailable' },
+  ]);
+  expect(J(accounted.receipt)).toBe(J(await invoke(fixture())));
+  let calls = 0;
+  await expect(invokeWithDiagnostics(fixture(), async w => ++calls === 1 ? execute(w) : '{}')).rejects.toThrow();
+  expect(calls).toBe(2);
 });
