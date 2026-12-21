@@ -15,8 +15,8 @@ from xml.etree import ElementTree as ET
 
 from olrc_archive_member import read_pinned
 from regular_ordered_census import (
-    AUXILIARY, EDITION, HEX, LOCATOR, MAX_DEPTH, MAX_MEMBER, MAX_ROSTER, N, NS, OWNER, ROLE_SHAPES,
-    STATUSES, STRUCTURAL, append, build_status_witness, domain, need, status_token, wire,
+    AUXILIARY, EDITION, HEX, MAX_DEPTH, MAX_MEMBER, MAX_ROSTER, N, NS, OWNER, ROLE_SHAPES,
+    STATUSES, STRUCTURAL, append, build_status_witness, domain, native_locator, need, status_token, wire,
 )
 from regular_status_diagnostic import UnknownStatusDiagnostic
 
@@ -157,8 +157,8 @@ class _NativeTarget:
     def _owner(self,tag,attrs,slot):
         pid=attrs.get('id');locator=attrs.get('identifier');declared=attrs.get('status')
         status=status_token(declared,renumbered=self.policy is not None)
-        need(type(pid) is str and OWNER.fullmatch(pid) and type(locator) is str and locator.startswith(self.prefix+'/s')
-             and LOCATOR.fullmatch(locator) and (status!='unknown' or self.diagnostic is not None),'census-native-owner')
+        need(type(pid) is str and OWNER.fullmatch(pid) and native_locator(locator,self.prefix)
+             and (status!='unknown' or self.diagnostic is not None),'census-native-owner')
         owner=domain(b'usct-native-owner-id-v1',pid);owner_key=bytes.fromhex(owner)
         need(owner_key not in self.seen and self.count<MAX_STREAM_ROWS,'census-native-owner')
         where=[x.coordinate for x in self.stack]+[_coordinate(tag,attrs,slot,self.prefix)]

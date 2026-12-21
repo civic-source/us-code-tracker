@@ -103,6 +103,11 @@ def coordinate(node,slot,prefix):
     return [NS+' '+node.tag[len(N):],slot,identifier,node.get('id')]
 
 
+def native_locator(locator,prefix):
+    return (type(locator) is str and locator.startswith(prefix+'/s') and
+            LOCATOR.fullmatch(locator) is not None and '...' not in locator)
+
+
 def status_token(declared, *, renumbered=False):
     if declared is None:return 'active'
     if renumbered and declared=='renumbered':return declared
@@ -146,8 +151,7 @@ def source_rows(raw,title,edition,*,_renumbered=False):
         if node.tag==N+'section':
             where=ancestry+[coordinate(node,slot,prefix)];pid=node.get('id');locator=node.get('identifier')
             status=status_token(node.get('status'),renumbered=_renumbered)
-            need(type(pid) is str and OWNER.fullmatch(pid) and pid not in seen and type(locator) is str and
-                 locator.startswith(prefix+'/s') and LOCATOR.fullmatch(locator) and status!='unknown',
+            need(type(pid) is str and OWNER.fullmatch(pid) and pid not in seen and native_locator(locator,prefix) and status!='unknown',
                  'census-native-owner')
             seen.add(pid);need(len(rows)<MAX_ROWS,'census-owner-count')
             rows.append([bucket,0,'native',domain(b'usct-native-owner-id-v1',pid),

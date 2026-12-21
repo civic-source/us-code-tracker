@@ -145,6 +145,23 @@ class Test(unittest.TestCase):
             with self.subTest(changed=h(changed)),self.assertRaises(ValueError):public(changed,rows)
         with self.assertRaises(ValueError):public(raw,rows,member='usc54A.xml')
 
+    def test_reject_grouped_range_even_with_coherently_repinned_roster(self):
+        from test_regular_ordered_census import run
+        raw,rows=fixture()
+        ancestry=[[U+' uscDoc',0,PREFIX,None],[U+' main',1,None,None],
+                  [U+' title',0,PREFIX,None],[U+' chapter',2,PREFIX+'/ch1',None]]
+        for suffix in ('2.4','2...4'):
+            locator=PREFIX+'/s'+suffix
+            changed=raw.replace((PREFIX+'/s2').encode(),locator.encode())
+            prior=[row.copy() for row in rows]
+            prior[1][4]=dh(b'usct-native-locator-v1',locator)
+            prior[1][6]=dh(b'usct-large-coordinate-v1',ancestry+[[U+' section',2,locator,B]])
+            if suffix=='2.4':
+                self.assertEqual(public(changed,prior,compare_small=True)['nativeOwners'],2)
+            else:
+                for verify in (run,public):
+                    with self.subTest(verify=verify.__name__),self.assertRaises(ValueError):verify(changed,prior)
+
     def test_encoding_declarations_and_resource_caps(self):
         raw,rows=fixture()
         for changed in (raw.replace(b'UTF-8',b'ISO-8859-1'),raw.replace(b'UTF-8',b'UTF-16'),
