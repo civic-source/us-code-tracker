@@ -77,6 +77,9 @@ def build_generation(contract_bytes,contract_pin,source_bytes,source_pin,recipe_
 
 def generation(raw,pin):
     g=checked(raw,pin)
+    if type(g) is dict and g.get('schema')=='usct.checkpoint-generation/v2':
+        from release_checkpoint_held import generation_v2
+        return generation_v2(g)
     need(fields(g,'schema','contractSha256','sourceSha256','recipeSha256','edition','archiveBytes',
                 'archiveSha256','archiveEntries','members','plan','holds') and g['schema']==GEN
          and all(hex64(g[k]) for k in ('contractSha256','sourceSha256','recipeSha256','archiveSha256'))
@@ -178,3 +181,9 @@ def verify_member_checkpoint(generation_bytes,generation_pin,prior_bytes,prior_p
     need(all(all(e[k]!=v for e in p['entries']) for k,v in entry.items() if k!='slot'),'checkpoint-duplicate-proof')
     return wire(dict(schema=INDEX,generationSha256=generation_pin,sequence=p['sequence']+1,
                      previousSha256=prior_pin,entries=p['entries']+[entry],releaseAuthority=False))
+
+
+def build_generation_v2(*args, **kwargs):
+    """Explicit versioned held-source entrypoint; legacy builder unchanged."""
+    from release_checkpoint_held import build_generation_v2 as build
+    return build(*args, **kwargs)

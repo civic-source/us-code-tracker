@@ -88,3 +88,27 @@ it('checks immutable source-free release checkpoint metadata without publication
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 20_000);
+
+it('checks versioned held-source checkpoint inventory without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_release_checkpoint_v2.py'],
+  { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 20_000);
+
+it('checks bounded fresh member measurement without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_measurement.py'],
+  { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 20_000);
+
+it('checks fresh measurement normalization without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_measurement_normalization.py'],
+  { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 20_000);
