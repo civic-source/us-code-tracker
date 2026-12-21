@@ -15,9 +15,10 @@ from xml.etree import ElementTree as ET
 
 from olrc_archive_member import read_pinned
 from regular_ordered_census import (
-    AUXILIARY, EDITION, HEX, LOCATOR, MAX_DEPTH, N, NS, OWNER, ROLE_SHAPES,
+    AUXILIARY, EDITION, HEX, LOCATOR, MAX_DEPTH, MAX_MEMBER, MAX_ROSTER, N, NS, OWNER, ROLE_SHAPES,
     STATUSES, STRUCTURAL, append, build_status_witness, domain, need, status_token, wire,
 )
+from regular_status_diagnostic import UnknownStatusDiagnostic
 
 # This independent streaming profile leaves the small whole-member caps intact.
 MAX_STREAM_MEMBER = 16*1024**2
@@ -145,8 +146,9 @@ def _coordinate(tag,attrs,slot,prefix):
 
 class _NativeTarget:
     """ElementTree parser target; retain only an ancestry stack and compact proof state."""
-    def __init__(self,title,edition,roster,policy=None):
+    def __init__(self,title,edition,roster,policy=None,diagnostic=None):
         self.title=title;self.edition=edition;self.prefix='/us/usc/t'+title;self.roster=roster;self.policy=policy
+        self.diagnostic=diagnostic
         self.stack=[];self.events=0;self.ends=0;self.started=False;self.stylesheet=False;self.root_children=set()
         self.title_seen=False;self.title_num=False;self.meta=set();self.bucket=-1;self.ordinal=0
         self.count=0;self.seen=set();self.statuses=Counter()
@@ -156,14 +158,15 @@ class _NativeTarget:
         pid=attrs.get('id');locator=attrs.get('identifier');declared=attrs.get('status')
         status=status_token(declared,renumbered=self.policy is not None)
         need(type(pid) is str and OWNER.fullmatch(pid) and type(locator) is str and locator.startswith(self.prefix+'/s')
-             and LOCATOR.fullmatch(locator) and status!='unknown','census-native-owner')
+             and LOCATOR.fullmatch(locator) and (status!='unknown' or self.diagnostic is not None),'census-native-owner')
         owner=domain(b'usct-native-owner-id-v1',pid);owner_key=bytes.fromhex(owner)
         need(owner_key not in self.seen and self.count<MAX_STREAM_ROWS,'census-native-owner')
         where=[x.coordinate for x in self.stack]+[_coordinate(tag,attrs,slot,self.prefix)]
         row=[self.bucket,self.ordinal,'native',owner,domain(b'usct-native-locator-v1',locator),status,
              domain(b'usct-large-coordinate-v1',where)]
         prior=self.roster.next()
-        if self.policy is None:need(row==prior,'census-independent-ordered-roster-mismatch')
+        if self.diagnostic is not None:self.diagnostic.compare(row,prior,declared)
+        elif self.policy is None:need(row==prior,'census-independent-ordered-roster-mismatch')
         else:self.policy.compare(row,prior)
         self.seen.add(owner_key);self.count+=1;self.ordinal+=1;self.statuses[status]+=1
         append(self.identity,row[:6]);append(self.coordinates,row[6])
@@ -227,12 +230,13 @@ class _NativeTarget:
         self.roster.finish()
         observed=dict(nativeOwners=self.count,publisherStatuses=dict(sorted(self.statuses.items())),
                       orderedIdentitySha256=self.identity.hexdigest(),nativeCoordinatesSha256=self.coordinates.hexdigest())
+        if self.diagnostic is not None:return self.diagnostic.finish(observed)
         if self.policy is not None:observed.update(self.policy.finish(observed))
         return observed
 
 
-def _observe(read,title,edition,roster,policy=None):
-    target=_NativeTarget(title,edition,roster,policy)
+def _observe(read,title,edition,roster,policy=None,diagnostic=None):
+    target=_NativeTarget(title,edition,roster,policy,diagnostic)
     parser=ET.XMLParser(target=target);guard=_UTF8Guard(parser);total=0
     try:
         while True:
@@ -246,9 +250,10 @@ def _observe(read,title,edition,roster,policy=None):
         raise ValueError('census-source-xml') from None
 
 
-def verify_regular_streaming_census(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
+def _verify_regular_streaming(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
                                     member_bytes,member_sha256,member_crc32,edition,expected_roster,
-                                    expected_roster_bytes,expected_roster_sha256,status_witness=None,status_witness_sha256=None):
+                                    expected_roster_bytes,expected_roster_sha256,status_witness=None,status_witness_sha256=None,
+                                    diagnostic=None):
     """Compare one native-only member and one reviewed NDJSON binary reader to authenticated EOF.
 
     The caller owns independent expected roster provenance and holds the reader
@@ -261,6 +266,7 @@ def verify_regular_streaming_census(archive_path,*,archive_bytes,archive_sha256,
     need(match is not None and type(member_bytes) is int and 0<member_bytes<=MAX_STREAM_MEMBER and
          type(member_crc32) is str and re.fullmatch('[0-9a-f]{8}',member_crc32) and
          type(edition) is str and EDITION.fullmatch(edition),'census-scope')
+    need(diagnostic is None or (status_witness is None and status_witness_sha256 is None),'diagnostic-exclusive-mode')
     roster=_Roster(expected_roster,expected_roster_bytes,expected_roster_sha256)
     policy=build_status_witness(status_witness,status_witness_sha256,archive_bytes=archive_bytes,
         archive_sha256=archive_sha256,archive_entries=archive_entries,member=member,member_bytes=member_bytes,
@@ -268,10 +274,45 @@ def verify_regular_streaming_census(archive_path,*,archive_bytes,archive_sha256,
         roster_sha256=expected_roster_sha256,max_rows=MAX_STREAM_ROWS)
     observed=read_pinned(archive_path,archive_bytes,archive_sha256,member,member_bytes,member_sha256,
                          archive_entries=archive_entries,member_crc32=int(member_crc32,16),verify_only=True,
-                         _observer=lambda read:_observe(read,str(int(match[1])),edition,roster,policy))
+                         _observer=lambda read:_observe(read,str(int(match[1])),edition,roster,policy,diagnostic))
+    if diagnostic is not None:
+        return dict(schema='usct.private-independent-unknown-status-diagnostic/v1',
+                    edition=edition,member=member,memberSha256=member_sha256,memberBytes=member_bytes,
+                    memberCrc32=member_crc32,archiveSha256=archive_sha256,comparedRosterSha256=expected_roster_sha256,
+                    originalMemberEofVerified=True,diagnosticOnly=True,censusAuthority=False,statusRecognitionChanged=False,
+                    independentMembershipStatusChecked=False,independentPhysicalOrderChecked=False,
+                    roleAuthority=False,routeAuthority=False,searchAuthority=False,releaseEligible=False,**observed)
     return dict(schema='usct.private-independent-native-ordered-census/v2' if policy is not None else
                        'usct.private-independent-native-ordered-census/v1',edition=edition,member=member,
                 memberSha256=member_sha256,memberBytes=member_bytes,memberCrc32=member_crc32,archiveSha256=archive_sha256,
                 comparedRosterSha256=expected_roster_sha256,originalMemberEofVerified=True,
                 independentMembershipStatusChecked=True,independentPhysicalOrderChecked=True,
                 roleAuthority=False,routeAuthority=False,searchAuthority=False,releaseEligible=False,**observed)
+
+def verify_regular_streaming_census(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
+                                    member_bytes,member_sha256,member_crc32,edition,expected_roster,
+                                    expected_roster_bytes,expected_roster_sha256,status_witness=None,status_witness_sha256=None):
+    """Existing V1/V2 census profile; unknown statuses remain fail-closed."""
+    return _verify_regular_streaming(archive_path,archive_bytes=archive_bytes,archive_sha256=archive_sha256,
+        archive_entries=archive_entries,member=member,member_bytes=member_bytes,member_sha256=member_sha256,
+        member_crc32=member_crc32,edition=edition,expected_roster=expected_roster,
+        expected_roster_bytes=expected_roster_bytes,expected_roster_sha256=expected_roster_sha256,
+        status_witness=status_witness,status_witness_sha256=status_witness_sha256)
+
+
+def diagnose_regular_streaming_status(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
+                                      member_bytes,member_sha256,member_crc32,edition,expected_roster,
+                                      expected_roster_bytes,expected_roster_sha256,diagnostic_witness,
+                                      diagnostic_witness_sha256):
+    """Separate bounded diagnostic-only profile, with independently reviewed prior pins."""
+    need(type(member_bytes) is int and 0<member_bytes<=MAX_MEMBER and
+         type(expected_roster_bytes) is int and 0<expected_roster_bytes<=MAX_ROSTER,'diagnostic-scope')
+    diagnostic=UnknownStatusDiagnostic(diagnostic_witness,diagnostic_witness_sha256,archive_bytes=archive_bytes,
+        archive_sha256=archive_sha256,archive_entries=archive_entries,member=member,member_bytes=member_bytes,
+        member_sha256=member_sha256,member_crc32=member_crc32,edition=edition,roster_bytes=expected_roster_bytes,
+        roster_sha256=expected_roster_sha256)
+    return _verify_regular_streaming(archive_path,archive_bytes=archive_bytes,archive_sha256=archive_sha256,
+        archive_entries=archive_entries,member=member,member_bytes=member_bytes,member_sha256=member_sha256,
+        member_crc32=member_crc32,edition=edition,expected_roster=expected_roster,
+        expected_roster_bytes=expected_roster_bytes,expected_roster_sha256=expected_roster_sha256,
+        diagnostic=diagnostic)
