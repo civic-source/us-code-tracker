@@ -12,14 +12,15 @@ const cases=[
 type Fixture=(typeof cases)[number];
 function native(v:Fixture, targets=[v.first,links.other], extras:unknown[]=[],
     attrs:Record<string,string>={}, secondId=uuid(3)) {
-  return [node('notes',{'@_id':uuid(1),'@_type':'uscNote'},
+  return [{ notes: [
     node('note',{'@_id':uuid(2),'@_role':'crossHeading','@_topic':'editorialNotes','@_style':'-uslm-lc:I74'},
       node('heading',{'@_class':'centered'},{b:[text('Editorial Notes')]})),
     node('note',{'@_id':secondId,'@_topic':v.topic,'@_style':'-uslm-lc:'+v.style,...attrs},
       node('heading',{'@_class':'centered smallCaps'},text('Authored Heading')),
       node('p',{'@_class':'indent0','@_style':'-uslm-lc:I21'},text('Before '),
         node('ref',{'@_href':targets[0]!},text('same')),text('; see '),
-        node('ref',{'@_href':targets[1]!},text('same')),text('.'),...extras)))];
+        node('ref',{'@_href':targets[1]!},text('same')),text('.'),...extras))
+  ], ':@':{'@_id':uuid(1),'@_type':'uscNote'} }];
 }
 function expected(v:Fixture) {
   return { wrapper:uuid(1),notes:[
