@@ -119,6 +119,29 @@ class Test(unittest.TestCase):
             changed=raw.replace(b'encoding="UTF-8"',b'encoding="'+declared+b'"')
             with self.subTest(declared=declared),self.assertRaises(ValueError):run(changed,rows)
 
+    def test_bomless_utf16_must_not_reach_xml_autodetection(self):
+        raw,rows=fixture()
+        text=raw.decode('utf-8')
+        for endian in ('le','be'):
+            encoding='utf-16'+endian
+            for declared in (True,False):
+                xml=text.replace('UTF-8',encoding.upper()) if declared else text.replace(' encoding="UTF-8"','')
+                changed=xml.encode(encoding)
+                with self.subTest(encoding=encoding,declared=declared),self.assertRaisesRegex(ValueError,'^census-xml-encoding$'):
+                    run(changed,rows)
+
+    def test_utf8_spelling_and_bom_preserve_exact_census(self):
+        raw,rows=fixture()
+        original=run(raw,rows)
+        for changed in (raw.replace(b'UTF-8',b'utf-8'),b'\xef\xbb\xbf'+raw):
+            with self.subTest(changed=h(changed)):
+                observed=run(changed,rows)
+                for name in ('nativeOwners','publisherStatuses','orderedIdentitySha256','nativeCoordinatesSha256'):
+                    self.assertEqual(observed[name],original[name])
+                self.assertTrue(observed['independentMembershipStatusChecked'])
+                self.assertTrue(observed['independentPhysicalOrderChecked'])
+                self.assertFalse(observed['releaseEligible'])
+
     def test_unsafe_or_ambiguous_owner_geometry(self):
         raw,rows=fixture()
         for changed in (raw.replace(B.encode(),A.encode()),raw.replace(b'id="'+A.encode()+b'"',b'dc:id="'+A.encode()+b'"'),

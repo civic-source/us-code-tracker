@@ -108,6 +108,8 @@ def source_rows(raw,title,edition):
     need(type(raw) is bytes and 0<len(raw)<=MAX_MEMBER,'census-member-cap')
     try:
         text=raw.decode('utf-8')
+        # NUL-interleaved inputs can decode as UTF-8 but trigger XML UTF-16 autodetection.
+        need('\x00' not in text,'census-xml-encoding')
         need(not re.search(r'<!\s*(?:DOCTYPE|ENTITY)\b',text,re.I),'census-xml-declaration')
         declaration=re.match(r'\A\ufeff?<\?xml[ \t\r\n]+(.*?)\?>',text,re.S)
         if declaration:
