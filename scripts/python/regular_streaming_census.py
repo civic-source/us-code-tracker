@@ -16,7 +16,7 @@ from xml.etree import ElementTree as ET
 from olrc_archive_member import read_pinned
 from regular_ordered_census import (
     AUXILIARY, EDITION, HEX, LOCATOR, MAX_DEPTH, N, NS, OWNER, ROLE_SHAPES,
-    STATUSES, STRUCTURAL, append, domain, need, wire,
+    STATUSES, STRUCTURAL, append, build_status_witness, domain, need, status_token, wire,
 )
 
 # This independent streaming profile leaves the small whole-member caps intact.
@@ -145,8 +145,8 @@ def _coordinate(tag,attrs,slot,prefix):
 
 class _NativeTarget:
     """ElementTree parser target; retain only an ancestry stack and compact proof state."""
-    def __init__(self,title,edition,roster):
-        self.title=title;self.edition=edition;self.prefix='/us/usc/t'+title;self.roster=roster
+    def __init__(self,title,edition,roster,policy=None):
+        self.title=title;self.edition=edition;self.prefix='/us/usc/t'+title;self.roster=roster;self.policy=policy
         self.stack=[];self.events=0;self.ends=0;self.started=False;self.stylesheet=False;self.root_children=set()
         self.title_seen=False;self.title_num=False;self.meta=set();self.bucket=-1;self.ordinal=0
         self.count=0;self.seen=set();self.statuses=Counter()
@@ -154,7 +154,7 @@ class _NativeTarget:
 
     def _owner(self,tag,attrs,slot):
         pid=attrs.get('id');locator=attrs.get('identifier');declared=attrs.get('status')
-        status='active' if declared is None else declared if declared in STATUSES-{'active','unknown'} else 'unknown'
+        status=status_token(declared,renumbered=self.policy is not None)
         need(type(pid) is str and OWNER.fullmatch(pid) and type(locator) is str and locator.startswith(self.prefix+'/s')
              and LOCATOR.fullmatch(locator) and status!='unknown','census-native-owner')
         owner=domain(b'usct-native-owner-id-v1',pid);owner_key=bytes.fromhex(owner)
@@ -162,7 +162,9 @@ class _NativeTarget:
         where=[x.coordinate for x in self.stack]+[_coordinate(tag,attrs,slot,self.prefix)]
         row=[self.bucket,self.ordinal,'native',owner,domain(b'usct-native-locator-v1',locator),status,
              domain(b'usct-large-coordinate-v1',where)]
-        need(row==self.roster.next(),'census-independent-ordered-roster-mismatch')
+        prior=self.roster.next()
+        if self.policy is None:need(row==prior,'census-independent-ordered-roster-mismatch')
+        else:self.policy.compare(row,prior)
         self.seen.add(owner_key);self.count+=1;self.ordinal+=1;self.statuses[status]+=1
         append(self.identity,row[:6]);append(self.coordinates,row[6])
 
@@ -223,12 +225,14 @@ class _NativeTarget:
         need(not self.stack and self.events==self.ends and self.root_children=={N+'meta',N+'main'} and self.title_seen and self.title_num and
              self.meta=={N+'docNumber',N+'docPublicationName'} and self.count>0,'census-source-envelope')
         self.roster.finish()
-        return dict(nativeOwners=self.count,publisherStatuses=dict(sorted(self.statuses.items())),
-                    orderedIdentitySha256=self.identity.hexdigest(),nativeCoordinatesSha256=self.coordinates.hexdigest())
+        observed=dict(nativeOwners=self.count,publisherStatuses=dict(sorted(self.statuses.items())),
+                      orderedIdentitySha256=self.identity.hexdigest(),nativeCoordinatesSha256=self.coordinates.hexdigest())
+        if self.policy is not None:observed.update(self.policy.finish(observed))
+        return observed
 
 
-def _observe(read,title,edition,roster):
-    target=_NativeTarget(title,edition,roster)
+def _observe(read,title,edition,roster,policy=None):
+    target=_NativeTarget(title,edition,roster,policy)
     parser=ET.XMLParser(target=target);guard=_UTF8Guard(parser);total=0
     try:
         while True:
@@ -244,22 +248,29 @@ def _observe(read,title,edition,roster):
 
 def verify_regular_streaming_census(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
                                     member_bytes,member_sha256,member_crc32,edition,expected_roster,
-                                    expected_roster_bytes,expected_roster_sha256):
+                                    expected_roster_bytes,expected_roster_sha256,status_witness=None,status_witness_sha256=None):
     """Compare one native-only member and one reviewed NDJSON binary reader to authenticated EOF.
 
     The caller owns independent expected roster provenance and holds the reader
     for this operation. Pins, canonical rows and EOF are checked here; no output
     can escape until the selected source archive's outer custody also completes.
+    Optional V2 status policy requires an independently reviewed witness pin;
+    exact renumbered remains nonactive metadata, not a redirect or route.
     """
     match=re.fullmatch(r'usc(0[1-9]|[1-9][0-9])\.xml',member) if type(member) is str else None
     need(match is not None and type(member_bytes) is int and 0<member_bytes<=MAX_STREAM_MEMBER and
          type(member_crc32) is str and re.fullmatch('[0-9a-f]{8}',member_crc32) and
          type(edition) is str and EDITION.fullmatch(edition),'census-scope')
     roster=_Roster(expected_roster,expected_roster_bytes,expected_roster_sha256)
+    policy=build_status_witness(status_witness,status_witness_sha256,archive_bytes=archive_bytes,
+        archive_sha256=archive_sha256,archive_entries=archive_entries,member=member,member_bytes=member_bytes,
+        member_sha256=member_sha256,member_crc32=member_crc32,edition=edition,roster_bytes=expected_roster_bytes,
+        roster_sha256=expected_roster_sha256,max_rows=MAX_STREAM_ROWS)
     observed=read_pinned(archive_path,archive_bytes,archive_sha256,member,member_bytes,member_sha256,
                          archive_entries=archive_entries,member_crc32=int(member_crc32,16),verify_only=True,
-                         _observer=lambda read:_observe(read,str(int(match[1])),edition,roster))
-    return dict(schema='usct.private-independent-native-ordered-census/v1',edition=edition,member=member,
+                         _observer=lambda read:_observe(read,str(int(match[1])),edition,roster,policy))
+    return dict(schema='usct.private-independent-native-ordered-census/v2' if policy is not None else
+                       'usct.private-independent-native-ordered-census/v1',edition=edition,member=member,
                 memberSha256=member_sha256,memberBytes=member_bytes,memberCrc32=member_crc32,archiveSha256=archive_sha256,
                 comparedRosterSha256=expected_roster_sha256,originalMemberEofVerified=True,
                 independentMembershipStatusChecked=True,independentPhysicalOrderChecked=True,
