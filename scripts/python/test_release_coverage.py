@@ -9,13 +9,28 @@ import unittest
 from release_coverage import reduce
 
 
+# Python audit hooks cannot be removed; scope this test-only hook to this module.
+_PAYLOAD_GUARD_ACTIVE = False
+
+
 def forbid_payload(event, args):
-    if event == 'open' and isinstance(args[0], (str, bytes)):
+    if _PAYLOAD_GUARD_ACTIVE and event == 'open' and isinstance(args[0], (str, bytes)):
         if os.fsdecode(args[0]).lower().endswith(('.xml', '.zip', '.tar', '.html', '.bin')):
             raise AssertionError('payload-open-refused')
 
 
 sys.addaudithook(forbid_payload)
+
+
+def setUpModule():
+    global _PAYLOAD_GUARD_ACTIVE
+    _PAYLOAD_GUARD_ACTIVE = True
+
+
+def tearDownModule():
+    global _PAYLOAD_GUARD_ACTIVE
+    _PAYLOAD_GUARD_ACTIVE = False
+
 
 PHASES = ('identity', 'operative', 'credit', 'notes', 'route', 'dom', 'search', 'archive', 'live')
 METHODS = ('current-listing', 'release-point-listing', 'aggregate-inventory')
@@ -148,6 +163,14 @@ def attach_digest(contract, model, witness, slot, proof=None):
 
 
 class LegacyCoverage(unittest.TestCase):
+    def test_payload_audit_guard_is_active_during_coverage_tests(self):
+        # Emitting an invented audit event does not open or inspect any file.
+        for suffix in ('.XML', '.zip', '.tar', '.html', '.bin'):
+            for path in ('invented'+suffix, ('invented'+suffix).encode()):
+                with self.subTest(path=path),self.assertRaisesRegex(AssertionError,'payload-open-refused'):
+                    sys.audit('open',path,'r',0)
+        sys.audit('open','invented.json','r',0)
+
     def test_v2_golden_and_phase_parity(self):
         c, m, w = fixture()
         report = reduce(*packed(c, m, w))
