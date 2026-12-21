@@ -72,3 +72,19 @@ it('checks unknown publisher status diagnostics without census authority', () =>
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 15_000);
+
+it('checks candidate-only regular roster production and independent comparator handoff', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_regular_candidate_roster.py'],
+  { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 15_000);
+
+it('checks immutable source-free release checkpoint metadata without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_release_checkpoint.py'],
+  { encoding: 'utf8', timeout: 15_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 20_000);
