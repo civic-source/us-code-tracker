@@ -56,3 +56,11 @@ it('checks independent streaming regular-title census without publication', () =
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 20_000);
+
+it('checks exact renumbered status witness policy without publication', () => {
+  const result = spawnSync('python3', ['-BO', '-m', 'unittest', 'discover', '-s',
+    resolve('scripts/python'), '-p', 'test_regular_status_policy.py'],
+  { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 15_000);

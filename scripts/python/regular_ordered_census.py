@@ -103,7 +103,13 @@ def coordinate(node,slot,prefix):
     return [NS+' '+node.tag[len(N):],slot,identifier,node.get('id')]
 
 
-def source_rows(raw,title,edition):
+def status_token(declared, *, renumbered=False):
+    if declared is None:return 'active'
+    if renumbered and declared=='renumbered':return declared
+    return declared if declared in STATUSES-{'active','unknown'} else 'unknown'
+
+
+def source_rows(raw,title,edition,*,_renumbered=False):
     """An independently traversed native-only profile, no source-role inference."""
     need(type(raw) is bytes and 0<len(raw)<=MAX_MEMBER,'census-member-cap')
     try:
@@ -139,7 +145,7 @@ def source_rows(raw,title,edition):
     def walk(node,slot,ancestry,bucket):
         if node.tag==N+'section':
             where=ancestry+[coordinate(node,slot,prefix)];pid=node.get('id');locator=node.get('identifier')
-            declared=node.get('status');status='active' if declared is None else declared if declared in STATUSES-{'active','unknown'} else 'unknown'
+            status=status_token(node.get('status'),renumbered=_renumbered)
             need(type(pid) is str and OWNER.fullmatch(pid) and pid not in seen and type(locator) is str and
                  locator.startswith(prefix+'/s') and LOCATOR.fullmatch(locator) and status!='unknown',
                  'census-native-owner')
@@ -159,15 +165,88 @@ def source_rows(raw,title,edition):
     return rows
 
 
+class _RenumberedWitness:
+    """Externally pinned status-diagnostic witness, not a provenance issuer.
+
+    A caller must independently review the named diagnostic plan, receipt,
+    bundle and review before pinning this witness. Never infer authority from
+    its self-assertions. Exact legacy comparison and new observation are both
+    required; this class recognizes no other unknown status.
+    """
+    def __init__(self, raw, pin, *, archive_bytes, archive_sha256, archive_entries,
+                 member, member_bytes, member_sha256, member_crc32, edition,
+                 roster_bytes, roster_sha256, max_rows):
+        need(type(raw) is bytes and 0<len(raw)<=8192 and type(pin) is str and
+             HEX.fullmatch(pin) and sha256(raw).hexdigest()==pin,'status-witness-pin')
+        try:
+            w=json.loads(raw);canonical=wire(w)
+        except (UnicodeError,ValueError,RecursionError):raise ValueError('status-witness-wire') from None
+        scope=dict(archiveBytes=archive_bytes,archiveSha256=archive_sha256,archiveEntries=archive_entries,
+                   member=member,memberBytes=member_bytes,memberSha256=member_sha256,memberCrc32=member_crc32,
+                   edition=edition,rosterBytes=roster_bytes,rosterSha256=roster_sha256)
+        hashes=('legacyOrderedIdentitySha256','nativeCoordinatesSha256','diagnosticReceiptSha256',
+                'diagnosticBundleSha256','diagnosticPlanSha256','diagnosticReviewSha256','selectedSha256')
+        need(type(w) is dict and raw==canonical and set(w)==set(scope)|set(hashes)|
+             {'schema','ownerCount','selectedRows','classCounts'} and
+             w['schema']=='usct.private-renumbered-status-witness/v1','status-witness-schema')
+        need(all(type(w[k]) is type(v) and w[k]==v for k,v in scope.items()) and
+             all(type(w[k]) is int and w[k]>0 for k in ('archiveBytes','archiveEntries','memberBytes','rosterBytes')) and
+             all(type(w[k]) is str and HEX.fullmatch(w[k]) for k in (*hashes,'archiveSha256','memberSha256','rosterSha256')),
+             'status-witness-scope')
+        diagnostic_hashes=('diagnosticReceiptSha256','diagnosticBundleSha256','diagnosticPlanSha256','diagnosticReviewSha256')
+        need(len({w[k] for k in diagnostic_hashes})==len(diagnostic_hashes),'status-witness-artifact-reused')
+        need(type(w['ownerCount']) is int and type(w['selectedRows']) is int and
+             0<w['selectedRows']<=w['ownerCount']<=max_rows and
+             type(w['classCounts']) is dict and set(w['classCounts'])=={'exact-renumbered'} and
+             type(w['classCounts']['exact-renumbered']) is int and
+             w['classCounts']['exact-renumbered']==w['selectedRows'],'status-witness-count')
+        self.w=w;self.pin=pin;self.count=0;self.selected=0
+        self.selection=sha256();self.legacy=sha256(b'usct-identity-census-v1\0')
+
+    def compare(self,row,expected):
+        projected=row.copy()
+        if row[5]=='renumbered':projected[5]='unknown'
+        need(projected==expected,'census-independent-ordered-roster-mismatch')
+        if row[5]=='renumbered':
+            self.selection.update(wire([self.count,row[0],row[1],row[3],row[6]])+b'\n')
+            self.selected+=1
+        append(self.legacy,projected[:6]);self.count+=1
+        need(self.count<=self.w['ownerCount'] and self.selected<=self.w['selectedRows'],'status-witness-count')
+
+    def finish(self, observed):
+        need(self.count==self.w['ownerCount']==observed['nativeOwners'] and
+             self.selected==self.w['selectedRows']==observed['publisherStatuses'].get('renumbered') and
+             self.selection.hexdigest()==self.w['selectedSha256'] and
+             self.legacy.hexdigest()==self.w['legacyOrderedIdentitySha256'] and
+             observed['nativeCoordinatesSha256']==self.w['nativeCoordinatesSha256'],'status-witness-observation')
+        return dict(statusPolicy='olrc-renumbered-held/v1',statusWitnessSha256=self.pin,
+                    legacyOrderedIdentitySha256=self.legacy.hexdigest(),
+                    renumberedWitnessRows=self.selected,renumberedSelectionSha256=self.selection.hexdigest())
+
+
+def build_status_witness(raw,pin,**scope):
+    if raw is None and pin is None:return None
+    return _RenumberedWitness(raw,pin,**scope)
+
+
 def verify_regular_ordered_census(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
                                   member_bytes,member_sha256,member_crc32,edition,expected_roster,
-                                  expected_roster_sha256):
-    """Complete one bounded member only, return after byte and outer archive custody."""
+                                  expected_roster_sha256,status_witness=None,status_witness_sha256=None):
+    """Complete one bounded member only, return after byte and outer archive custody.
+
+    Default V1 rejects unknown statuses. V2 requires both a witness and an
+    externally reviewed witness SHA; only exact renumbered is recognized,
+    as nonactive metadata at the existing locator, not a redirect or route.
+    """
     match=re.fullmatch(r'usc(0[1-9]|[1-9][0-9])\.xml',member) if type(member) is str else None
     need(match is not None and type(member_bytes) is int and 0<member_bytes<=MAX_MEMBER and
          type(member_crc32) is str and re.fullmatch('[0-9a-f]{8}',member_crc32) and
          type(edition) is str and EDITION.fullmatch(edition),'census-scope')
     title=str(int(match[1]));expected=read_roster(expected_roster,expected_roster_sha256)
+    policy=build_status_witness(status_witness,status_witness_sha256,archive_bytes=archive_bytes,
+        archive_sha256=archive_sha256,archive_entries=archive_entries,member=member,member_bytes=member_bytes,
+        member_sha256=member_sha256,member_crc32=member_crc32,edition=edition,roster_bytes=len(expected_roster),
+        roster_sha256=expected_roster_sha256,max_rows=MAX_ROWS)
 
     def observe(read):
         raw=bytearray()
@@ -175,17 +254,23 @@ def verify_regular_ordered_census(archive_path,*,archive_bytes,archive_sha256,ar
             chunk=read(32768)
             if not chunk: break
             need(len(raw)+len(chunk)<=MAX_MEMBER,'census-member-cap');raw.extend(chunk)
-        actual=source_rows(bytes(raw),title,edition)
-        need(actual==expected,'census-independent-ordered-roster-mismatch')
+        actual=source_rows(bytes(raw),title,edition,_renumbered=policy is not None)
+        if policy is None:need(actual==expected,'census-independent-ordered-roster-mismatch')
+        else:
+            need(len(actual)==len(expected),'census-independent-ordered-roster-mismatch')
+            for row,prior in zip(actual,expected):policy.compare(row,prior)
         identity=sha256(b'usct-identity-census-v1\0');coordinates=sha256(b'usct-coordinates-v1\0')
         for row in actual:
             append(identity,row[:6]);append(coordinates,row[6])
-        return dict(nativeOwners=len(actual),publisherStatuses=dict(sorted(Counter(row[5] for row in actual).items())),
-                    orderedIdentitySha256=identity.hexdigest(),nativeCoordinatesSha256=coordinates.hexdigest())
+        observed=dict(nativeOwners=len(actual),publisherStatuses=dict(sorted(Counter(row[5] for row in actual).items())),
+                      orderedIdentitySha256=identity.hexdigest(),nativeCoordinatesSha256=coordinates.hexdigest())
+        if policy is not None:observed.update(policy.finish(observed))
+        return observed
 
     observed=read_pinned(archive_path,archive_bytes,archive_sha256,member,member_bytes,member_sha256,
                          archive_entries=archive_entries,member_crc32=int(member_crc32,16),verify_only=True,_observer=observe)
-    return dict(schema='usct.private-independent-native-ordered-census/v1',edition=edition,member=member,
+    return dict(schema='usct.private-independent-native-ordered-census/v2' if policy is not None else
+                       'usct.private-independent-native-ordered-census/v1',edition=edition,member=member,
                 memberSha256=member_sha256,memberBytes=member_bytes,memberCrc32=member_crc32,archiveSha256=archive_sha256,
                 comparedRosterSha256=expected_roster_sha256,originalMemberEofVerified=True,
                 independentMembershipStatusChecked=True,independentPhysicalOrderChecked=True,
