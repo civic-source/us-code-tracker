@@ -608,3 +608,71 @@ export function projectOrderedEditorialReferencesNotesChildren(nodes: unknown[])
   return { wrapper: wrapperId, notes: [editorial, { id: refId, topic: 'referencesInText',
     publisherRole: null, heading: { level: 4, text: literal(h.children), strong: false }, paragraph }] };
 }
+
+export type TwoReferenceNotesProfile = 'codification-two-usc-v1' | 'amendments-pllaw-usc-v1';
+
+function strictTwoReferenceParagraph(item: unknown, first: 'usc' | 'pl-law'): LiteralNoteRun[] {
+  const p = element(item, 'p');
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  need(p.children.length === 5, 'expected one original paragraph with two ordered references');
+  const readText = (raw: unknown[]): string => {
+    const v = literal(raw);
+    need([...v].some(ch => !' \t\r\n'.includes(ch)) && Buffer.byteLength(v) <= 1024,
+      'bounded authored two-reference Notes literal');
+    return v;
+  };
+  const prose = (item: unknown): LiteralNoteRun => ({ kind: 'text', text: readText([item]) });
+  function citation(raw: unknown, family: 'usc' | 'pl-law'): LiteralNoteRun {
+    const leaf = element(raw, 'ref');
+    const href = leaf.attrs['@_href'] ?? '';
+    attr(leaf, { '@_href': href });
+    const pattern = family === 'usc' ? /^\/us\/usc\/t[1-9][0-9]{0,2}\/s[1-9][0-9]{0,7}[a-z]?$/u
+      : /^\/us\/pl\/[1-9][0-9]{0,2}\/[1-9][0-9]{0,6}$/u;
+    need(pattern.exec(href)?.[0] === href, 'unsupported exact inert two-reference Notes locator');
+    return { kind: 'locator', locator: href, text: readText(leaf.children) };
+  }
+  return [prose(p.children[0]), citation(p.children[1], first), prose(p.children[2]),
+    citation(p.children[3], 'usc'), prose(p.children[4])];
+}
+
+/** Opt-in structural codec only. No owner, source custody, or renderer admission. */
+export function projectOrderedTwoReferenceNotesChildren(nodes: unknown[], profile: TwoReferenceNotesProfile): ParagraphNotes {
+  need(profile === 'codification-two-usc-v1' || profile === 'amendments-pllaw-usc-v1',
+    'unsupported ordered two-reference Notes profile');
+  need(Array.isArray(nodes) && nodes.length > 0 && nodes.length <= 64,
+    'bounded ordered two-reference Notes sibling count');
+  let original: unknown;
+  for (const child of nodes) {
+    const item = obj(child);
+    let count = 0;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      need(++count <= 2 && key.length <= 64, 'bounded ordered two-reference Notes sibling keys');
+      need(!key.endsWith(':notes'), 'foreign ordered two-reference Notes wrapper');
+      if (key === 'notes') {
+        need(original === undefined, 'expected unique original ordered two-reference Notes');
+        original = item;
+      }
+    }
+  }
+  need(original !== undefined, 'expected unique original ordered two-reference Notes');
+  boundEditorialCodification(original);
+  const wrapper = element(original, 'notes'), wrapperId = id(wrapper);
+  attr(wrapper, { '@_id': wrapperId, '@_type': 'uscNote' });
+  const groups = structural(wrapper.children, true);
+  need(groups.length === 2, 'unsupported ordered two-reference Notes wrapper count');
+  const editorial = paragraphGroup(note(groups[0], 'editorialNotes', true));
+  const topic = profile === 'codification-two-usc-v1' ? 'codification' : 'amendments';
+  const group = element(groups[1], 'note'), groupId = id(group);
+  attr(group, { '@_id': groupId, '@_topic': topic, '@_style': topic === 'codification' ? '-uslm-lc:I76' : '-uslm-lc:I74' });
+  const parts = structural(group.children, true);
+  need(parts.length === 2, 'unsupported ordered two-reference Notes group count');
+  const h = element(parts[0], 'heading');
+  attr(h, { '@_class': 'centered smallCaps' });
+  const ids = [wrapperId, editorial.id, groupId];
+  need(ids.every(x => ID.exec(x)?.[0] === x) && new Set(ids).size === ids.length,
+    'duplicate or malformed ordered two-reference Notes identity');
+  const paragraph = strictTwoReferenceParagraph(parts[1], topic === 'codification' ? 'usc' : 'pl-law');
+  return { wrapper: wrapperId, notes: [editorial, { id: groupId, topic, publisherRole: null,
+    heading: { level: 4, text: literal(h.children), strong: false }, paragraphs: [paragraph] }] };
+}
