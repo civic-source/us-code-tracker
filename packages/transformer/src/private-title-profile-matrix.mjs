@@ -24,8 +24,8 @@ function node(name,raw){
   return [raw[name],raw[':@']];
 }
 const elements=items=>items.filter(x=>!(exact(x,['#text'])&&valid(x['#text'],XML_S)));
-function neutralProvenance(e,s,protectedIds){
-  const locators=new Set(protectedIds);
+function neutralProvenance(e,s,protectedIds,protectedIdentifiers){
+  const ids=new Set(protectedIds);
   let found=0;
   // Reject every other occurrence of reserved identity, even within ignored lanes.
   // Whole-title uniqueness still comes from the pre-pinned native roster/oracle.
@@ -41,10 +41,9 @@ function neutralProvenance(e,s,protectedIds){
       for(const [k,v] of Object.entries(a)){
         const folded=k.toLowerCase();
         if(folded==='@_id'){
-          need(k==='@_id'&&valid(v,ID)&&!locators.has(v));locators.add(v);
+          need(k==='@_id'&&valid(v,ID)&&!ids.has(v));ids.add(v);
         }
-        if(folded==='@_identifier')need(k==='@_identifier'&&v!==s.identifier&&
-          !s.ancestors.some(row=>row[1]===v));
+        if(folded==='@_identifier')need(k==='@_identifier'&&!protectedIdentifiers.has(v));
       }
       visit(children,depth+1);
     }
@@ -57,8 +56,8 @@ function neutralProvenance(e,s,protectedIds){
   visit(e.children,0);
   return found;
 }
-function notes(e,s,protectedIds){
-  const found=neutralProvenance(e,s,protectedIds);
+function notes(e,s,protectedIds,protectedIdentifiers){
+  const found=neutralProvenance(e,s,protectedIds,protectedIdentifiers);
   const children=elements(e.children);
   const wrappers=children.filter(x=>Object.hasOwn(x,'notes'));
   need(wrappers.length===found&&found<=1);
@@ -200,10 +199,13 @@ function reduceMatrix(planRaw,planPin,observedRaw,observedPin,rosterRaw,censusRa
     u.add(s.owner);coordinates.add(s.coordinateSha256);
     identifiers.set(s.identifier,(identifiers.get(s.identifier)??0)+1);
   });
-  const protectedIds=new Set(u);
+  const protectedIds=new Set(u),protectedIdentifiers=new Set();
   for(const s of p.rows){
-    for(const [, , id] of s.ancestors)protectedIds.add(id);
-    for(const part of s.coordinates.slice(0,2))if(valid(part[3],ID))protectedIds.add(part[3]);
+    if(typeof s.identifier==='string')protectedIdentifiers.add(s.identifier);
+    for(const part of s.coordinates.slice(0,-1)){
+      if(valid(part[3],ID))protectedIds.add(part[3]);
+      if(typeof part[2]==='string')protectedIdentifiers.add(part[2]);
+    }
   }
   const rows=p.rows.map((s,i)=>{
     const supported=s.status==='undeclared'&&identifiers.get(s.identifier)===1&&
@@ -221,7 +223,7 @@ function reduceMatrix(planRaw,planPin,observedRaw,observedPin,rosterRaw,censusRa
       try{
         if(k==='notes'){
           need(typeof x.frame==='string'&&Buffer.byteLength(x.frame)<=CAPS.frame&&H(x.frame)===s.frameSha256);
-          const selected=notes(decodeDetachedOwner(x.frame,{batchOrdinal:i,ancestors:s.ancestors}),s,protectedIds);
+          const selected=notes(decodeDetachedOwner(x.frame,{batchOrdinal:i,ancestors:s.ancestors}),s,protectedIds,protectedIdentifiers);
           if(selected===null)return expected==='absent'?'absent':'held';
           profile=selected[0];
           const reader=readerBindings.get(i);
@@ -357,11 +359,15 @@ export function privateTitleProfileSurvey(witnessRaw,witnessPin,rosterRaw,census
   const control=scopedControls(scopedControl,w,title);
   // Invalid coordinate rows still fail the full census comparison below. Only
   // syntactically valid IDs are reserved from the detached input.
-  const reservedIds=new Set();
+  const reservedIds=new Set(),reservedIdentifiers=new Set();
   for(const row of w.rows){
     if(valid(row?.owner,ID))reservedIds.add(row.owner);
-    if(Array.isArray(row?.coordinates))for(const part of row.coordinates.slice(0,-1))
-      if(Array.isArray(part)&&valid(part[3],ID))reservedIds.add(part[3]);
+    if(typeof row?.identifier==='string')reservedIdentifiers.add(row.identifier);
+    if(Array.isArray(row?.coordinates))for(const part of row.coordinates.slice(0,-1)){
+      if(!Array.isArray(part))continue;
+      if(valid(part[3],ID))reservedIds.add(part[3]);
+      if(typeof part[2]==='string')reservedIdentifiers.add(part[2]);
+    }
   }
   const rows=w.rows.map((row,i)=>{
     need(exact(row,['ordinal','owner','identifier','publisherStatus','physical','coordinateSha256','coordinates'])&&row.ordinal===i&&
@@ -399,7 +405,7 @@ export function privateTitleProfileSurvey(witnessRaw,witnessPin,rosterRaw,census
       // Notes uses the neutral frame as candidate evidence, not caller-supplied typed JSON.
       need(got.lanes.notes===null||valid(got.lanes.notes,SHA)&&s.expected.notes!==null);
       const decoded=decodeDetachedOwner(got.frame,{batchOrdinal:i,ancestors:s.ancestors});
-      neutralProvenance(decoded,s,reservedIds);
+      neutralProvenance(decoded,s,reservedIds,reservedIdentifiers);
       x.frame=got.lanes.notes===null?null:got.frame;
       for(const k of LANES){
         const candidate=got.lanes[k],ex=want.lanes[k];

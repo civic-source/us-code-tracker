@@ -195,10 +195,15 @@ assert.throws(()=>go([],[],{...witness,rows:witness.rows.slice(0,-1)}));
 assert.throws(()=>go([],[],{...witness,rows:[{...witness.rows[0],publisherStatus:'repealed'},...witness.rows.slice(1)]}));
 });
 
-test('rejects six coherently repinned operative-only provenance shadows',()=>{
+test('rejects coherently repinned operative-only UUID and structural identifier shadows',()=>{
 const opWant={...er[0],notesSlot:null,lanes:{...er[0].lanes,notes:null}};
 const opGot={...ar[0],lanes:{...ar[0].lanes,notes:null}};
 assert.equal(go([opWant],[opGot]).rows[0].lanes.operative,'matched');
+const changedAttachment=(controls)=>{
+ const changed=JSON.parse(opGot.frame);changed.events.splice(changed.events.length-1,0,...controls);
+ const frame=W(changed),frameSha256=H(frame);
+ return [[{...opWant,frameSha256}],[{...opGot,frame,frameSha256}]];
+};
 for(const controls of [
  node('content',{},node('p',{ID:p.rows[1].owner},[])),
  node('content',{},node('p',{id:p.rows[1].owner},[])),
@@ -206,10 +211,13 @@ for(const controls of [
  node('content',{},node('section',{},[])),
  node('content',{},node('p',{id:rootId},[])),
  node('content',{},node('p',{id:mainId},[])),
+ node('content',{},node('p',{identifier:p.rows[1].identifier},[])),
+ node('content',{},node('p',{identifier:p.rows[1].ancestors[1][1]},[])),
 ]){
- const changed=JSON.parse(opGot.frame);changed.events.splice(changed.events.length-1,0,...controls);
- const frame=W(changed), frameSha256=H(frame);
- assert.throws(()=>go([{...opWant,frameSha256}],[{...opGot,frame,frameSha256}]));
+ assert.throws(()=>go(...changedAttachment(controls)));
+}
+for(const attrs of [{identifier:p.rows[1].identifier+'/p1'},{href:p.rows[1].identifier}]){
+ assert.equal(go(...changedAttachment(node('content',{},node('p',attrs,[])))).rows[0].lanes.operative,'matched');
 }
 assert.equal(go([opWant],[opGot]).rows[7].lanes.operative,'not-examined');
 });
