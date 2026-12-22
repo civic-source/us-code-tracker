@@ -369,10 +369,12 @@ def _verified_title_composition(raw, expected, authority_raw, expected_authority
         context_keys = "schema edition memberSha256 titleId chapterId chapterIdentifier heading chapterNotes owners"
         source = title_input_object(child_authority, context_keys + (" mixedOwnedNotes" if notes_pins is not None else ""),
                        "title child authority")
-        chapter_schema = MIXED_AUTHORITY if notes_pins is not None else "usct.private-reader-chapter-authority/v1"
+        chapter_schemas = (MIXED_AUTHORITY,) if notes_pins is not None else (
+            "usct.private-reader-chapter-authority/v1", "usct.private-reader-chapter-authority/v2",
+        )
         match = re.fullmatch(re.escape(root_route) + r"chapter-([1-9][0-9]*)/", row["route"])
         need(match and row["route"] not in roles and row["chapterId"] not in ids
-             and source["schema"] == chapter_schema
+             and source["schema"] in chapter_schemas
              and source["edition"] == authority["edition"] and source["memberSha256"] == authority["memberSha256"]
              and source["titleId"] == authority["titleId"] and source["chapterId"] == row["chapterId"]
              and source["chapterIdentifier"] == f"{authority['titleIdentifier']}/ch{match[1]}",

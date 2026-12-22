@@ -525,3 +525,83 @@ except ValueError as exc:
 else:
     raise AssertionError("coherently repinned wrong direct Note locator family")
 print("coherently repinned malformed direct locator rejected",flush=True)
+
+
+# Ordinary child authority v2 separates the printed browse citation from the
+# article heading. It still uses the ordinary v1 capsule and no Notes grant.
+split_context, split_capsule = copy.deepcopy(children[1])
+split_context["schema"] = "usct.private-reader-chapter-authority/v2"
+split_context["owners"][0]["browseLabel"] = "§ 21. Fixture Twenty-One"
+split_capsule["browse"]["approved"]["routes"][leaf_routes[1]]["label"] = "§ 21. Fixture Twenty-One"
+split_capsule["contextSha256"] = digest(wire(split_context))
+split_edges = [
+    [title_route, chapter_routes[0], "Chapter 2"],
+    [title_route, chapter_routes[1], "Chapter 5"],
+    [chapter_routes[0], title_route, "Title 3"],
+    [chapter_routes[0], leaf_routes[0], "Fixture Seven"],
+    [chapter_routes[1], title_route, "Title 3"],
+    [chapter_routes[1], leaf_routes[1], "§ 21. Fixture Twenty-One"],
+    [leaf_routes[0], chapter_routes[0], "Chapter 2"],
+    [leaf_routes[1], chapter_routes[1], "Chapter 5"],
+]
+def split_inputs(context, capsule, graph):
+    child_descriptors = [pins[0], child_pin((context, capsule))]
+    policy = wire({**authority, "children":child_descriptors, "orderedEdges":graph})
+    composition = wire({**packet, "authoritySha256":digest(policy),
+                        "children":child_descriptors, "orderedEdges":graph})
+    pairs = [(wire(c), wire(p)) for c,p in [children[0], (context, capsule)]]
+    return composition, digest(composition), policy, digest(policy), pairs
+
+split_args = split_inputs(split_context, split_capsule, split_edges)
+need(g["parse_title_composition"](*split_args) == {
+    "roles":roles, "orderedEdges":split_edges, "searchEligible":False, "releaseEligible":False,
+}, "ordinary split-label child did not join the independently specified title graph")
+split_prepare = wire({**presentation, "compositionSha256":split_args[1],
+                      "compositionAuthoritySha256":split_args[3], "orderedEdges":split_edges})
+split_prepared = g["prepare_title_payloads"](*split_args, wire(structured_root),
+                                             split_prepare, digest(split_prepare))
+split_browse = split_prepared["browseInputs"][chapter_routes[1]]["input"]
+split_body = split_prepared["ownerInputs"][leaf_routes[1]]["input"]
+need(split_browse["approved"]["routes"][leaf_routes[1]]["label"] == "§ 21. Fixture Twenty-One"
+     and split_body["selected"]["label"] == "Fixture Twenty-One"
+     and split_body["content"][0]["children"] == [{"text":"Fixture Twenty-One"}]
+     and split_prepared["chapterFrames"][chapter_routes[1]]["grant"] is None
+     and split_prepared["stageEligible"] is split_prepared["searchEligible"]
+     is split_prepared["releaseEligible"] is False,
+     "split-label preparation conflated headings or granted route/release authority")
+
+def refuse_split(args, message):
+    try:
+        g["parse_title_composition"](*args)
+    except ValueError as exc:
+        need(str(exc) == message, str(exc))
+    else:
+        raise AssertionError("unsupported split-label title composition was accepted")
+
+# Outer composition can be rehashed by a candidate, but cannot reissue title
+# authority, swap source context, or stand in for the expected title graph.
+refuse_split((*split_args[:3], authority_pin, split_args[4]),
+             "title authority byte envelope or independent pin mismatch")
+refuse_split((*split_args[:4], [split_args[4][0],
+              (wire(children[1][0]), split_args[4][1][1])]),
+             "title child authority byte envelope or independent pin mismatch")
+refuse_split(split_inputs(split_context, split_capsule, edges),
+             "title graph differs from independently expected roles or ordered reciprocal edges")
+for kind in ("printed label", "body H1", "owner path", "mixed capsule", "authority v3", "unknown authority"):
+    context, capsule = copy.deepcopy((split_context, split_capsule))
+    body = capsule["bodies"][leaf_routes[1]]
+    if kind == "printed label":
+        context["owners"][0]["browseLabel"] = "Fixture Twenty-One"
+        capsule["browse"]["approved"]["routes"][leaf_routes[1]]["label"] = "Fixture Twenty-One"
+    elif kind == "body H1":
+        body["content"][0]["children"][0]["text"] = "§ 21. Fixture Twenty-One"
+    elif kind == "owner path":
+        body["route"] = leaf_routes[0]
+    elif kind == "mixed capsule":
+        capsule["schema"] = "usct.private-reader-chapter-capsule/v2"
+    else:
+        context["schema"] = "usct.private-reader-chapter-authority/" + ("v3" if kind == "authority v3" else "v9")
+    capsule["contextSha256"] = digest(wire(context))
+    message = ("wrong or duplicate title child identity" if kind in ("authority v3", "unknown authority")
+               else "invalid reusable title child capsule")
+    refuse_split(split_inputs(context, capsule, split_edges), message)
