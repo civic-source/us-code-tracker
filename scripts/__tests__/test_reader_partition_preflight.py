@@ -112,5 +112,58 @@ class PartitionPreflight(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "partition"):
             pre.preflight(self.plan, self.rows)
 
+
+    def edition_inputs(self, edition, path_edition=None):
+        # Invented fixture paths and digests: these verify the spelling, not an edition's evidence.
+        path_epoch = path_edition if path_edition is not None else "pl-" + str(edition).removeprefix("Online@")
+        path = f"appendix/{path_epoch}/title-18a/criminal-procedure/rule-1/index.html"
+        fixed = {"edition": edition, "recipe": FIXED["recipe"]}
+        generic = {**fixed, "cap": 100_000, "partitions": {
+            "appendix": {"owners": {path: "synthetic-owner"}, "assets": []},
+        }}
+        claims = [{**fixed, "id": "appendix", "routes": {
+            path: {"owner": "synthetic-owner", "file": dict(BYTES)},
+        }, "assets": {}}]
+        part = {"routes": {path: {"role": "appendix", "bindings": [["synthetic-owner", None]],
+                                   "file": dict(BYTES)}}, "assets": {}}
+        typed = {**fixed, "schema": pre.TYPED_SCHEMA, "cap": 100_000, "archiveSha256": "c" * 64,
+                 "partitions": {"appendix": copy.deepcopy(part)}}
+        typed_claims = [{**fixed, "id": "appendix", **copy.deepcopy(part)}]
+        return path, generic, claims, typed, typed_claims
+
+    def test_canonical_publisher_exclusions_reach_both_manifest_gates(self):
+        for edition in ("Online@119-154", "Online@9-8", "Online@119-162not155",
+                        "Online@119-162not9and10and155", "Online@119-99999not1and99999"):
+            with self.subTest(edition=edition):
+                path, plan, claims, typed, typed_claims = self.edition_inputs(edition)
+                result = pre.preflight(plan, claims)
+                self.assertIs(result["fileBytesVerified"], False)
+                self.assertIs(result["releaseEligible"], False)
+                files, _, owners, size = pre.typed_plan(typed, typed_claims)
+                self.assertEqual((files, owners, size), ({path: BYTES}, 1, 10240))
+
+    def test_rejects_noncanonical_publisher_exclusions_before_claims(self):
+        for edition in ("Online@119-162not", "Online@119-162not155and", "Online@119-162not0155",
+                        "Online@119-162not155and155", "Online@119-162not155and154",
+                        "Online@119-162not163", "Online@119-100000", "Online@119-99999not100000",
+                        "Online@119-162not155\n", "Online@119-162not155,154", None, True):
+            with self.subTest(edition=edition):
+                _, plan, claims, typed, typed_claims = self.edition_inputs(edition, "pl-119-162")
+                with self.assertRaisesRegex(ValueError, "invalid independent plan"):
+                    pre.preflight(plan, claims)
+                with self.assertRaisesRegex(ValueError, "invalid independent typed plan"):
+                    pre.typed_plan(typed, typed_claims)
+
+    def test_exclusion_suffix_is_not_rewritten_in_claims_or_typed_path(self):
+        edition = "Online@119-162not155"
+        _, plan, claims, typed, typed_claims = self.edition_inputs(edition, "pl-119-162")
+        with self.assertRaisesRegex(ValueError, "wrong literal destination role"):
+            pre.typed_plan(typed, typed_claims)
+        claims[0]["edition"] = typed_claims[0]["edition"] = "Online@119-162"
+        with self.assertRaisesRegex(ValueError, "wrong edition or recipe"):
+            pre.preflight(plan, claims)
+        with self.assertRaisesRegex(ValueError, "wrong edition or recipe"):
+            pre.typed_plan(typed, typed_claims)
+
 if __name__ == "__main__":
     unittest.main()

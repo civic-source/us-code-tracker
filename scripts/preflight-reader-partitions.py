@@ -41,6 +41,23 @@ def check_entry(entry):
             and type(entry["bytes"]) is int and 0 < entry["bytes"] <= CAP, "bad member metadata")
 
 
+_PUBLISHER_EDITION = re.compile(r"Online@[1-9][0-9]{0,2}-([1-9][0-9]{0,4})(?:not([1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4})*))?")
+
+
+def _exact_publisher_edition(value):
+    """Validate exact spelling only; plans still bind the untouched edition."""
+    if type(value) is not str or not (match := _PUBLISHER_EDITION.fullmatch(value)):
+        return False
+    through = int(match[1])
+    prior = 0
+    for item in match[2].split("and") if match[2] is not None else ():
+        excluded = int(item)
+        if not prior < excluded <= through:
+            return False
+        prior = excluded
+    return True
+
+
 def preflight(plan, partitions):
     """Validate decoded, size-bounded manifests against an independently pinned plan.
 
@@ -48,7 +65,7 @@ def preflight(plan, partitions):
     Projection applies to GNU tar style ./ names, trailing directory slash and 20-block USTAR records.
     """
     exact_map(plan, ("edition", "recipe", "cap", "partitions"))
-    require(type(plan["edition"]) is str and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
+    require(_exact_publisher_edition(plan["edition"])
             and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
             and type(plan["cap"]) is int and 0 < plan["cap"] <= CAP
             and type(plan["partitions"]) is dict and 1 <= len(plan["partitions"]) <= MAX_PARTITIONS, "invalid independent plan")
@@ -256,8 +273,8 @@ def typed_plan(plan, claims):
     styled = scoped or type(plan) is dict and plan.get("schema") == STYLED_SCHEMA
     fields = ("schema", "edition", "recipe", "cap", "archiveSha256", "partitions")
     exact_map(plan, fields + (("queryAssets",) if composed else ("chrome",) if styled else ()))
-    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA, STYLED_SCHEMA, STYLED_SCOPED_SCHEMA) and type(plan["edition"]) is str
-            and re.fullmatch(r"Online@[1-9][0-9]{0,2}-[1-9][0-9]{0,4}", plan["edition"])
+    require(plan["schema"] in (TYPED_SCHEMA, COMPOSED_SCHEMA, STYLED_SCHEMA, STYLED_SCOPED_SCHEMA)
+            and _exact_publisher_edition(plan["edition"])
             and type(plan["recipe"]) is str and SHA.fullmatch(plan["recipe"])
             and type(plan["archiveSha256"]) is str and SHA.fullmatch(plan["archiveSha256"])
             and type(plan["cap"]) is int and 0 < plan["cap"] <= CAP, "invalid independent typed plan")
