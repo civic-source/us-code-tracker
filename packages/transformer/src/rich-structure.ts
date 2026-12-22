@@ -117,7 +117,8 @@ export function extractStructuredNotes(
 /** Extract structured tables recursively and render GFM table markdown (USCT-010) */
 export function extractStructuredTables(
   nodes: unknown[],
-  baseLocator = '/section'
+  baseLocator = '/section',
+  projectedLabelSpans?: Set<unknown>,
 ): StructuredTable[] {
   const tables: StructuredTable[] = [];
 
@@ -166,7 +167,16 @@ export function extractStructuredTables(
             }
             const cells = tds.length > 0 ? tds : ths;
             if (cells.length > 0) {
-              rows.push(cells.map((c) => extractTextFromNodes(c.children).trim()));
+              rows.push(cells.map((cell) => {
+                if (projectedLabelSpans) {
+                  for (const paragraph of findElements(cell.children, 'p')) {
+                    for (const child of paragraph.children) {
+                      if (getElementName(child) === 'span') projectedLabelSpans.add(child);
+                    }
+                  }
+                }
+                return extractTextFromNodes(cell.children).trim();
+              }));
             }
           }
         }
@@ -248,7 +258,8 @@ const KNOWN_SECTION_TAGS: ReadonlySet<string> = new Set([
 /** Detect unsupported USLM structures inside a section and produce faithful text fallbacks (USCT-010) */
 export function detectUnsupportedStructures(
   sectionChildren: unknown[],
-  baseLocator = '/section'
+  baseLocator = '/section',
+  alreadyProjected?: ReadonlySet<unknown>,
 ): Array<{ elementName: string; locator: string; fallbackText: string; reason: string }> {
   const findings: Array<{ elementName: string; locator: string; fallbackText: string; reason: string }> = [];
 
@@ -262,6 +273,7 @@ export function detectUnsupportedStructures(
       const children = Array.isArray(obj[tag]) ? (obj[tag] as unknown[]) : [];
       const locator = `${prefix}/${tag}[${i + 1}]`;
 
+      if (alreadyProjected?.has(node)) continue;
       if (!KNOWN_SECTION_TAGS.has(tag)) {
         const fallbackText = extractTextFromNodes(children).trim();
         findings.push({
