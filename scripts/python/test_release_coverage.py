@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 import sys
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from release_coverage import reduce
@@ -365,6 +368,34 @@ class DigestCoverage(unittest.TestCase):
             args=packed(c,m,w)
             if label=='no-external-pin':args=(*args[:-1],h('unreviewed-witness'))
             with self.subTest(label=label),self.assertRaises(ValueError):reduce(*args)
+
+
+class TestReleaseCoverageCommand(unittest.TestCase):
+    def test_exact_mixed_report_is_atomic_on_wrong_or_crossed_input(self):
+        args = packed(*fixture())
+        expected = wire(reduce(*args))
+        with TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ('contract.json', 'metadata.json', 'witness.json')]
+            for path, raw in zip(paths, args[::2]):
+                path.write_bytes(raw)
+            command = [sys.executable, '-ISBO', str(Path(__file__).with_name('release_coverage.py'))]
+            inputs = [item for path, pin in zip(paths, args[1::2]) for item in (str(path), pin)]
+
+            def invoke(argv):
+                return subprocess.run(command + argv, capture_output=True, check=False, timeout=10)
+
+            ok = invoke(inputs)
+            self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, expected, b''))
+            report = json.loads(ok.stdout)
+            self.assertIsNone(report['nationalOwnerDenominator'])
+            self.assertEqual(report['unknownRequiredSlots'], ['usc:2', 'usc:3'])
+
+            wrong_pin = [*inputs[:-1], h('not-the-reviewed-witness')]
+            crossed = [*inputs[:2], *inputs[4:], *inputs[2:4]]
+            for bad in (wrong_pin, crossed):
+                held = invoke(bad)
+                self.assertEqual((held.returncode, held.stdout, held.stderr),
+                                 (1, b'', b'release-coverage-held\n'))
 
 
 if __name__ == '__main__':
