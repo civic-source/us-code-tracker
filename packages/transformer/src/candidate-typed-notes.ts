@@ -48,7 +48,7 @@ function documentEnvelope(xml: string): string {
   return body;
 }
 
-function noSourceIdCollision(roots: unknown[], wanted: readonly string[]): void {
+function noSourceIdCollision(roots: unknown[], wanted: readonly string[], strictAliases: boolean | 'notes-wrapper' = false): void {
   const counts = new Map(wanted.map((value) => [value, 0]));
   const pending: { node: unknown; depth: number }[] = roots.map((node) => ({ node, depth: 1 }));
   let seen = 0;
@@ -56,8 +56,21 @@ function noSourceIdCollision(roots: unknown[], wanted: readonly string[]): void 
     const { node, depth } = pending.pop()!;
     need(++seen <= MAX_NODES && depth <= MAX_DEPTH, 'publisher AST traversal bound');
     const item = obj(node);
+    if (strictAliases) {
+      for (const key of Object.keys(item)) {
+        if (key.split(':').at(-1)?.toLowerCase() === 'notes')
+          need(key === 'notes' && depth === (strictAliases === 'notes-wrapper' ? 1 : 2), 'folded or nested ACT-only Notes alias');
+      }
+    }
     if (item[':@'] !== undefined) {
       for (const [key, value] of Object.entries(obj(item[':@']))) {
+        if (strictAliases && /^@_(?:[^:]+:)?id$/i.test(key)) {
+          need(key === '@_id', 'folded or qualified ACT-only ID alias');
+          if (typeof value === 'string') {
+            const folded = value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').toLowerCase();
+            need(!counts.has(folded) || value === folded, 'folded or padded ACT-only ID value');
+          }
+        }
         if (typeof value !== 'string' || !/^@_(?:[^:]+:)?id$/.test(key) || !counts.has(value)) continue;
         const old = counts.get(value)!;
         need(old === 0, 'duplicate projected publisher ID anywhere in document');
@@ -253,7 +266,21 @@ function amendmentRuns(p: Element, mode: 'amendments' | 'effectiveDateOfAmendmen
   return runs;
 }
 
-function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: boolean): CandidateNote {
+function actOnlyDerivation(p: Element): LiteralNoteRun[] {
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  need(p.children.length === 2, 'unsupported ACT-only Derivation runs');
+  const el = element(p.children[0], 'ref'), href = el.attrs['@_href'] ?? '';
+  attr(el, { '@_href': href });
+  const match = /^\/us\/act\/(\d{4}-\d{2}-\d{2})\/ch[1-9][0-9]*\/s[1-9][0-9]*$/u.exec(href);
+  need(match?.[0] === href && !match[1]?.startsWith('0000-') && locateDate(match[1] ?? ''), 'unsupported ACT-only Derivation locator');
+  const tail = literal([p.children[1]]);
+  need(/[^ \t\r\n]/.test(tail), 'missing ACT-only Derivation tail');
+  const display = literal(el.children);
+  need(/[^ \t\r\n]/.test(display), 'missing ACT-only Derivation display');
+  return [{ kind: 'locator', locator: href, text: display }, { kind: 'text', text: tail }];
+}
+
+function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: boolean, actOnly = false): CandidateNote {
   const el = element(item, 'note'), noteId = id(el);
   const cross = topic === 'statutoryNotes' || topic === 'editorialNotes';
   const nested = cross ? { '@_role': 'crossHeading' } : {};
@@ -271,7 +298,7 @@ function note(item: unknown, topic: CandidateNote['topic'], onlyXmlWhitespace: b
     heading: { level: cross || topic === 'derivation' ? 3 : 4, text: literal(bold.children), strong: cross },
     paragraph: p ? quoted ? inlineEditorialQuote(p)
       : topic === 'amendments' || topic === 'effectiveDateOfAmendment' ? amendmentRuns(p, topic)
-      : inline(p, topic === 'derivation') : null,
+      : actOnly ? actOnlyDerivation(p) : inline(p, topic === 'derivation') : null,
   };
 }
 
@@ -350,6 +377,138 @@ export function projectOrderedNotesChildren(nodes: unknown[], onlyXmlWhitespace 
   return {wrapper:wrapperId,notes};
 }
 
+
+/** Opt-in structural model only; caller must independently authenticate owner and source. */
+export function projectActOnlyDerivationNotes(detachedOwner: unknown): Pick<CandidateNotes, 'wrapper' | 'notes'> {
+  boundEditorialCodification(detachedOwner);
+  const owner = element(detachedOwner, 'section');
+  const identifier = owner.attrs['@_identifier'] ?? '';
+  const style = owner.attrs['@_style'];
+  need(/^\/us\/usc\/t[1-9][0-9]*\/s[1-9][0-9]*[a-z]?$/u.exec(identifier)?.[0] === identifier &&
+    (style === undefined || style === '-uslm-lc:I80'), 'unsupported ACT-only section shell');
+  attr(owner, { '@_id': id(owner), '@_identifier': identifier, ...(style === undefined ? {} : { '@_style': style }) });
+  need(!owner.children.some(child => Object.keys(obj(child)).some(key => key.toLowerCase().endsWith(':notes') || key !== 'notes' && key.toLowerCase() === 'notes')),
+    'foreign ACT-only Notes wrapper');
+  const wrapper = only(owner.children.filter(child => Object.hasOwn(obj(child), 'notes')),
+    'ACT-only Notes wrapper');
+  const result = projectActOnlyDerivationNotesWrapper(wrapper);
+  const ids = [id(owner), result.wrapper, ...result.notes.map(block => block.id)];
+  need(new Set(ids).size === ids.length, 'duplicate ACT-only Notes ID');
+  noSourceIdCollision([detachedOwner], ids, true);
+  return result;
+}
+
+/** Private neutral-wrapper codec; external evidence must bind owner/ancestry. */
+export function projectActOnlyDerivationNotesWrapper(raw: unknown): Pick<CandidateNotes, 'wrapper' | 'notes'> {
+  boundEditorialCodification(raw);
+  const wrapper = element(raw, 'notes'), wid = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wid });
+  const block = note(only(structural(wrapper.children, true), 'ACT-only Derivation'), 'derivation', true, true);
+  need(/[^ \t\r\n]/.test(block.heading.text), 'missing ACT-only Derivation heading');
+  need(wid !== block.id, 'duplicate ACT-only Notes ID');
+  noSourceIdCollision([raw], [wid, block.id], 'notes-wrapper');
+  return { wrapper: wid, notes: [block] };
+}
+
+// Opt-in exact ordered source wrappers. Caller must bind the observed frame and
+// wrapper slot to an independently pinned owner; this is not source admission.
+type ShortTitleNote = Omit<CandidateNote, 'topic' | 'paragraph'> & {
+  topic: 'shortTitleOfAmendment'; paragraph: CandidateNoteRun[];
+};
+const GROUPED_ROSTERS = {
+  'derivation-statutory-short-title-v1': ['derivation', 'statutoryNotes', 'shortTitleOfAmendment'],
+  'derivation-mixed-effective-amendment-v1': [
+    'derivation', 'editorialNotes', 'amendments', 'statutoryNotes', 'effectiveDateOfAmendment',
+  ],
+} as const;
+type GroupedNotesProfile = keyof typeof GROUPED_ROSTERS;
+type GroupedNote = CandidateNote | ShortTitleNote;
+
+const GROUPED_LOCATOR = {
+  act: /^\/us\/act\/(\d{4}-\d{2}-\d{2})\/ch[1-9][0-9]{0,7}\/s[1-9][0-9]{0,7}$/,
+  stat: /^\/us\/stat\/[1-9][0-9]{0,7}\/[1-9][0-9]{0,7}$/,
+  pl: /^\/us\/pl\/[1-9][0-9]{0,2}\/[1-9][0-9]{0,6}\/s[1-9][0-9]{0,7}$/,
+  'pl-law': /^\/us\/pl\/[1-9][0-9]{0,2}\/[1-9][0-9]{0,6}$/,
+  usc: /^\/us\/usc\/t[1-9][0-9]{0,2}\/s[1-9][0-9]{0,7}[a-z]?$/,
+};
+type GroupedAtom = keyof typeof GROUPED_LOCATOR | 'date' | 'text';
+
+function groupedRuns(runs: CandidateNoteRun[] | null, grammar: readonly GroupedAtom[]): void {
+  need(runs !== null && runs.length === grammar.length, 'unsupported grouped Notes atom geometry');
+  for (const [i, role] of grammar.entries()) {
+    const run = runs[i]!;
+    need(run.kind !== 'quote' && /[^ \t\r\n]/.test(run.text), 'unsupported grouped Notes literal');
+    if (role === 'text') {
+      need(run.kind === 'text', 'misplaced grouped Notes text');
+    } else if (role === 'date') {
+      need(run.kind === 'date' && !run.iso.startsWith('0000-'), 'invalid grouped Notes date');
+    } else {
+      need(run.kind === 'locator', 'misplaced grouped Notes locator');
+      const match = GROUPED_LOCATOR[role].exec(run.locator);
+      need(match?.[0] === run.locator, 'unsupported grouped Notes locator');
+      if (role === 'act') need(match[1] && !match[1].startsWith('0000-') && locateDate(match[1]),
+        'invalid grouped Derivation Act date');
+    }
+  }
+}
+
+function shortTitleOfAmendment(raw: unknown): ShortTitleNote {
+  const item = element(raw, 'note'), noteId = id(item);
+  attr(item, { '@_id': noteId, '@_topic': 'shortTitleOfAmendment', '@_style': '-uslm-lc:I74' });
+  const blocks = structural(item.children, true);
+  need(blocks.length === 2, 'unsupported Short Title source blocks');
+  const heading = element(blocks[0], 'heading'), p = element(blocks[1], 'p');
+  attr(heading, { '@_class': 'centered smallCaps' });
+  attr(p, {});
+  need(p.children.length === 8, 'unsupported Short Title quoted paragraph geometry');
+  const [pub, comma, day, separator, stat, lead, quote, after] = p.children;
+  const law = sourceLocator(pub, 'pl');
+  const before: LiteralNoteRun[] = [law, { kind: 'text', text: literal([comma]) }, sourceDate(day),
+    { kind: 'text', text: literal([separator]) }, sourceLocator(stat, 'stat'),
+    { kind: 'text', text: literal([lead]) }];
+  groupedRuns(before, ['pl', 'text', 'date', 'text', 'stat', 'text']);
+  const q = element(quote, 'quotedContent');
+  attr(q, { '@_origin': law.locator });
+  need(q.children.length === 3, 'unsupported Short Title nested quotation');
+  const [first, cite, last] = q.children;
+  const open = literal([first]), close = literal([last]), tail = literal([after]);
+  const inside: LiteralNoteRun[] = [{ kind: 'text', text: open }, sourceLocator(cite, 'usc'),
+    { kind: 'text', text: close }];
+  groupedRuns(inside, ['text', 'usc', 'text']);
+  need(open.startsWith('“') && close.endsWith('”') && /^[ \t\r\n]+$/.test(tail),
+    'unproved Short Title quotation boundary');
+  return { id: noteId, topic: 'shortTitleOfAmendment', publisherRole: null,
+    heading: { level: 4, text: literal(heading.children), strong: false },
+    paragraph: [...before, { kind: 'quote', origin: law.locator, children: inside }, { kind: 'text', text: tail }] };
+}
+
+/** Candidate shape only: one preserved native wrapper with one reviewed ordered group sequence. */
+export function projectGroupedNotesWrapper(raw: unknown, profile: GroupedNotesProfile):
+  { wrapper: string; notes: GroupedNote[] } {
+  need(Object.hasOwn(GROUPED_ROSTERS, profile), 'unknown grouped Notes profile');
+  boundEditorialCodification(raw);
+  const wrapper = element(raw, 'notes'), wid = id(wrapper);
+  attr(wrapper, { '@_type': 'uscNote', '@_id': wid });
+  const blocks = structural(wrapper.children, true), expected = GROUPED_ROSTERS[profile];
+  need(blocks.length === expected.length, 'unsupported grouped Notes source wrapper count');
+  const notes = expected.map((topic, i) => topic === 'shortTitleOfAmendment'
+    ? shortTitleOfAmendment(blocks[i]) : note(blocks[i], topic, true));
+  need(notes.every(group => /[^ \t\r\n]/.test(group.heading.text)), 'missing grouped Notes heading');
+  groupedRuns(notes[0]!.paragraph, ['act', 'text', 'stat', 'text']);
+  if (profile === 'derivation-mixed-effective-amendment-v1') {
+    const amendment = notes[2]!.paragraph, effective = notes[4]!.paragraph;
+    groupedRuns(amendment, ['text', 'pl-law', 'text']);
+    groupedRuns(effective, ['text', 'pl-law', 'text', 'date', 'text', 'pl', 'text', 'usc', 'text']);
+    const law = amendment?.[1], other = effective?.[1];
+    need(law?.kind === 'locator' && other?.kind === 'locator' && law.locator === other.locator,
+      'grouped amendment source laws differ');
+    // amendmentRuns already checks the later section belongs to the preceding PL law.
+  }
+  const ids = [wid, ...notes.map(group => group.id)];
+  need(new Set(ids).size === ids.length, 'duplicate grouped Notes source ID');
+  noSourceIdCollision([raw], ids, 'notes-wrapper');
+  return { wrapper: wid, notes };
+}
 
 type ParagraphNote = Omit<CandidateNote, 'topic' | 'paragraph'> & {
   topic: CandidateNote['topic'] | 'codification';
@@ -675,4 +834,53 @@ export function projectOrderedTwoReferenceNotesChildren(nodes: unknown[], profil
   const paragraph = strictTwoReferenceParagraph(parts[1], topic === 'codification' ? 'usc' : 'pl-law');
   return { wrapper: wrapperId, notes: [editorial, { id: groupId, topic, publisherRole: null,
     heading: { level: 4, text: literal(h.children), strong: false }, paragraphs: [paragraph] }] };
+}
+/** Bounded private structural codec, not an owner, renderer, or release grant. */
+export function projectDatedEditorialNotes(detachedOwner: unknown) {
+  boundEditorialCodification(detachedOwner);
+  const owner = element(detachedOwner, 'section');
+  need(!owner.children.some(child => Object.keys(obj(child)).some(key => key.endsWith(':notes'))),
+    'foreign dated editorial Notes wrapper');
+  const wrapper = only(find(owner.children, 'notes'), 'dated editorial Notes wrapper');
+  const wrapperId = id(wrapper);
+  attr(wrapper, { '@_id': wrapperId, '@_type': 'uscNote' });
+  const blocks = structural(wrapper.children, true);
+  need(blocks.length === 3 || blocks.length === 4, 'unsupported dated editorial Notes order');
+  const derivation = note(blocks[0], 'derivation', true);
+  const editorial = note(blocks[1], 'editorialNotes', true);
+  function datedBlock(raw: unknown, topic: 'referencesInText' | 'amendments') {
+    const block = element(raw, 'note'), blockId = id(block);
+    attr(block, { '@_id': blockId, '@_topic': topic,
+      '@_style': topic === 'referencesInText' ? '-uslm-lc:I75' : '-uslm-lc:I74' });
+    const parts = structural(block.children, true);
+    need(parts.length === 2, 'unsupported dated editorial block');
+    const heading = element(parts[0], 'heading');
+    attr(heading, { '@_class': 'centered smallCaps' });
+    const p = element(parts[1], 'p');
+    attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+    let dates = 0;
+    const paragraph: LiteralNoteRun[] = topic === 'referencesInText'
+      ? [{ kind: 'text', text: literal(p.children) }]
+      : p.children.map(rawRun => {
+        if (Object.hasOwn(obj(rawRun), '#text')) return { kind: 'text', text: literal([rawRun]) };
+        dates++;
+        return sourceDate(rawRun);
+      });
+    if (topic === 'amendments') {
+      const expectedDates = blocks.length === 4 ? 1 : 2;
+      need(dates === expectedDates && paragraph.length === 2 * expectedDates + 1 &&
+        paragraph.every((run, i) => i % 2 === 1 ? run.kind === 'date'
+          : run.kind === 'text' && /[^ \t\r\n]/.test(run.text)),
+      'unsupported dated amendment text/date sequence');
+    }
+    return { id: blockId, topic, publisherRole: null,
+      heading: { level: 4 as const, text: literal(heading.children), strong: false }, paragraph };
+  }
+  const references = blocks.length === 4 ? datedBlock(blocks[2], 'referencesInText') : null;
+  const amendment = datedBlock(blocks[blocks.length - 1], 'amendments');
+  const notes = references ? [derivation, editorial, references, amendment] : [derivation, editorial, amendment];
+  const ids = [id(owner), wrapperId, ...notes.map(part => part.id)];
+  need(new Set(ids).size === ids.length, 'duplicate dated editorial Notes ID');
+  noSourceIdCollision([detachedOwner], ids);
+  return { wrapper: wrapperId, notes };
 }
