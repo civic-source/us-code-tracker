@@ -35,6 +35,111 @@ pnpm --filter @civic-source/web exec vitest run src/__tests__/operative-continua
 
 The browser-independent renderer regressions invoke the real CLI on pinned official sections 19, 111 and 1001. They also invoke it on ten corrupted page variants. Separate synthetic controls cover repeated text, provenance, semantic lanes, source encodings, parser limits and unqualified structures. Synthetic controls are test data and are never published as statutory sources.
 
+## Private neutral USLM observations
+
+These opt-in Python APIs are evidence inputs, not reader or release gates. No
+default importer, renderer, search, or publishing path calls them.
+
+- `scripts/python/title_root_observation.py::observe_title_root` observes direct
+  title-root heading and Notes structure for a pinned regular title member. The
+  caller independently pins the publisher edition, title identity, archive and
+  selected member. The held archive reader checks outer custody and the
+  member's width, CRC, SHA-256 and EOF. `native-observed` means neutral source
+  structure; `native-shape-held` may retain bounded private evidence after
+  authenticated EOF. Scope, custody and XML refusals return no private evidence.
+- `scripts/python/current_owner_notes_observation.py::observe_owner_notes`
+  checks a separately pinned, structurally validated owner frame and exact
+  external scope. The producer must authenticate the member and physical owner
+  coordinates separately: the consumer **does not recompute physical
+  ordinals**. `present-observed` preserves neutral direct Notes events, including
+  ordered text, inert locator attributes and tails; it does not validate typed
+  Notes grammar. `absent-observed` is limited to the complete checked owner
+  frame. Unsupported shape, nonoperative status and unknown status stay held.
+  Missing publisher status is reported as undeclared; explicit `active` is
+  unknown in this profile, not silently treated as undeclared. A court-rule
+  frame requires its own already-reviewed appendix owner selection.
+- `scripts/python/regular_native_notes_observation.py::observe_regular_native_notes`
+  is an opt-in producer for up to eight selected regular native owners in one
+  archive-member traversal. It requires the independently pinned complete
+  regular native roster and an independent frame digest and exact physical
+  ordinals for every selected owner. Scope includes regular title-direct,
+  chapter-direct and chapter/subchapter-direct sections with undeclared
+  publisher status. It does not qualify heterogeneous or appendix layouts.
+  The custom streaming observer does not issue a native census receipt; it
+  returns neutral Notes only after the actual member reaches authenticated EOF
+  and the independently pinned roster and selected frames match.
+- `scripts/python/title_metadata_structure.py::diagnose_retained_title_metadata`
+  provides a separate, bounded structure-only diagnostic for a retained regular
+  title. It reports metadata element and attribute **names** and shape counts,
+  not attribute values, document text or statute content. Unknown names are
+  opaque domain-separated fingerprints; they are correlation tokens, not
+  anonymization. Keep the entire diagnostic private. Known literal comparison
+  booleans are restricted to unique, attrless, bounded plain fields. No
+  diagnostic qualifies the title structure or publication. The direct native
+  `property` metadata leaf with only its schema-defined unqualified `role`
+  is inert; neither the attribute value nor leaf text is evidence of an owner
+  role, status, or other authority. Other identity-bearing shapes remain held.
+
+The shared UTF-8 feeder reads up to 32 KiB per chunk and rejects unsupported
+XML declarations. Title-root limits are 16 MiB per member, 48 KiB of private
+evidence, 1.5 million parser events, 64 levels, 512 captured or omitted nodes,
+and 1,024 direct slots. Owner Notes limits are a 64 KiB frame, 8 KiB external
+scope and 32 KiB private Notes payload. Keep private literal evidence separate
+from diagnostic summaries. A passing observation does not establish a typed
+role, legal status, source-to-page fidelity or publication permission. A
+caller that already holds the member can instead opt into
+`title_root_observation.py::observe_retained_title_root`. It runs the same
+observation on a held regular-file descriptor with stable named identity and
+checks the exact width, SHA-256 and CRC at EOF. Its
+`retained-member-bytes-verified` custody result does not authenticate publisher
+origin or substitute for an archive receipt; the caller must independently
+establish the retained artifact's origin and custody. No archive identity or
+publication authority is inferred.
+
+For a retained member and separately verified provenance, a local private
+command accepts the exact canonical manifest and its SHA-256:
+
+```bash
+python3 scripts/python/observe_title_root.py \
+  /absolute/input-manifest.json EXPECTED_MANIFEST_SHA256 \
+  /absolute/retained-member.xml /absolute/private-dir/root-observation.json
+```
+
+The manifest schema is `usct.private-retained-title-root-input/v1` with
+`member`, `memberBytes`, `memberSha256`, `memberCrc32` (eight lowercase
+hex digits), `edition`, `publicationName`, `titleNumber`, `titleId`, and
+`titleIdentifier`. Use canonical compact sorted-key UTF-8 JSON without a
+trailing newline. The absolute output directory must be owned by the caller,
+mode 0700, without an existing output file, on a filesystem supporting the
+held anonymous-file installation used by the CLI. The stdout summary
+contains a finite phase, private evidence size/digest (if any), and complete
+metadata match booleans when available. Structural metadata holds are
+distinguished from comparison mismatches; both deny private evidence. Exit 0
+means the scoped neutral root observation passed, not that native Notes or a
+public reader are qualified. Nonzero exits remain held even when a bounded
+private shape record was written.
+
+Source-free regressions (both Python modes are run by the Vitest controls):
+
+```bash
+for mode in -B -BO; do
+  python3 "$mode" -m unittest discover -s scripts/python -p test_title_root_observation.py
+  python3 "$mode" -m unittest discover -s scripts/python -p test_current_owner_notes_observation.py
+  python3 "$mode" -m unittest discover -s scripts/python -p test_regular_native_notes_observation.py
+done
+pnpm exec vitest run scripts/__tests__/source-audit-python.test.ts \
+  scripts/__tests__/current-owner-notes-observation.test.ts \
+  scripts/__tests__/regular-native-notes-observation.test.ts
+```
+
+## Build troubleshooting
+
+On GitHub Actions, the normal site build emits best-effort
+`workspace_available_bytes` from POSIX `df -Pk .` at existing stage boundaries.
+This is workspace free space, not whole-runner RAM, peak storage, or the
+publication artifact-size gate. It does not change the build or its exit status.
+The source-free control is `sh apps/web/scripts/test-build-site-disk.sh`.
+
 ## Retained-edition reader and export
 
 The PL 119-142 historical reader for 18 U.S.C. § 1001 links its source evidence as JSON. Its collection count covers three independently checked provisions among 1,399 in that edition of Title 18. The selected checks cover text, list placement and note lanes. Tables and footnotes remain outside that qualification. The acquisition timestamp belongs to the pinned OLRC archive. Later source availability requires a separate observation.
