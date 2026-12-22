@@ -181,6 +181,34 @@ def read_pinned(path, archive_bytes, archive_sha256, member_name, member_bytes,
                                verify_only=verify_only, _observer=_observer)
 
 
+def read_retained_member(path, member_bytes, member_sha256, member_crc32, *, _observer):
+    """Observe a separately authenticated retained member, not an archive receipt.
+
+    Exact caller pins and a stable held private regular file are required.
+    As for selected ZIP observation, nothing can return before authenticated EOF.
+    """
+    if (type(member_bytes) is not int or not 0 < member_bytes <= MAX_BYTES
+            or type(member_sha256) is not str or not re.fullmatch(r'[a-f0-9]{64}', member_sha256)
+            or type(member_crc32) is not int or not 0 <= member_crc32 <= 0xffffffff
+            or not callable(_observer)):
+        raise ValueError('Invalid retained member pin')
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        def checked_stamp(metadata):
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_size != member_bytes
+                    or metadata.st_nlink != 1 or metadata.st_mode & 0o022):
+                raise ValueError('Retained member custody rejected')
+            return file_stamp(metadata)
+        expected = checked_stamp(os.fstat(stream.fileno()))
+        if checked_stamp(os.lstat(path)) != expected:
+            raise ValueError('Retained member custody rejected')
+        result = _consume_member_stream(stream, member_bytes, member_sha256, member_crc32, _observer=_observer)
+        if (checked_stamp(os.fstat(stream.fileno())) != expected
+                or checked_stamp(os.lstat(path)) != expected):
+            raise ValueError('Retained member changed during read')
+    return result
+
+
 @contextmanager
 def _hold_pinned_archive(path, archive_bytes, archive_sha256):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC

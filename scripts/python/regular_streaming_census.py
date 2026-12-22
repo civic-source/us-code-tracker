@@ -8,10 +8,8 @@ source-role qualification is provided by this observer.
 from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
-import codecs
 import json
 import re
-from xml.etree import ElementTree as ET
 
 from olrc_archive_member import read_pinned
 from regular_ordered_census import (
@@ -19,6 +17,7 @@ from regular_ordered_census import (
     STATUSES, STRUCTURAL, append, build_status_witness, domain, native_locator, need, status_token, wire,
 )
 from regular_status_diagnostic import UnknownStatusDiagnostic
+from uslm_stream_xml import feed_xml
 
 # This independent streaming profile leaves the small whole-member caps intact.
 MAX_STREAM_MEMBER = 16*1024**2
@@ -26,9 +25,6 @@ MAX_STREAM_ROWS = 32768
 MAX_STREAM_EVENTS = 1_500_000
 MAX_ROSTER_LINE = 384
 MAX_STREAM_ROSTER = MAX_STREAM_ROWS*MAX_ROSTER_LINE
-CHUNK = 32768
-MAX_PREAMBLE = 1024
-DECLARATION = re.compile(r'<!\s*(?:DOCTYPE|ENTITY)\b', re.I)
 
 
 class _Roster:
@@ -76,51 +72,6 @@ class _Roster:
 
     def finish(self):
         need(self.next() is None and self.eof,'census-independent-ordered-roster-mismatch')
-
-
-class _UTF8Guard:
-    """Strict incremental UTF-8 and small held prolog, before XML autodetection."""
-    def __init__(self, parser):
-        self.parser=parser;self.decoder=codecs.getincrementaldecoder('utf-8')('strict')
-        self.tail='';self.preamble=bytearray();self.started=False
-
-    def _declarations(self,text,final):
-        # The small verifier also rejects declaration-like strings in comments.
-        # Retain only a possible split token, not arbitrarily long whitespace.
-        window=self.tail+text
-        match=DECLARATION.search(window)
-        need(match is None or (not final and match.end()==len(window)),'census-xml-declaration')
-        suffix=window[window.rfind('<'):] if '<' in window else ''
-        token=suffix[2:].lstrip() if suffix.startswith('<!') else None
-        if token is not None and any(re.fullmatch(word[:len(token)],token,re.I) for word in ('DOCTYPE','ENTITY')):
-            self.tail='<!'+token
-        else:self.tail='<' if suffix=='<' else ''
-
-    def _prolog_ready(self,final):
-        data=bytes(self.preamble)
-        bom=b'\xef\xbb\xbf'
-        if not final and (len(data)<len(bom) and bom.startswith(data)):return False
-        value=data[len(bom):] if data.startswith(bom) else data
-        prefix=b'<?xml'
-        if not final and (len(value)<=len(prefix) and prefix.startswith(value)):return False
-        if value.startswith(prefix) and value[len(prefix):len(prefix)+1] in (b' ',b'\t',b'\r',b'\n'):
-            end=value.find(b'?>')
-            need((end>=0 and end+2<=MAX_PREAMBLE) or (end<0 and not final and len(value)<MAX_PREAMBLE),
-                 'census-xml-preamble')
-            if end<0:return False
-            encoding=re.search(rb"\bencoding\s*=\s*(['\"])([^'\"]+)\1",value[:end+2])
-            need(encoding is None or encoding[2].lower()==b'utf-8','census-xml-encoding')
-        return True
-
-    def feed(self,data,final=False):
-        need(b'\0' not in data,'census-xml-encoding')
-        self._declarations(self.decoder.decode(data,final),final)
-        if self.started:
-            if data:self.parser.feed(data)
-            return
-        self.preamble.extend(data)
-        if self._prolog_ready(final):
-            self.parser.feed(bytes(self.preamble));self.preamble.clear();self.started=True
 
 
 @dataclass
@@ -236,24 +187,13 @@ class _NativeTarget:
 
 
 def _observe(read,title,edition,roster,policy=None,diagnostic=None):
-    target=_NativeTarget(title,edition,roster,policy,diagnostic)
-    parser=ET.XMLParser(target=target);guard=_UTF8Guard(parser);total=0
-    try:
-        while True:
-            chunk=read(CHUNK)
-            need(type(chunk) is bytes and len(chunk)<=CHUNK,'census-member-cap')
-            if not chunk:break
-            total+=len(chunk);need(total<=MAX_STREAM_MEMBER,'census-member-cap');guard.feed(chunk)
-        guard.feed(b'',final=True)
-        return parser.close()
-    except (UnicodeError,ET.ParseError,LookupError):
-        raise ValueError('census-source-xml') from None
+    return feed_xml(read, _NativeTarget(title,edition,roster,policy,diagnostic), MAX_STREAM_MEMBER)
 
 
 def _verify_regular_streaming(archive_path,*,archive_bytes,archive_sha256,archive_entries,member,
                                     member_bytes,member_sha256,member_crc32,edition,expected_roster,
                                     expected_roster_bytes,expected_roster_sha256,status_witness=None,status_witness_sha256=None,
-                                    diagnostic=None):
+                                    diagnostic=None,_target_factory=None):
     """Compare one native-only member and one reviewed NDJSON binary reader to authenticated EOF.
 
     The caller owns independent expected roster provenance and holds the reader
@@ -272,9 +212,22 @@ def _verify_regular_streaming(archive_path,*,archive_bytes,archive_sha256,archiv
         archive_sha256=archive_sha256,archive_entries=archive_entries,member=member,member_bytes=member_bytes,
         member_sha256=member_sha256,member_crc32=member_crc32,edition=edition,roster_bytes=expected_roster_bytes,
         roster_sha256=expected_roster_sha256,max_rows=MAX_STREAM_ROWS)
+    def observe(read):
+        title = str(int(match[1]))
+        if _target_factory is None:
+            return _observe(read,title,edition,roster,policy,diagnostic)
+        need(policy is None and diagnostic is None, "census-observer-exclusive-mode")
+        return feed_xml(read, _target_factory(title,edition,roster), MAX_STREAM_MEMBER)
+
     observed=read_pinned(archive_path,archive_bytes,archive_sha256,member,member_bytes,member_sha256,
                          archive_entries=archive_entries,member_crc32=int(member_crc32,16),verify_only=True,
-                         _observer=lambda read:_observe(read,str(int(match[1])),edition,roster,policy,diagnostic))
+                         _observer=observe)
+    if _target_factory is not None:
+        # A private observer authenticates bytes, not census completeness.
+        # Its arbitrary return value must not be eligible for the census DTO.
+        return dict(originalMemberEofVerified=True, independentMembershipStatusChecked=False,
+                    independentPhysicalOrderChecked=False, roleAuthority=False, routeAuthority=False,
+                    searchAuthority=False, releaseEligible=False)
     if diagnostic is not None:
         return dict(schema='usct.private-independent-unknown-status-diagnostic/v1',
                     edition=edition,member=member,memberSha256=member_sha256,memberBytes=member_bytes,
