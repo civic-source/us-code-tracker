@@ -116,6 +116,10 @@ def status_token(declared, *, renumbered=False):
 
 def source_rows(raw,title,edition,*,_renumbered=False):
     """An independently traversed native-only profile, no source-role inference."""
+    return _source_rows(raw,title,edition,_renumbered=_renumbered)
+
+
+def _source_rows(raw,title,edition,*,_renumbered=False,_witness=None):
     need(type(raw) is bytes and 0<len(raw)<=MAX_MEMBER,'census-member-cap')
     try:
         text=raw.decode('utf-8')
@@ -135,6 +139,8 @@ def source_rows(raw,title,edition,*,_renumbered=False):
         item,depth=pending.pop();count+=1
         need(count<=MAX_NODES and depth<=MAX_DEPTH and len(item.attrib)<=24 and
              sum(len(k)+len(v) for k,v in item.attrib.items())<=4096,'census-source-resource')
+        if _witness is not None:
+            _witness.element(item)
         pending.extend((child,depth+1) for child in item)
     prefix='/us/usc/t'+title
     need(root.tag==N+'uscDoc' and root.get('identifier')==prefix,'census-source-envelope')
@@ -154,6 +160,8 @@ def source_rows(raw,title,edition,*,_renumbered=False):
             need(type(pid) is str and OWNER.fullmatch(pid) and pid not in seen and native_locator(locator,prefix) and status!='unknown',
                  'census-native-owner')
             seen.add(pid);need(len(rows)<MAX_ROWS,'census-owner-count')
+            if _witness is not None:
+                _witness.owner(node, where, len(rows))
             rows.append([bucket,0,'native',domain(b'usct-native-owner-id-v1',pid),
                          domain(b'usct-native-locator-v1',locator),status,domain(b'usct-large-coordinate-v1',where)])
         elif node.tag in STRUCTURAL:
