@@ -174,7 +174,13 @@ jobs:
 
       - name: Write job summary
         if: always()
+        shell: bash
         env:
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          DATA_PR_OUTCOME: ${{ steps.data_pr.outcome }}
+          TRACKER_PR_OUTCOME: ${{ steps.tracker_pr.outcome }}
+          LATEST_SLUG: ${{ steps.sync.outputs.latest_slug }}
+          DATA_SHA: ${{ steps.sync.outputs.data_sha }}
           EFFECTIVE_DRY_RUN: ${{ steps.sync.outputs.effective_dry_run }}
           HAS_CHANGES: ${{ steps.sync.outputs.has_changes }}
           LATEST_RELEASE: ${{ steps.sync.outputs.latest_release }}
@@ -186,19 +192,101 @@ jobs:
           DATA_PR_URL: ${{ steps.data_pr.outputs.pr_url }}
           TRACKER_PR_URL: ${{ steps.tracker_pr.outputs.pr_url }}
         run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ## US Code Sync Summary
+          export LC_ALL=C
+          unavailable='not reported'
+          release_re='[1-9][0-9]{0,2}-[1-9][0-9]{0,4}(not[1-9][0-9]{0,4}(and[1-9][0-9]{0,4})*)?'
+          sha_re='^[0-9a-f]{40}$'
+          count_re='^(0|[1-9][0-9]{0,11})$'
+          bool_re='^(true|false)$'
+          pr_re='[1-9][0-9]{0,11}$'
 
-          | Metric | Value |
-          | --- | --- |
-          | Dry Run | ${EFFECTIVE_DRY_RUN:-true} |
-          | Changes Detected | ${HAS_CHANGES:-false} |
-          | Latest Release | ${LATEST_RELEASE:-N/A} |
-          | Pending Releases | ${PENDING_RELEASES:-none} |
-          | Created Tags | ${CREATED_TAGS:-none} |
-          | Sections Changed | ${SECTIONS_CHANGED:-0} |
-          | Sections Annotated | ${ANNOTATED:-0} |
-          | Annotation Failures | ${ANNOTATION_FAILURES:-0} |
-          | Data Repo PR | ${DATA_PR_URL:-N/A} |
-          | Tracker Promotion PR | ${TRACKER_PR_URL:-N/A} |
-          EOF
+          field() {
+            local value="$1" pattern="$2" limit="$3"
+            if [[ ${#value} -le "$limit" && "$value" =~ $pattern ]]; then
+              printf '%s' "$value"
+            else
+              printf '%s' "$unavailable"
+            fi
+          }
+
+          status() {
+            case "$1" in
+              success) printf '%s' succeeded ;;
+              failure) printf '%s' failed ;;
+              cancelled) printf '%s' cancelled ;;
+              *) printf '%s' not-run ;;
+            esac
+          }
+
+          row() { printf '| %s | %s |\n' "$1" "$2"; }
+
+          sync_status="$(status "$SYNC_OUTCOME")"
+          data_status="$(status "$DATA_PR_OUTCOME")"
+          tracker_status="$(status "$TRACKER_PR_OUTCOME")"
+          dry_run="$(field "$EFFECTIVE_DRY_RUN" "$bool_re" 5)"
+          changes="$unavailable"
+          release_id="$unavailable"
+          data_sha="$unavailable"
+          pending="$unavailable"
+          tags="$unavailable"
+          changed="$unavailable"
+          annotated="$unavailable"
+          annotation_failures="$unavailable"
+          data_pr="$unavailable"
+          tracker_pr="$unavailable"
+
+          if [[ "$sync_status" == succeeded ]]; then
+            changes="$(field "$HAS_CHANGES" "$bool_re" 5)"
+            data_sha="$(field "$DATA_SHA" "$sha_re" 40)"
+            if [[ "$LATEST_SLUG" == pl-* ]]; then
+              raw_id="$(field "${LATEST_SLUG#pl-}" "^$release_re$" 96)"
+              if [[ "$raw_id" != "$unavailable" && "$LATEST_RELEASE" == "PL $raw_id" ]]; then
+                release_id="$raw_id"
+              fi
+            fi
+            if [[ "$changes" == "$unavailable" || "$dry_run" == "$unavailable" || "$data_sha" == "$unavailable" \
+                || ( "$changes" == true && "$release_id" == "$unavailable" ) ]]; then
+              sync_status=held
+            else
+              pending="$(field "$PENDING_RELEASES" "^PL $release_re(,PL $release_re)*$" 1024)"
+              if [[ "$dry_run" == true && "$changes" == true ]]; then
+                [[ "$data_status" != not-run ]] || data_status=held
+                [[ "$tracker_status" != not-run ]] || tracker_status=held
+              fi
+              if [[ "$dry_run" == false ]]; then
+                tag_re="pl-$release_re(-rev[1-9][0-9]{0,5})?"
+                tags="$(field "$CREATED_TAGS" "^$tag_re(,$tag_re)*$" 1024)"
+                changed="$(field "$SECTIONS_CHANGED" "$count_re" 12)"
+                annotated="$(field "$ANNOTATED" "$count_re" 12)"
+                annotation_failures="$(field "$ANNOTATION_FAILURES" "$count_re" 12)"
+              fi
+            fi
+          fi
+          if [[ "$data_status" == succeeded ]]; then
+            data_pr="$(field "$DATA_PR_URL" "^https://github\\.com/civic-source/us-code/pull/$pr_re" 128)"
+          fi
+          if [[ "$tracker_status" == succeeded ]]; then
+            tracker_pr="$(field "$TRACKER_PR_URL" "^https://github\\.com/civic-source/us-code-tracker/pull/$pr_re" 128)"
+          fi
+
+          {
+            printf '%s\n\n' '## US Code Sync Summary'
+            printf '%s\n' '| Metric | Value |' '| --- | --- |'
+            row 'Workflow run ID' "$(field "$GITHUB_RUN_ID" '^[1-9][0-9]{0,19}$' 20)"
+            row 'Workflow run attempt' "$(field "$GITHUB_RUN_ATTEMPT" '^[1-9][0-9]{0,7}$' 8)"
+            row 'Tracker checkout SHA' "$(field "$GITHUB_SHA" "$sha_re" 40)"
+            row 'Detect/import' "$sync_status"
+            row 'Data PR step' "$data_status"
+            row 'Tracker promotion PR step' "$tracker_status"
+            row 'Dry run' "$dry_run"
+            row 'Changes detected' "$changes"
+            row 'Latest release ID' "$release_id"
+            row 'Data SHA (not a deployment receipt)' "$data_sha"
+            row 'Pending releases' "$pending"
+            row 'Created tags' "$tags"
+            row 'Sections changed' "$changed"
+            row 'Sections annotated' "$annotated"
+            row 'Annotation failures' "$annotation_failures"
+            row 'Data repo PR' "$data_pr"
+            row 'Tracker promotion PR' "$tracker_pr"
+          } >> "$GITHUB_STEP_SUMMARY"

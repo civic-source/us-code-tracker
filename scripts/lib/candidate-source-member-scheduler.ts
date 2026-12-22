@@ -30,6 +30,7 @@ export function scheduleCandidateSourceMembers(input: Readonly<{
   const measured = JSON.parse(officialRaw) as { members: Array<{ name: string; bytes: number; sha256: string }> };
   const members: CandidateOutcome[] = measured.members.map((row, index) => {
     const lane = coverage.members[index];
+    if (!lane || lane.name !== row.name) throw new Error('Measured scheduler lane order differs');
     const source = { memberName: row.name, memberBytes: row.bytes, memberSha256: row.sha256 };
     if (lane.lane !== 'notice' || row.name !== 'usc50A.xml' || !lane.noticePath) {
       return { kind: 'held', source, reason: 'producer-not-implemented' };

@@ -13,7 +13,9 @@ function keys(v:unknown,s:string):boolean {
 function need(v:unknown,s:string):asserts v { if(!v) throw Error('two-publication Credit: '+s); }
 const scalar=(v:unknown,r:RegExp):v is string=>typeof v==='string'&&v.length<=160&&r.test(v);
 /** Authority must independently bind a raw atom sequence to a member, owner, and original Credit ID. */
-export function admitTwoPublicationCredit(raw:Uint8Array,proof:TwoPublicationCreditProof):TwoPublicationCreditRun[] {
+export function admitTwoPublicationCredit(raw:Uint8Array,proof:TwoPublicationCreditProof,
+    profile?: 'revised-statutes-section-lead-v1'):TwoPublicationCreditRun[] {
+  need(profile === undefined || profile === 'revised-statutes-section-lead-v1', 'unsupported punctuation profile');
   need(raw.byteLength>0&&raw.byteLength<=8192&&keys(proof,'atomArtifactSha256,creditId,identifier,memberSha256,owner')
     &&scalar(proof.atomArtifactSha256,sha)&&createHash('sha256').update(raw).digest('hex')===proof.atomArtifactSha256,'independent atom artifact pin');
   const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw),v=JSON.parse(text);
@@ -41,8 +43,12 @@ export function admitTwoPublicationCredit(raw:Uint8Array,proof:TwoPublicationCre
     }
   }
   const literal=(i:number)=>runs[i]!.text;
-  need((literal(0)==='('&&literal(6)==='; '||literal(0)==='(Added '&&literal(6)==='; amended ')
-    &&[2,4,8,10].every(i=>literal(i)===', ')
+  // A bounded native R.S. section reference is one inert leading text atom.
+  // Preserve the exact publisher narrow no-break space and following separator.
+  const lead = profile === 'revised-statutes-section-lead-v1'
+    ? /^\(R\.S\. §\u202f[1-9][0-9]{0,5}; (?![\s\S])/.test(literal(0)) && literal(6) === '; '
+    : (literal(0) === '(' && literal(6) === '; ') || (literal(0) === '(Added ' && literal(6) === '; amended ');
+  need(lead &&[2,4,8,10].every(i=>literal(i)===', ')
     &&/^(?:, [0-9]+[A-Z]?(?:[–-][0-9]+[A-Z]?)?)?\.\)$/.test(literal(12)),'exact bounded publisher punctuation profile');
   return runs;
 }

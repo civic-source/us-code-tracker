@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { traceOwnedTitleAdmission } from '../owned-title.js';
+import { admitTwoPublicationCredit, type TwoPublicationCreditProof, type TwoPublicationCreditRun } from '../candidate-two-publication-credit.js';
 
 const sha = (raw: string) => createHash('sha256').update(raw).digest('hex');
 const hash = (v: unknown) => sha(JSON.stringify(v));
@@ -454,5 +455,75 @@ test('candidate native smallcaps headings share the exact heading role across bo
       extra[1]!.children[2]!.children = [node('ref',{href:'/us/usc/t18/s2246'},[2,2,0],'section 2246',' applies.')];
       refused(call(extra,extra), 'Unexpected native subsection lexical token');
     }
+  }
+});
+
+// Real 42 U.S.C. §1983 Credit, OLRC Online@119-162not155, usc42.xml SHA 38c65900….
+// Derived independently from the held native source tape (0e550f17…), not the projector/HTML.
+const revisedStatutesAtoms = "{\"creditId\":\"id4a9c85fa-ea6e-11f1-bf7e-9a3f52dcd5af\",\"identifier\":\"/us/usc/t42/s1983\",\"memberSha256\":\"38c65900c645205dbb2ba10fdc11081235f05b5d846cbee18bf77dd068661879\",\"owner\":\"id4a9c85f9-ea6e-11f1-bf7e-9a3f52dcd5af\",\"runs\":[{\"kind\":\"text\",\"text\":\"(R.S. § 1979; \"},{\"kind\":\"locator\",\"locator\":\"/us/pl/96/170/s1\",\"text\":\"Pub. L. 96–170, § 1\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"date\",\"iso\":\"1979-12-29\",\"text\":\"Dec. 29, 1979\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"locator\",\"locator\":\"/us/stat/93/1284\",\"text\":\"93 Stat. 1284\"},{\"kind\":\"text\",\"text\":\"; \"},{\"kind\":\"locator\",\"locator\":\"/us/pl/104/317/tIII/s309/c\",\"text\":\"Pub. L. 104–317, title III, § 309(c)\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"date\",\"iso\":\"1996-10-19\",\"text\":\"Oct. 19, 1996\"},{\"kind\":\"text\",\"text\":\", \"},{\"kind\":\"locator\",\"locator\":\"/us/stat/110/3853\",\"text\":\"110 Stat. 3853\"},{\"kind\":\"text\",\"text\":\".)\"}]}";
+const revisedStatutesPin = 'c77bbce2eb1794ca20ea0af8f7bcfeba677736bb13b50056d1e4ef7b84de92b8';
+type CreditAtomFixture = Omit<TwoPublicationCreditProof, 'atomArtifactSha256'> & { runs: TwoPublicationCreditRun[] };
+const revisedProfile = 'revised-statutes-section-lead-v1';
+
+function revisedStatutesFixture(): CreditAtomFixture {
+  return JSON.parse(revisedStatutesAtoms) as CreditAtomFixture;
+}
+
+function tryCredit(value: CreditAtomFixture, profile?: typeof revisedProfile) {
+  const raw = JSON.stringify(value);
+  const { owner, identifier, memberSha256, creditId } = value;
+  // Deliberately re-pinned synthetic mutation, used only to reach later structural guards.
+  return admitTwoPublicationCredit(Buffer.from(raw),
+    { owner, identifier, memberSha256, creditId, atomArtifactSha256: sha(raw) }, profile);
+}
+
+test('keeps an exact native Revised Statutes lead inert ahead of two unchanged publication groups', () => {
+  const v = revisedStatutesFixture();
+  const { runs, ...scope } = v;
+  const proof = { ...scope, atomArtifactSha256: revisedStatutesPin };
+  const raw = Buffer.from(revisedStatutesAtoms);
+  const result = admitTwoPublicationCredit(raw, proof, revisedProfile);
+  expect(result).toEqual(runs);
+  expect(result).toHaveLength(13);
+  expect(result[0]).toEqual({kind:'text',text:'(R.S. § 1979; '});
+  expect(result[3]).toEqual({kind:'date',iso:'1979-12-29',text:'Dec. 29, 1979'});
+  expect(result[12]).toEqual({kind:'text',text:'.)'});
+  expect(() => admitTwoPublicationCredit(raw, proof)).toThrow(/exact bounded publisher punctuation profile/);
+  expect(() => admitTwoPublicationCredit(raw, proof, 'unsupported' as unknown as typeof revisedProfile))
+    .toThrow(/unsupported punctuation profile/);
+
+  const equalByteChanged = revisedStatutesAtoms.replace('1979; ', '1978; ');
+  expect(Buffer.byteLength(equalByteChanged)).toBe(raw.byteLength);
+  expect(() => admitTwoPublicationCredit(Buffer.from(equalByteChanged), proof, revisedProfile))
+    .toThrow(/independent atom artifact pin/);
+  expect(() => admitTwoPublicationCredit(raw, {...proof, identifier:'/us/usc/t42/s1985'}, revisedProfile))
+    .toThrow(/exact source identity identifier/);
+  // Edition is bound by the external source-member pin, not a mutable label or route in this DTO.
+  expect(() => admitTwoPublicationCredit(raw, {...proof, memberSha256:'0'.repeat(64)}, revisedProfile))
+    .toThrow(/exact source identity memberSha256/);
+});
+
+test('rejects wrong re-pinned Revised Statutes grammar without widening either legacy lead', () => {
+  for (const lead of ['(Q.S. § 1979; ', '(R.S. § 1979; ', '(R.S. § 0001979; ', '(R.S. § 1979; \n']) {
+    const v = revisedStatutesFixture();
+    v.runs[0] = {kind:'text', text:lead};
+    expect(() => tryCredit(v, revisedProfile)).toThrow(/exact bounded publisher punctuation profile/);
+  }
+  const role = revisedStatutesFixture();
+  role.runs[1] = {kind:'locator', locator:'/us/stat/93/1284', text:'Wrong law locator'};
+  expect(() => tryCredit(role, revisedProfile)).toThrow(/ordered inert publication locator/);
+  const badDate = revisedStatutesFixture();
+  badDate.runs[3] = {kind:'date', iso:'1979-02-31', text:'Dec. 29, 1979'};
+  expect(() => tryCredit(badDate, revisedProfile)).toThrow(/source date/);
+  const badEnd = revisedStatutesFixture();
+  badEnd.runs[12] = {kind:'text', text:',)'};
+  expect(() => tryCredit(badEnd, revisedProfile)).toThrow(/exact bounded publisher punctuation profile/);
+
+  for (const [lead, separator] of [['(', '; '], ['(Added ', '; amended ']] as const) {
+    const legacy = revisedStatutesFixture();
+    legacy.runs[0] = {kind:'text',text:lead};
+    legacy.runs[6] = {kind:'text',text:separator};
+    expect(tryCredit(legacy)).toEqual(legacy.runs);
+    expect(() => tryCredit(legacy, revisedProfile)).toThrow(/exact bounded publisher punctuation profile/);
   }
 });

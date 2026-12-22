@@ -12,6 +12,7 @@ import { projectOwnedAppendixNotice } from '../../packages/transformer/src/owned
 import { pin as noticePin, source as noticeXml } from '../../packages/transformer/src/__tests__/fixtures/owned-appendix-50a.js';
 import { check as checkNotice, expected as expectedNotice, path as noticePath } from './private-appendix-notice-witness.js';
 import { canRunChapterNative, runChapterNative } from './ch3-50a-native-launch.js';
+import { withOnePrivateStaticRoute } from './private-static-fixture-host.js';
 import { stagedLatestRule2Layout, stagedRule2Layout } from './rule2-staged-layout.js';
 
 const web = new URL('../../apps/web/', import.meta.url);
@@ -47,7 +48,8 @@ for (const child of [frame,slot]) {
 const guardedSlot=/\(\) => \$\$render\x60\$\{\$\$renderComponent\(\$\$result, "ContentNodes", ContentNodes, \{ "content": content \}\)\}\x60 \}\)\}/;
 if (!guardedSlot.test(result.code)) throw Error('Native content slot gained whitespace or a wrapper');
 if ((slot.code.match(/\$\$renderComponent\(\$\$result, "Tag", Tag/g) ?? []).length!==10
-    || !/n9\.children\.map\(\(n\) => "text" in n \? n\.text : null\)/.test(slot.code)
+    || !/n9\.children\.map\(renderLeaf\)/.test(slot.code)
+    || !/function renderLeaf\(node\) \{\s*if \(!\("text" in node\)\) throw new Error\("Candidate renderer exceeded content depth limit"\);\s*return node\.text;\s*\}/.test(slot.code)
     || /set:html|current-statute-body|data-pagefind-body|data-publisher-id/.test(a.slotSource)) {
  throw Error('Native content slot departed from the closed serializer boundary');
 }
@@ -179,17 +181,13 @@ if (a.editorialFragments) {
  }
 }
 if (a.ordinaryChapterFixture) {
- const { routeSource, capsule, installation } = a.ordinaryChapterFixture;
+ const { routeSource, selectedSource, capsule, installation } = a.ordinaryChapterFixture;
  const sha = x => createHash('sha256').update(x,'utf8').digest('hex');
  if (sha(routeSource)!=='2b7a9ff95d202aca2dff847d6b0a15fd3b3cf4ea2dfb396cd5fef00f2eaa04ca'
      || sha(JSON.stringify(capsule))!=='d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd'
      || sha(JSON.stringify(installation))!=='53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab') {
    throw Error('Chapter 4 test-only route, prepared capsule or derived installation differs');
  }
- const dormant='function requiredOrdinaryContext(): string | null { return null; }';
- const selected='function requiredOrdinaryContext(): string | null { return "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"; }';
- if (routeSource.split(dormant).length!==2) throw Error('Chapter 4 test selector is not unique');
- const selectedSource=routeSource.replace(dormant,selected);
  if (sha(selectedSource)!=='d802ef53dc7cabb20d517b228b8ee2dee7202314c1b8a8df93f4dcbfb50f37db') {
    throw Error('Chapter 4 selected test route differs');
  }
@@ -235,7 +233,7 @@ if (a.ordinaryChapterFixture) {
  await render(selectedLinker,wrongOwner,'Required independent ordinary paired Notes roster differs');
  await render(selectedLinker,null,'Required independent ordinary paired Notes proof differs');
  await render(dormantLinker,installation,'Required independent ordinary paired Notes proof differs');
- if (sha(a.browseLayoutSource)!=='2e77eb690cedf65789657889ac9f12737d8235fdfa131f7253fc43be3d8a6cff') throw Error('Chapter 4 checked-in browse layout differs');
+ if (sha(a.browseLayoutSource)!=='525d08a55d3e1e009cda55a22a23bdb360916a6e5214d3916b0df0f632d574c5') throw Error('Chapter 4 checked-in browse layout differs');
  const browseModule=await privateBrowseModule(a.browseLayoutSource);
  const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
  const browseLinker=routeLinker(browseRoute,new Map([[browseLayoutPath,'PrivateBrowseLayout'],
@@ -1241,65 +1239,6 @@ it('installs search only on seven fresh exact public Chapter 3 owner articles', 
   expect(red.status).toBe(1);
   expect(red.stderr).toContain('search marker outside exact visible owner article');
 }, 22_000);
-
-// Shared one-route static host; the independent nine-route archive/native test below is unchanged.
-function withOnePrivateStaticRoute(route: string, stage: (root: string, put: (path: string, bytes: string) => void) => void,
-  verify: (raw: Buffer, root: string) => void, fixturePaths?: string[]) {
-  const astro = realpathSync(new URL('node_modules/astro/', web));
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'astro-one-private-static-'));
-  try {
-    const put = (path: string, bytes: string) => {
-      const dest = join(root, path);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, bytes, { flag: 'wx' });
-    };
-    if (!fixturePaths) {
-      put('package.json', '{"private":true,"type":"module"}');
-      put('astro.config.mjs', "export default {base:'/us-code-tracker/',output:'static',trailingSlash:'always',compressHTML:true,build:{format:'directory'}};");
-      put('src/components/candidate/PrivateOwnerLayout.astro', source);
-      put('src/components/ReaderStatuteBody.astro', frameSource);
-      put('src/components/candidate/ContentNodes.astro', slotSource);
-    }
-    stage(root, put);
-    mkdirSync(join(root, 'node_modules'));
-    symlinkSync(astro, join(root, 'node_modules/astro'), 'dir');
-    const run = spawnSync(process.execPath, [join(astro, 'bin/astro.mjs'), 'build', '--root', root], {
-      cwd: root, encoding: 'utf8', timeout: 12_000, killSignal: 'SIGKILL', maxBuffer: 512 * 1024,
-      env: { PATH: process.env.PATH, HOME: root, XDG_CACHE_HOME: join(root, '.cache'), TMPDIR: root,
-        CI: 'true', ASTRO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', NPM_CONFIG_OFFLINE: 'true' },
-    });
-    if (run.error) throw run.error;
-    expect(run.status, run.stderr.slice(-1500)).toBe(0);
-    const dist = join(root, 'dist');
-    const output = readdirSync(dist, { withFileTypes: true, recursive: true });
-    expect(output.every(e => e.isDirectory() || e.isFile())).toBe(true);
-    expect(output.filter(e => e.isFile()).map(e => relative(dist, join(e.parentPath, e.name))).sort()).toEqual((fixturePaths ?? [`${route}index.html`]).slice().sort());
-    const fd = openSync(join(dist, route, 'index.html'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const before = fstatSync(fd);
-      if (!before.isFile() || before.nlink !== 1 || before.size <= 0 || before.size > 16 * 1024) {
-        throw new Error('Invalid single private HTML output');
-      }
-      const data = Buffer.alloc(before.size + 1);
-      let total = 0;
-      while (total < data.length) {
-        const count = readSync(fd, data, total, data.length - total, null);
-        if (count === 0) break;
-        total += count;
-      }
-      const after = fstatSync(fd);
-      if (total !== before.size || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
-          || before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs) {
-        throw new Error('Single private HTML output changed during readback');
-      }
-      verify(data.subarray(0, total), root);
-    } finally {
-      closeSync(fd);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
 
 it('reads the exact current eight-owner Chapter 2 and its scoped browse through real private Astro output', () => {
   const fixture = fileURLToPath(new URL('./current-title9-chapter2-fixture.py', import.meta.url));

@@ -4,6 +4,21 @@ const U = '{http://xml.house.gov/schemas/uslm/1.0}';
 const SHA = /^[0-9a-f]{64}$/;
 const ID = /^id[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const simple = /^\/us\/usc\/t[1-9][0-9]{0,2}[a-z]?\/s[0-9]{1,8}[a-z]?$/;
+// Keep the exact publisher spelling, including any stated exclusions.
+const publisherEdition = /^Online@[1-9]\d{1,2}-([1-9]\d{0,4})(?:not([1-9]\d{0,4}(?:and[1-9]\d{0,4})*))?$/;
+function exactPublisherEdition(edition: unknown): boolean {
+  if (typeof edition !== 'string') return false;
+  const match = publisherEdition.exec(edition);
+  if (!match || match[0] !== edition) return false;
+  const through = Number(match[1]);
+  let prior = 0;
+  for (const item of match[2]?.split('and') ?? []) {
+    const excluded = Number(item);
+    if (excluded <= prior || excluded > through) return false;
+    prior = excluded;
+  }
+  return true;
+}
 // Opaque authority-only source spelling: neither endpoint is interpreted.
 const opaqueRange = /^\/us\/usc\/t[1-9][0-9]{0,2}[a-z]?\/s[0-9]{1,8}\u2013[0-9]{1,8}$/;
 
@@ -19,7 +34,8 @@ type Evidence = {
   wholeLaneNativeWireBytes: number; refParagraphs: Row[]; roster: Roster[]; typedAdmission: false;
 };
 type Pin = {
-  profile: 'detached-indent4-inert-usc-notes-v1'; edition: `Online@${number}-${number}`;
+  profile: 'detached-indent4-inert-usc-notes-v1'; edition: `Online@${number}-${number}`
+    | `Online@${number}-${number}not${number}` | `Online@${number}-${number}not${number}and${string}`;
   memberName:string; memberSha256:string; receiptSha256:string; owner: string; ordinal: number[];
   parentId:string; parentIdentifier:string; wrapperId:string; wrapperSlot:number;
   nativeObservationSha256:string; wholeLaneNativeWireSha256:string; wholeLaneNativeWireBytes:number;
@@ -51,7 +67,8 @@ function native(n: Native, name: string, attrs: string) {
 /** Projects detached, independently pinned paragraph evidence, not a complete Note or owner. */
 export function projectPinnedAppendixInertRefParagraphs(raw: Uint8Array, pin: Pin): readonly Paragraph[] {
   need(pin.profile==='detached-indent4-inert-usc-notes-v1' &&
-    /^Online@[1-9]\d{1,2}-[1-9]\d*$/.test(pin.edition) && /^usc[0-9]{2}[aA]\.xml$/.test(pin.memberName) &&
+    exactPublisherEdition(pin.edition) &&
+    /^usc[0-9]{2}[aA]\.xml$/.test(pin.memberName) &&
     [pin.memberSha256,pin.receiptSha256,pin.nativeObservationSha256,pin.wholeLaneNativeWireSha256].every(h=>SHA.test(h)) &&
     [pin.owner,pin.parentId,pin.wrapperId,pin.noteId].every(id) &&
     pin.ordinal.length===4 && pin.ordinal.every(n=>Number.isSafeInteger(n)&&n>0) &&

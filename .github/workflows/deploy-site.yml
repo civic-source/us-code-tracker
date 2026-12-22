@@ -28,25 +28,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
       - name: Fetch accepted-release verification refs
+        id: accept-refs
         run: |
           cd apps/web/content-data
           git fetch --tags --force --unshallow 2>/dev/null || git fetch --tags --force
 
       - name: Setup pnpm
+        id: setup-pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
+        id: setup-node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
 
       - name: Install dependencies
+        id: install
         run: pnpm install --frozen-lockfile
 
       - name: Get submodule commit for cache key
@@ -54,6 +59,7 @@ jobs:
         run: echo "sha=$(git -C apps/web/content-data rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Promote and verify publication receipt (USCT-033)
+        id: receipt
         env:
           SUBMODULE_SHA: ${{ steps.submodule-ref.outputs.sha }}
         run: |
@@ -62,6 +68,7 @@ jobs:
           pnpm exec tsx scripts/promote-publication.ts --action verify --tracker-repo . --expected-sha "$SUBMODULE_SHA"
 
       - name: Restore Turborepo cache
+        id: turbo-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo
@@ -71,9 +78,11 @@ jobs:
             ${{ runner.os }}-turbo-
 
       - name: Build site
+        id: site-build
         run: pnpm --filter @civic-source/web... build
 
       - name: Report artifact size
+        id: disk-report
         run: |
           echo "=== Total artifact size ==="
           du -sh apps/web/dist
@@ -81,9 +90,11 @@ jobs:
           du -sh apps/web/dist/* 2>/dev/null | sort -h | tail -n 20
 
       - name: Verify reader artifact excludes legacy comparisons
+        id: reader-check
         run: node apps/web/scripts/verify-reader-artifact.mjs apps/web/dist
 
       - name: Enforce the Pages package budget before upload
+        id: package-budget
         shell: bash
         run: |
           invalid="$(find apps/web/dist ! \( -type d -o \( -type f -links 1 \) \) -print -quit)"
@@ -95,15 +106,101 @@ jobs:
           # Count uncompressed bytes without writing a second copy of the package.
           bytes="$(tar --dereference --hard-dereference --directory apps/web/dist -cf - --exclude=.git --exclude=.github --exclude='.[^/]*' . | wc -c)"
           printf 'Uncompressed Pages tar bytes: %s\n' "$bytes"
+          printf 'raw-tar-bytes=%s\n' "$bytes" >> "$GITHUB_OUTPUT" || true
           if [[ "$bytes" -gt 1000000000 ]]; then
             echo "::error::Uncompressed Pages tar is ${bytes} bytes, above the 1000000000-byte budget"
             exit 1
           fi
 
       - name: Upload artifact
+        id: upload
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: apps/web/dist
+
+      - name: Summarize Pages build diagnostics
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          PAGES_BUILD_STATUS: ${{ job.status }}
+          PAGES_CHECKOUT: ${{ steps.checkout.outcome }}
+          PAGES_ACCEPT_REFS: ${{ steps.accept-refs.outcome }}
+          PAGES_PNPM: ${{ steps.setup-pnpm.outcome }}
+          PAGES_NODE: ${{ steps.setup-node.outcome }}
+          PAGES_INSTALL: ${{ steps.install.outcome }}
+          PAGES_DATA_REF: ${{ steps.submodule-ref.outcome }}
+          PAGES_DATA_SHA: ${{ steps.submodule-ref.outputs.sha }}
+          PAGES_RECEIPT: ${{ steps.receipt.outcome }}
+          PAGES_CACHE: ${{ steps.turbo-cache.outcome }}
+          PAGES_SITE: ${{ steps.site-build.outcome }}
+          PAGES_DISK_REPORT: ${{ steps.disk-report.outcome }}
+          PAGES_READER_CHECK: ${{ steps.reader-check.outcome }}
+          PAGES_PACKAGE_BUDGET: ${{ steps.package-budget.outcome }}
+          PAGES_RAW_TAR_BYTES: ${{ steps.package-budget.outputs.raw-tar-bytes }}
+          PAGES_UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          python3 -I -B - 2>/dev/null <<'PY'
+          import json, os, re, stat
+
+          def allowed(value, pattern):
+              return value if isinstance(value, str) and len(value) <= 64 and re.fullmatch(pattern, value) else None
+
+          def env(name, pattern):
+              return allowed(os.environ.get(name), pattern) or "unavailable"
+
+          sha = r"[0-9a-f]{40}"
+          attempt = env("GITHUB_RUN_ATTEMPT", r"[1-9][0-9]{0,9}")
+          data = env("PAGES_DATA_SHA", sha) if os.environ.get("PAGES_DATA_REF") == "success" else "unavailable"
+          publication = "unavailable"
+          if data != "unavailable" and os.environ.get("PAGES_RECEIPT") == "success":
+              try:
+                  flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                  with os.fdopen(os.open("apps/web/public/publication-receipt.json", flags), "rb") as receipt:
+                      raw = receipt.read(65537) if stat.S_ISREG(os.fstat(receipt.fileno()).st_mode) else b""
+                  value = json.loads(raw) if 0 < len(raw) <= 65536 else None
+                  if isinstance(value, dict):
+                      tag = allowed(value.get("acceptedDataTag"),
+                          r"pl-[1-9][0-9]{1,2}-[1-9][0-9]{0,4}(?:not[1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4})*)?")
+                      expected = f"pub-{tag}-{data[:12]}"
+                      if (tag and value.get("schemaVersion") == "usct.publication-receipt/v1"
+                          and value.get("validationPassed") is True and value.get("requiredScopesComplete") is True
+                          and value.get("acceptedDataCommitSha") == value.get("trackerSubmodulePinSha") == data
+                          and value.get("publicationId") == expected):
+                          publication = expected
+              except (OSError, ValueError, RecursionError):
+                  pass  # Unavailable diagnostics never echo receipt contents.
+
+          outcomes = (
+              ("Checkout", "PAGES_CHECKOUT"), ("Accepted-release refs", "PAGES_ACCEPT_REFS"),
+              ("Set up pnpm", "PAGES_PNPM"), ("Set up Node", "PAGES_NODE"),
+              ("Install dependencies", "PAGES_INSTALL"), ("Read data ref", "PAGES_DATA_REF"),
+              ("Promote and verify receipt", "PAGES_RECEIPT"), ("Restore Turborepo cache", "PAGES_CACHE"),
+              ("Build site (Astro + Pagefind, combined)", "PAGES_SITE"),
+              ("Disk-usage report", "PAGES_DISK_REPORT"), ("Verify reader artifact", "PAGES_READER_CHECK"),
+              ("Check raw TAR budget", "PAGES_PACKAGE_BUDGET"), ("Upload Pages artifact", "PAGES_UPLOAD"),
+          )
+          run_id = env("GITHUB_RUN_ID", r"[1-9][0-9]{0,19}")
+          run = f"[{run_id}](https://github.com/civic-source/us-code-tracker/actions/runs/{run_id})" if run_id != "unavailable" else run_id
+          retry = "unavailable" if attempt == "unavailable" else ("yes" if int(attempt) > 1 else "no")
+          status = env("PAGES_BUILD_STATUS", r"success|failure|cancelled")
+          raw_tar = env("PAGES_RAW_TAR_BYTES", r"(?:0|[1-9][0-9]{0,19})")
+          lines = [
+              "## Pages build diagnostics", "",
+              f"- Build job status: {status}",
+              f"- Workflow run: {run}; attempt: {attempt}; rerun: {retry}",
+              f"- Workflow tracker SHA: {env('GITHUB_SHA', sha)}",
+              f"- Checked-out data SHA: {data}",
+              f"- Workspace receipt ID (verification step succeeded): {publication}",
+              f"- Pre-upload raw TAR bytes: {raw_tar} (budget: 1000000000 bytes)",
+              "- Upload transport size and peak memory: not measured by this summary.",
+              "", "| Stage | Outcome |", "| --- | --- |",
+          ]
+          for label, key in outcomes:
+              outcome = env(key, r"success|failure|cancelled|skipped")
+              lines.append(f"| {label} | {outcome} |")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
 
   deploy:
     needs: build

@@ -8,8 +8,10 @@ type Row = { role: 'browse-title' | 'browse-chapter' | 'statute'; label: string 
 type BrowseRow = Row & { heading: string; links: string[]; notesId: string | null; notes: 'title-crosswalk' | 'chapter-amendments' | 'none' };
 // Detached caller supplies separately authenticated route rows and source-derived Notes.
 // This component checks grammar and link roles; it does not certify model text or destination bytes.
+type DirectNote = { id: string; topic: 'enacting' | 'miscellaneous'; sourceSlot: number; paragraph: Atom[] };
 type Props = { base: string; edition: string; route: string; approved: { edition: string; memberSha256: string;
   routes: Record<string, Row | BrowseRow> }; content: { id: string; notes: Note[] } | null };
+const directNotes = (Astro.props as Props & { directNotes?: DirectNote[] }).directNotes;
 const { base, edition, route, approved, content } = Astro.props as Props;
 const exact = (v: unknown, keys: string) => v !== null && typeof v === 'object' && !Array.isArray(v)
   && Object.keys(v).sort().join(',') === keys;
@@ -20,7 +22,7 @@ const label = (v: unknown): v is string => typeof v === 'string' && !!v.trim() &
 const isTitle = /^browse\/(title-[a-z0-9]+)\/$/;
 const isChapter = /^browse\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/$/;
 const isStatute = /^statute\/(title-[a-z0-9]+)\/(chapter-[a-z0-9–-]+)\/section-[a-z0-9–-]+\/$/;
-requireShape(exact(Astro.props, 'approved,base,content,edition,route') && base === '/us-code-tracker/'
+requireShape(exact(Astro.props, directNotes === undefined ? 'approved,base,content,edition,route' : 'approved,base,content,directNotes,edition,route') && base === '/us-code-tracker/'
   && typeof edition === 'string' && /^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*(?:and[1-9][0-9]*)*)?$/.test(edition)
   && exact(approved, 'edition,memberSha256,routes') && approved.edition === edition
   && typeof approved.memberSha256 === 'string' && /^[0-9a-f]{64}$/.test(approved.memberSha256)
@@ -111,6 +113,33 @@ for (const [i, n] of content.notes.entries()) {
   }
 }
 }
+if (directNotes !== undefined) {
+  requireShape(!!title && Array.isArray(directNotes) && directNotes.length === 2,
+    'ownerless title direct Notes scope');
+  const topics = ['enacting', 'miscellaneous'];
+  let slot = -1;
+  for (const [i, note] of directNotes.entries()) {
+    requireShape(exact(note, 'id,paragraph,sourceSlot,topic') && note.topic === topics[i] &&
+      Number.isInteger(note.sourceSlot) && note.sourceSlot > slot && note.sourceSlot <= 63,
+      'ordered ownerless title direct Notes');
+    identify(note.id);
+    slot = note.sourceSlot;
+    const patterns = i === 0 ? [
+      null, /^\/us\/act\/[0-9]{4}-[0-9]{2}-[0-9]{2}\/ch[1-9][0-9]*\/s[1-9][0-9]*$/u,
+      null, /^\/us\/stat\/[1-9][0-9]*\/[1-9][0-9]*$/u,
+    ] : [null];
+    requireShape(Array.isArray(note.paragraph) && note.paragraph.length === patterns.length,
+      'ownerless title direct Note atom count');
+    note.paragraph.forEach((atom, j) => {
+      const pattern = patterns[j];
+      requireShape(pattern ? exact(atom, 'href,kind,text') && atom.kind === 'ref' &&
+        typeof atom.href === 'string' && atom.href.length <= 160 && pattern.exec(atom.href)?.[0] === atom.href
+        : exact(atom, 'kind,text') && atom.kind === 'text', 'ownerless title direct Note atom role');
+      requireShape(typeof atom.text === 'string' && !!atom.text.trim() && atom.text.length <= 4096,
+        'ownerless title direct Note literal');
+    });
+  }
+}
 ---
 <!doctype html><html lang="en"><head>
 <meta charset="utf-8" /><meta name="robots" content="noindex,nofollow" />
@@ -119,7 +148,8 @@ for (const [i, n] of content.notes.entries()) {
 <header><p>Private candidate. Not published or accepted.</p></header>
 <main><h1>{row.heading}</h1>
 <nav aria-label={title ? 'Chapters' : 'Sections'}><ol>{links.map(l => <li><a href={l.href}>{l.label}</a></li>)}</ol></nav>
-{content && <section id={content.id} aria-labelledby={content.id+'-heading'}><h2 id={content.id+'-heading'}>{title ? 'Title notes' : 'Chapter notes'}</h2>
+{directNotes?.map(note => <div id={note.id} data-title-direct-note={note.topic} data-source-slot={note.sourceSlot}><p>{note.paragraph.map(atom =>
+  atom.kind === 'ref' ? <span data-source-locator={atom.href}>{atom.text}</span> : atom.text)}</p></div>)}{content && <section id={content.id} aria-labelledby={content.id+'-heading'}><h2 id={content.id+'-heading'}>{title ? 'Title notes' : 'Chapter notes'}</h2>
 {content.notes.map(n => <div id={n.id} data-note-topic={n.topic} data-note-role={n.role ?? undefined}>
 {n.role === 'crossHeading' ? <h3><b>{n.heading}</b></h3> : <>
 <h4>{n.heading}</h4>{n.paragraphs!.map(p => <p id={n.table ? n.table.id+'-description' : undefined}>{p.map(x =>

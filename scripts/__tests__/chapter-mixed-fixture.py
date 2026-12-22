@@ -121,14 +121,16 @@ def public_ch4_container(g, mode, raw, frame=b""):
     cp = "d7c08d37fe1109855dd312f579506b3ba260e49175e57a19c7ec4e8e091162ff"
     caps = g["parse_capsule"](W(v["capsule"]), "d22a1851a91d21d0f4955c24e6172c2ea8e6120d64b7fd43062f6fcfbe8ec3dd",
                              cp, source_chapter=v["context"])
-    envelope = g["_admitted_ordinary_paired_chapter_notes"](
+    envelope = g["_paired_notes_installation"](
         caps, v["context"], v["receipt"].encode(), "211b4728cee6f7fbd0307616adecc2887de94772ac2ae2b5b9e0fc2db8dc0a55",
         W(v["roster"]), "11a49c5e550bc8cae8c0f302778f5860202400daaf3c718f90b58b0829a67586",
         [(route, model.encode()) for route, model in v["models"].items()])
     if H(W(envelope)) != "53fbe210428da720f7b8e0527c7398af71de0fc4207c461193be4c86ba3786ab":
         raise ValueError("Chapter 4 derived test installation differs")
     if mode == "--public-ch4-container-inputs":
-        return W({"capsule": caps, "installation": envelope}).decode()
+        staged = g["prepare_payloads"](W(caps), envelope, ordinary_context_sha256=cp)
+        return W({"capsule": caps, "installation": envelope,
+                  "selectedSource": staged["src/pages/statute/[...slug].astro"].decode()}).decode()
 
     if not 0 < len(frame) <= 24 * 1024:
         raise ValueError("Chapter 4 readback exceeds bound")
