@@ -5,6 +5,8 @@ import { assertReaderArtifact } from './assert-reader-artifact.mjs';
 import { statuteMarkdown } from './src/lib/anchored-entry.ts';
 
 export default defineConfig({
+  // Retain both Markdown and rendered HTML without serializing the entire Code into one V8 string.
+  experimental: { collectionStorage: { type: 'chunked', chunkSize: 1024 * 1024 } },
   build: {
     concurrency: 4,
     inlineStylesheets: 'auto',
