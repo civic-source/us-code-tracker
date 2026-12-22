@@ -26,6 +26,7 @@ OUTPUT_MAX = 2 * 1024 * 1024
 SHA256 = re.compile(r"[a-f0-9]{64}")
 ROUTE = re.compile(r"statute/title-[1-9][0-9]*/chapter-[1-9][0-9]*/section-[1-9][0-9]*/")
 BASE = "/us-code-tracker/"
+TITLE_DIRECT_NOTE_MARKERS = frozenset(("data-title-direct-note", "data-source-slot"))
 SCHEMA = "usct.private-reader-shard-capsule/v1"
 CHAPTER_SCHEMA = "usct.private-reader-chapter-capsule/v1"
 MIXED_CHAPTER_SCHEMA = "usct.private-reader-chapter-capsule/v2"
@@ -413,6 +414,46 @@ def _verified_title_composition(raw, expected, authority_raw, expected_authority
             authority, root, verified_children)
 
 
+def title_direct_note_events(direct):
+    """One shared prepared-DTO contract for native title sidecar and exact DOM."""
+    need(type(direct) is list and len(direct) == 2
+         and all(type(note) is dict and note.keys() == {"id", "topic", "sourceSlot", "paragraph"}
+                 and type(note["sourceSlot"]) is int and 0 <= note["sourceSlot"] <= 63 for note in direct)
+         and [n["topic"] for n in direct] == ["enacting", "miscellaneous"]
+         and direct[0]["sourceSlot"] < direct[1]["sourceSlot"], "wrong ordered ownerless direct title Notes")
+    out, ids = [], set()
+    for note in direct:
+        identity = note["id"]
+        need(type(identity) is str and identity not in ids
+             and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity),
+             "duplicate or invalid title source identity")
+        ids.add(identity)
+        atoms = note["paragraph"]
+        patterns = (None, r"/us/act/[0-9]{4}-[0-9]{2}-[0-9]{2}/ch[1-9][0-9]*/s[1-9][0-9]*",
+                    None, r"/us/stat/[1-9][0-9]*/[1-9][0-9]*") if note["topic"] == "enacting" else (None,)
+        need(type(atoms) is list and len(atoms) == len(patterns), "wrong direct title Note atom order")
+        out.extend((("start", "div", {"id": identity, "data-title-direct-note": note["topic"],
+                                      "data-source-slot": str(note["sourceSlot"])}), ("start", "p", {})))
+        for atom, ref_pattern in zip(atoms, patterns, strict=True):
+            if ref_pattern is None:
+                need(type(atom) is dict and atom.keys() == {"kind", "text"} and atom["kind"] == "text",
+                     "invalid direct title Note literal")
+            else:
+                need(type(atom) is dict and atom.keys() == {"kind", "href", "text"} and atom["kind"] == "ref"
+                     and type(atom["href"]) is str and re.fullmatch(ref_pattern, atom["href"]),
+                     "invalid inert direct title Note locator")
+            value = atom["text"]
+            need(type(value) is str and bool(value.strip()) and len(value) <= 4096,
+                 "invalid direct title Note literal" if ref_pattern is None else "invalid inert direct title Note locator")
+            if ref_pattern is not None:
+                out.append(("start", "span", {"data-source-locator": atom["href"]}))
+            out.append(("text", value))
+            if ref_pattern is not None:
+                out.append(("end", "span"))
+        out.extend((("end", "p"), ("end", "div")))
+    return out
+
+
 def prepare_title_payloads(raw, expected, authority_raw, expected_authority, child_bytes,
                            root_raw, prepare_raw, expected_prepare):
     """Derive explicit route inputs in memory. The current staged routes cannot consume them yet."""
@@ -465,25 +506,9 @@ def prepare_title_payloads(raw, expected, authority_raw, expected_authority, chi
             owners[route] = {"chapter": chapter, "input": body}
 
     direct = root["directNotes"]
-    need(type(direct) is list and len(direct) == 2
-         and all(fields(note, "id topic sourceSlot paragraph") and type(note["sourceSlot"]) is int
-                 and 0 <= note["sourceSlot"] <= 63 for note in direct)
-         and [n["topic"] for n in direct] == ["enacting", "miscellaneous"]
-         and direct[0]["sourceSlot"] < direct[1]["sourceSlot"], "wrong ordered ownerless direct title Notes")
+    title_direct_note_events(direct)
     for note in direct:
         identify(note["id"])
-        atoms = note["paragraph"]
-        patterns = (None, r"/us/act/[0-9]{4}-[0-9]{2}-[0-9]{2}/ch[1-9][0-9]*/s[1-9][0-9]*",
-                    None, r"/us/stat/[1-9][0-9]*/[1-9][0-9]*") if note["topic"] == "enacting" else (None,)
-        need(type(atoms) is list and len(atoms) == len(patterns), "wrong direct title Note atom order")
-        for atom, ref_pattern in zip(atoms, patterns, strict=True):
-            if ref_pattern is None:
-                need(fields(atom, "kind text") and atom["kind"] == "text" and literal(atom["text"]),
-                     "invalid direct title Note literal")
-            else:
-                need(fields(atom, "kind href text") and atom["kind"] == "ref" and literal(atom["text"])
-                     and type(atom["href"]) is str and re.fullmatch(ref_pattern, atom["href"]),
-                     "invalid inert direct title Note locator")
 
     # Ensure the complete native crosswalk container survives. Full paragraph/atom
     # and table-cell grammar remains the existing PrivateBrowseLayout's job.
@@ -1156,6 +1181,7 @@ def build(root):
 
 class ChapterGraphPage(HTMLParser):
     """Conservative readback of the existing generated private DOM, not a browser."""
+    allow_title_direct_notes = False
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
             "link", "meta", "param", "source", "track", "wbr"}
 
@@ -1213,6 +1239,8 @@ class ChapterGraphPage(HTMLParser):
         need(len(a) == len(pairs) and tag not in {"base", "script", "template", "noscript", "iframe",
              "svg", "math", "object", "textarea", "select", "astro-island"}, "unexpected chapter output markup")
         if self.title_boundary:
+            need(self.allow_title_direct_notes or not TITLE_DIRECT_NOTE_MARKERS & a.keys(),
+                 "title direct Notes marker outside title root")
             # This exact title witness is asset-free. Do not reuse this denial
             # list as a general browser or published-site security policy.
             need(tag not in {"link", "style", "img", "picture", "source", "audio", "video", "track",
@@ -1380,6 +1408,91 @@ class ChapterGraphPage(HTMLParser):
                 self.note_depth = None
 
 
+class TitleRootGraphPage(ChapterGraphPage):
+    """Capture both visible title Notes lanes separately, with exact placement."""
+    allow_title_direct_notes = True
+    MAIN = ("html", "body", "main")
+
+    def __init__(self, raw, compound_id):
+        self.compound_id = compound_id
+        self.compound_sibling = False
+        self.compound_depth = None
+        self.compound_events = []
+        self.chapters_nav_closed = False
+        self.direct_note_depth = None
+        self.direct_note_events = []
+        super().__init__(raw, plain_nav_labels=True, title_boundary=True)
+
+    def direct_event(self, event):
+        need(len(self.direct_note_events) < 64, "physical title direct Notes event cap")
+        self.direct_note_events.append(event)
+
+    def handle_starttag(self, tag, pairs):
+        a = dict(pairs)
+        parents = tuple(t for t, _ in self.stack)
+        if self.compound_id is not None and a.get("id") == self.compound_id:
+            need(parents == self.MAIN and tag == "section" and self.chapters_nav_closed
+                 and self.direct_note_depth is None and not self.compound_sibling,
+                 "wrong physical title compound Notes placement")
+            self.compound_sibling = True
+            self.compound_depth = len(self.stack)
+        if {"data-note-topic", "data-note-role", "data-source-quote-origin"} & a.keys():
+            need(self.compound_depth is not None, "title compound Notes marker outside exact lane")
+        if "data-source-locator" in a:
+            need(self.compound_depth is not None or self.direct_note_depth is not None,
+                 "title Notes locator outside exact lane")
+        if TITLE_DIRECT_NOTE_MARKERS & a.keys():
+            need(self.direct_note_depth is None and tag == "div" and parents == self.MAIN
+                 and self.chapters_nav_closed and not self.compound_sibling,
+                 "wrong physical title direct Note placement")
+            self.direct_note_depth = len(self.stack)
+        if self.direct_note_depth is not None:
+            need(tag not in self.VOID, "unexpected physical title direct Note element")
+            self.direct_event(("start", tag, a))
+        if self.compound_depth is not None:
+            need(tag not in self.VOID and tag != "a", "unexpected active or void title compound Notes element")
+            self.compound_event(("start", tag, a))
+        super().handle_starttag(tag, pairs)
+
+    def compound_event(self, event):
+        need(len(self.compound_events) < 4096, "physical title compound Notes event cap")
+        self.compound_events.append(event)
+
+    def handle_data(self, data):
+        if self.compound_depth is not None:
+            # Astro emits XML-S formatting around blocks. Never fold prose,
+            # inline tails, or any non-XML-S (e.g. U+2000) in a structural lane.
+            formatting = (self.stack[-1][0] in {"section", "div", "table", "thead", "tbody", "tr", "th", "td"}
+                          and not data.strip(" \t\r\n"))
+            if not formatting:
+                need(len(data) <= 4096, "physical title compound Note literal cap")
+                self.compound_event(("text", data))
+        if self.direct_note_depth is not None:
+            need(len(data) <= 4096, "physical title direct Note literal cap")
+            self.direct_event(("text", data))
+        super().handle_data(data)
+
+    def handle_endtag(self, tag):
+        is_chapters_nav = (tag == "nav" and tuple(t for t, _ in self.stack) == (*self.MAIN, "nav")
+                           and self.stack[-1][1].get("aria-label") == "Chapters")
+        super().handle_endtag(tag)
+        if self.direct_note_depth is not None:
+            self.direct_event(("end", tag))
+            if len(self.stack) == self.direct_note_depth:
+                self.direct_note_depth = None
+        if self.compound_depth is not None:
+            self.compound_event(("end", tag))
+            if len(self.stack) == self.compound_depth:
+                self.compound_depth = None
+        if is_chapters_nav:
+            self.chapters_nav_closed = True
+
+    def _reject_dated_non_element(self):
+        need(self.direct_note_depth is None, "unexpected markup inside physical title direct Note")
+        need(self.compound_depth is None, "unexpected markup inside physical title compound Notes")
+        super()._reject_dated_non_element()
+
+
 def note_events(events):
     result = []
     for event in events:
@@ -1448,6 +1561,127 @@ def chapter_note_events(content):
         emit("div", {"id": identity(second["id"]), "data-note-topic": second["topic"]}, amendment)
     emit("section", {"id": s, "aria-labelledby": heading}, inside)
     return note_events(out)
+
+
+def title_compound_note_events(content):
+    """Exact decoded semantic DOM of the bounded ownerless title-crosswalk DTO."""
+    from datetime import date
+
+    out, ids = [], set()
+    atom_count = 0
+    topics = ("editorialNotes", "amendments", "miscellaneous", "statutoryNotes", "codification", "repeals")
+
+    def emit(tag, attrs, body):
+        out.append(("start", tag, attrs))
+        body()
+        out.append(("end", tag))
+
+    def literal(value, cap=240):
+        need(type(value) is str and bool(value.strip()) and len(value) <= cap, "bad title compound Notes literal")
+        return value
+
+    def text(value, cap=4096):
+        need(type(value) is str and 0 < len(value) <= cap, "bad title compound Notes atom text")
+        out.append(("text", value))
+
+    def identity(value):
+        need(type(value) is str and value not in ids
+             and re.fullmatch(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value),
+             "bad title compound Notes identity")
+        ids.add(value)
+        return value
+
+    def atoms(group, *, table=False):
+        nonlocal atom_count
+        need(type(group) is list and 1 <= len(group) <= 32, "bad title compound Notes paragraph")
+        atom_count += len(group)
+        need(atom_count <= 512, "bad title compound Notes aggregate atom count")
+        refs = 0
+        for atom in group:
+            need(type(atom) is dict and type(atom.get("text")) is str, "bad title compound Notes atom")
+            kind, value = atom.get("kind"), atom["text"]
+            if kind == "text" and atom.keys() == {"kind", "text"}:
+                text(value)
+            elif kind == "ref" and atom.keys() == {"kind", "text", "href"}:
+                href = atom["href"]
+                need(type(href) is str and re.fullmatch(r"/us/(?:act|pl|usc|stat)/[A-Za-z0-9/–.,-]{1,200}", href),
+                     "bad inert title compound Notes reference")
+                emit("span", {"data-source-locator": href}, lambda: text(value))
+                refs += 1
+            elif not table and kind == "date" and atom.keys() == {"kind", "text", "date"}:
+                when = atom["date"]
+                need(type(when) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", when), "bad title compound Notes date")
+                try:
+                    valid = date.fromisoformat(when).isoformat() == when
+                except ValueError:
+                    valid = False
+                need(valid, "bad title compound Notes date")
+                emit("time", {"datetime": when}, lambda: text(value))
+            elif not table and kind == "quote" and atom.keys() == {"kind", "text", "origin"}:
+                origin = atom["origin"]
+                need(type(origin) is str and re.fullmatch(r"/us/(?:act|pl)/[A-Za-z0-9/-]{1,200}", origin),
+                     "bad inert title compound Notes quotation")
+                emit("span", {"class": "editorial-quote", "data-source-quote-origin": origin}, lambda: text(value))
+            else:
+                raise Refused("unsupported title compound Notes atom")
+        return refs
+
+    def crosswalk(value, tid):
+        headers, rows = value["headers"], value["rows"]
+        need(type(headers) is list and len(headers) == 3
+             and len({literal(x).strip().lower() for x in headers}) == 3
+             and type(rows) is list and 1 <= len(rows) <= 32, "bad title compound Notes crosswalk")
+        def headings():
+            for label in headers:
+                emit("th", {"scope":"col"}, lambda: emit("p", {}, lambda: emit("i", {}, lambda: text(label))))
+        def cells(row):
+            need(type(row) is list and len(row) == 3, "bad title compound Notes crosswalk row")
+            for pos, group in enumerate(row):
+                emit("td", {}, lambda: emit("p", {}, lambda: need(
+                    atoms(group, table=True) == (2 if pos == 1 else 0), "bad title compound Notes crosswalk reference placement")))
+        def data_rows():
+            for row in rows:
+                emit("tr", {}, lambda: cells(row))
+        def sections():
+            emit("thead", {}, lambda: emit("tr", {}, headings))
+            emit("tbody", {}, data_rows)
+        emit("table", {"id":tid, "aria-describedby":tid+"-description"}, sections)
+
+    need(type(content) is dict and content.keys() == {"id", "notes"}
+         and type(content["notes"]) is list and len(content["notes"]) == len(topics), "bad title compound Notes roster")
+    wrapper = identity(content["id"])
+    def inside():
+        emit("h2", {"id":wrapper+"-heading"}, lambda: text("Title notes"))
+        for note, topic in zip(content["notes"], topics, strict=True):
+            cross = topic in ("editorialNotes", "statutoryNotes")
+            table = topic == "miscellaneous"
+            keys = {"id", "heading", "role", "topic"} | (set() if cross else {"paragraphs"}) | ({"table"} if table else set())
+            need(type(note) is dict and note.keys() == keys and note["topic"] == topic
+                 and note["role"] == ("crossHeading" if cross else None), "bad title compound Notes role")
+            nid, label = identity(note["id"]), literal(note["heading"])
+            attr = {"id":nid,"data-note-topic":topic}
+            if cross:
+                attr["data-note-role"] = "crossHeading"
+            def inner():
+                if cross:
+                    emit("h3", {}, lambda: emit("b", {}, lambda: text(label)))
+                    return
+                emit("h4", {}, lambda: text(label))
+                groups = note["paragraphs"]
+                need(type(groups) is list and 1 <= len(groups) <= (8 if topic == "amendments" else 1),
+                     "bad title compound Notes paragraph roster")
+                tid = None
+                if table:
+                    value = note["table"]
+                    need(type(value) is dict and value.keys() == {"id","headers","rows"}, "bad title compound Notes crosswalk")
+                    tid = identity(value["id"])
+                for group in groups:
+                    emit("p", {"id":tid+"-description"} if tid else {}, lambda: atoms(group))
+                if tid:
+                    crosswalk(value, tid)
+            emit("div", attr, inner)
+    emit("section", {"id":wrapper,"aria-labelledby":wrapper+"-heading"}, inside)
+    return credit_events(out)
 
 
 def typed_dom_events(tree):
@@ -1606,8 +1840,15 @@ def check_title_graph_files(files, prepared):
         approved = props["approved"]["routes"][route]
         source_notes = props["content"]
         note_id = source_notes["id"] if not title and source_notes is not None else None
-        page = ChapterGraphPage(raw, plain_nav_labels=True, chapter_note_id=note_id,
-                                title_boundary=True, nav_count=1 if title else 2)
+        if title:
+            page = TitleRootGraphPage(raw, source_notes["id"] if source_notes is not None else None)
+            need(credit_events(page.direct_note_events) == title_direct_note_events(row.get("directNotes")),
+                 "wrong visible publisher title direct Notes identity, slots or ordered atoms")
+            need(credit_events(page.compound_events) == title_compound_note_events(source_notes),
+                 "wrong visible publisher title compound Notes identity, roles, table or ordered atoms")
+        else:
+            page = ChapterGraphPage(raw, plain_nav_labels=True, chapter_note_id=note_id,
+                                    title_boundary=True, nav_count=2)
         forward = ("main", "Chapters" if title else "Sections")
         expected_nav = [forward] if title else [("header", "Source edition browse"), forward]
         route_edges = [edge[1:] for edge in prepared["orderedEdges"] if edge[0] == route]

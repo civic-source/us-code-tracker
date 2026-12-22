@@ -233,7 +233,7 @@ if (a.ordinaryChapterFixture) {
  await render(selectedLinker,wrongOwner,'Required independent ordinary paired Notes roster differs');
  await render(selectedLinker,null,'Required independent ordinary paired Notes proof differs');
  await render(dormantLinker,installation,'Required independent ordinary paired Notes proof differs');
- if (sha(a.browseLayoutSource)!=='2e77eb690cedf65789657889ac9f12737d8235fdfa131f7253fc43be3d8a6cff') throw Error('Chapter 4 checked-in browse layout differs');
+ if (sha(a.browseLayoutSource)!=='525d08a55d3e1e009cda55a22a23bdb360916a6e5214d3916b0df0f632d574c5') throw Error('Chapter 4 checked-in browse layout differs');
  const browseModule=await privateBrowseModule(a.browseLayoutSource);
  const browseRoute=await transform(a.browseRouteSource,{filename:'private-reader-capsule-browse-route.astro',internalURL});
  const browseLinker=routeLinker(browseRoute,new Map([[browseLayoutPath,'PrivateBrowseLayout'],
