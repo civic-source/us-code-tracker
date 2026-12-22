@@ -13,8 +13,9 @@ from release_coverage import wire, fields
 
 def normalize_measurement(raw, raw_pin, readback, review, review_pin, *,
     inventory, listing, plan, policy, policy_pin, restriction, restriction_pin,
-    acquisition, acquisition_pin, central, central_pin, stop, stop_pin):
-    """Return held V2 canonical measurement after independent review/readback."""
+    acquisition, acquisition_pin, central, central_pin, stop, stop_pin,
+    appendix_stop=None, appendix_stop_pin=None):
+    """Normalize a regular member; mixed STOPs require a separately pinned appendix policy."""
     try:
         receipt=pinned(raw,raw_pin,8192)
         approval=pinned(review,review_pin,16384)
@@ -23,7 +24,15 @@ def normalize_measurement(raw, raw_pin, readback, review, review_pin, *,
           'centralInventorySha256','heldStopPolicySha256','archive','selected',
           'memberSha256','originalMemberEofVerified','outerCustodyVerified',
           'readback','reviewedOutcome','measurementOnly','releaseAuthority'}
-        need(set(approval)==needed and approval['schema']=='usct.private-fresh-member-normalization-review/v1'
+        mixed=appendix_stop is not None or appendix_stop_pin is not None
+        review_schema='usct.private-fresh-member-normalization-review/v1'
+        if mixed:
+            need(type(appendix_stop) is bytes and 0<len(appendix_stop)<=8192 and
+                 type(appendix_stop_pin) is str and HEX.fullmatch(appendix_stop_pin))
+            needed.add('appendixStopPolicySha256')
+            need(approval.get('appendixStopPolicySha256')==appendix_stop_pin)
+            review_schema='usct.private-fresh-member-normalization-review/v2'
+        need(set(approval)==needed and approval['schema']==review_schema
              and approval['reviewedOutcome']=='verified-digest-measurement' and
              approval['measurementOnly'] is True and approval['releaseAuthority'] is False and
              approval['originalMemberEofVerified'] is approval['outerCustodyVerified'] is True)
@@ -63,8 +72,20 @@ def normalize_measurement(raw, raw_pin, readback, review, review_pin, *,
              sp['schema']=='usct.checkpoint-stop-policy/v1' and sp['edition']==archive['edition'] and
              sp['centralInventorySha256']==central_pin and type(sp['stopSlots']) is list and
              all(type(a) is str and a in {b['slot'] for b in regular} for a in sp['stopSlots']) and
-             len(set(sp['stopSlots']))==len(sp['stopSlots']) and
-             sorted(source[s]['member'].lower() for s in sp['stopSlots'])==r['stopMembers'])
+             len(set(sp['stopSlots']))==len(sp['stopSlots']))
+        stops=[source[s]['member'].lower() for s in sp['stopSlots']]
+        if mixed:
+            ap=checked(appendix_stop,appendix_stop_pin)
+            appendix_members={x['slot']:x['member'].casefold() for x in appendix}
+            need(fields(ap,'schema','edition','centralInventorySha256','restrictionSha256','stopSlots') and
+                 ap['schema']=='usct.checkpoint-appendix-measurement-stop-policy/v1' and
+                 ap['edition']==archive['edition'] and ap['centralInventorySha256']==central_pin and
+                 ap['restrictionSha256']==restriction_pin and type(ap['stopSlots']) is list and
+                 0<len(ap['stopSlots'])<=len(appendix_members) and
+                 all(type(s) is str and s in appendix_members for s in ap['stopSlots']) and
+                 ap['stopSlots']==sorted(set(ap['stopSlots'])))
+            stops.extend(appendix_members[s] for s in ap['stopSlots'])
+        need(sorted(stops)==r['stopMembers'])
         selected=next((x for x in regular if x['member']==plan_obj['member']),None)
         need(selected is not None and selected['slot'] not in sp['stopSlots'] and
              raw_wire(approval['selected'])==raw_wire(selected))
