@@ -1,13 +1,19 @@
 """Opt-in regular native Notes observation. No typed role or publication authority."""
+from io import BytesIO
 import json
+import re
 import zlib
 from zipfile import BadZipFile
 
 from current_owner_frame_fold import canon, digest
 from current_owner_notes_observation import HASH, MAX_FRAME, UUID, observe_owner_notes
-from regular_streaming_census import N, NS, _NativeTarget, _verify_regular_streaming, need
+from olrc_archive_member import read_retained_member
+from regular_streaming_census import (EDITION, MAX_STREAM_MEMBER, MAX_STREAM_ROSTER, N, NS, _NativeTarget, _Roster,
+                                      _verify_regular_streaming, need)
+from uslm_stream_xml import feed_xml
 
 CAPTURE_EVENTS = 4096
+MAX_RETAINED_NOTES_BYTES = 64 * 1024
 SCOPE_KEYS = {"schema", "member", "edition", "memberSha256", "frameSha256", "owner",
               "identifier", "ownerOrdinal", "physicalOrdinals", "ownerQName", "publisherStatus"}
 CENSUS_KEYS = {"archive_bytes", "archive_sha256", "archive_entries", "member", "member_bytes",
@@ -42,7 +48,7 @@ def _selected(scopes, census):
 
 
 class _SelectedNotes(_NativeTarget):
-    def __init__(self, title, edition, roster, selected):
+    def __init__(self, title, edition, roster, selected, *, output_cap=None):
         super().__init__(title, edition, roster)
         self.selected = selected
         self.identities = set()
@@ -52,6 +58,8 @@ class _SelectedNotes(_NativeTarget):
         self.pending = []
         self.size = 0
         self.results = []
+        self.output_cap = output_cap
+        self.output_bytes = 0
 
     def _owner(self, tag, attrs, slot):
         ordinal = self.count
@@ -109,7 +117,11 @@ class _SelectedNotes(_NativeTarget):
             s, raw, pin = self.selected[owner]
             frame = canon(dict(ownerOrdinal=s["ownerOrdinal"], outcome="ordinary",
                                context=context, events=self.events_out))
-            self.results.append(observe_owner_notes(frame, frame_sha256=s["frameSha256"], scope=raw, scope_sha256=pin))
+            result = observe_owner_notes(frame, frame_sha256=s["frameSha256"], scope=raw, scope_sha256=pin)
+            if self.output_cap is not None and result[1] is not None:
+                self.output_bytes += len(result[1])
+                need(self.output_bytes <= self.output_cap, "notes-aggregate-output-cap")
+            self.results.append(result)
             self.current = self.events_out = None
 
     def close(self):
@@ -141,3 +153,39 @@ def observe_regular_native_notes(archive_path, *, selected_scopes, **census):
         return dict(phase=phase, memberEofVerified=False, roleAuthority=False, releaseAuthority=False), ()
     return dict(phase="neutral-owner-notes-observed", memberEofVerified=True,
                 roleAuthority=False, releaseAuthority=False), rows
+
+
+def observe_retained_regular_native_notes(source_path, *, selected_scopes, member,
+                                          member_bytes, member_sha256, member_crc32, edition,
+                                          expected_roster, expected_roster_bytes, expected_roster_sha256):
+    """Neutral Notes over retained bytes; independently authenticated origin is external.
+
+    The expected roster may be exact immutable NDJSON bytes or a binary reader.
+    Its independent pin and width are mandatory for either transport.
+    """
+    phase = "selection-held"
+    try:
+        match = re.fullmatch(r"usc(0[1-9]|[1-9][0-9])\.xml", member) if type(member) is str else None
+        need(match is not None and type(member_bytes) is int and 0 < member_bytes <= MAX_STREAM_MEMBER and
+             type(member_sha256) is str and HASH.fullmatch(member_sha256) and
+             type(member_crc32) is str and re.fullmatch(r"[a-f0-9]{8}", member_crc32) and
+             type(edition) is str and EDITION.fullmatch(edition), "notes-retained-member-scope")
+        selected = _selected(selected_scopes, dict(member=member, edition=edition, member_sha256=member_sha256))
+        if type(expected_roster) is bytes:
+            need(type(expected_roster_bytes) is int and 0 < len(expected_roster) == expected_roster_bytes and
+                 len(expected_roster) <= MAX_STREAM_ROSTER and
+                 type(expected_roster_sha256) is str and digest(expected_roster) == expected_roster_sha256,
+                 "notes-retained-roster-bytes")
+            expected_roster = BytesIO(expected_roster)
+        need(callable(getattr(expected_roster, "read", None)), "notes-retained-roster-reader")
+        roster = _Roster(expected_roster, expected_roster_bytes, expected_roster_sha256)
+        target = _SelectedNotes(str(int(match[1])), edition, roster, selected, output_cap=MAX_RETAINED_NOTES_BYTES)
+        phase = "retained-member-or-source-held"
+        read_retained_member(source_path, member_bytes, member_sha256, int(member_crc32, 16),
+                             _observer=lambda read: feed_xml(read, target, MAX_STREAM_MEMBER))
+        need(len(target.results) == len(selected), "notes-selection-incomplete")
+    except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError,
+            OSError, EOFError, BadZipFile, zlib.error):
+        return dict(phase=phase, custody=None, memberEofVerified=False, roleAuthority=False, releaseAuthority=False), ()
+    return dict(phase="neutral-owner-notes-observed", custody="retained-member-bytes-verified",
+                memberEofVerified=True, roleAuthority=False, releaseAuthority=False), tuple(target.results)

@@ -1,10 +1,13 @@
 """Invented contract fixture, not a source-to-frame implementation."""
 import io
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 import zlib
 from unittest.mock import patch
 from regular_native_notes_observation import observe_regular_native_notes
+import regular_native_notes_observation as notes_observation
 import regular_streaming_census
 
 from current_owner_frame_fold import canon, digest, validate_frame
@@ -20,12 +23,12 @@ CHAPTER = PREFIX + '/ch1'
 SUBCHAPTER = CHAPTER + '/subch1'
 
 
-def sample(status=None):
+def sample(status=None, note_text="note"):
     owner_shapes = [(A, 1), (B, 2), (C, 3)]
     def section(pid, i):
         status_attr = f' status="{status}"' if status and i == 1 else ''
         return (f'<section id="{pid}" identifier="{PREFIX}/s{i}"{status_attr}>'
-                f'<num value="{i}">{i}</num><notes id="{NOTES[:-3]}9{i:02d}">note</notes>tail</section>')
+                f'<num value="{i}">{i}</num><notes id="{NOTES[:-3]}9{i:02d}">{note_text}</notes>tail</section>')
     a, b, c = (section(pid, i) for pid, i in owner_shapes)
     xml = (f'<uscDoc xmlns="{U}" identifier="{PREFIX}"><meta><docNumber>54</docNumber>'
            f'<docPublicationName>{EDITION}</docPublicationName></meta><main><title identifier="{PREFIX}">'
@@ -49,7 +52,7 @@ def sample(status=None):
         frame = canon(dict(context=[[N + q.split(' ')[-1], ident, uid] for q, _, ident, uid in parents[2:]],
             events=[['open', N + 'section', attrs], ['open', N + 'num', [['value', str(i)]]],
                     ['text', str(i)], ['close', N + 'num'],
-                    ['open', N + 'notes', [['id', NOTES[:-3]+f'9{i:02d}']]], ['text', 'note'],
+                    ['open', N + 'notes', [['id', NOTES[:-3]+f'9{i:02d}']]], ['text', note_text],
                     ['close', N + 'notes'], ['tail', 'tail'], ['close', N + 'section']],
             outcome='ordinary', ownerOrdinal=i-1))
         scope = canon(dict(schema='usct.private-owner-notes-frame-scope/v1', member='usc54.xml',
@@ -208,3 +211,99 @@ class Caller(unittest.TestCase):
         self.assertEqual(report, dict(originalMemberEofVerified=True, independentMembershipStatusChecked=False,
             independentPhysicalOrderChecked=False, roleAuthority=False, routeAuthority=False,
             searchAuthority=False, releaseEligible=False))
+
+
+class RetainedCaller(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'invented.xml'
+
+    def run_retained(self, source, rows, frames, **override):
+        wire = roster_wire(rows)
+        opts = dict(member='usc54.xml', member_bytes=len(source), member_sha256=digest(source),
+                    member_crc32=f'{zlib.crc32(source):08x}', edition=EDITION,
+                    expected_roster=io.BytesIO(wire), expected_roster_bytes=len(wire),
+                    expected_roster_sha256=digest(wire))
+        scopes = tuple((scope, digest(scope)) for _, scope in frames)
+        return notes_observation.observe_retained_regular_native_notes(self.path, selected_scopes=scopes, **(opts | override))
+
+    def test_real_retained_exact_and_wrong_bytes(self):
+        source, rows, frames = sample()
+        self.path.write_bytes(source)
+        report, found = self.run_retained(source, rows, frames)
+        self.assertEqual((report['custody'], report['memberEofVerified'], report['roleAuthority'], len(found)),
+                         ('retained-member-bytes-verified', True, False, 3))
+        self.assertNotIn('originalMemberEofVerified', report)
+        wrong_crc = f'{zlib.crc32(source) ^ 1:08x}'
+        for override in ({'member_crc32':wrong_crc}, {'member_bytes':len(source)+1},
+                         {'expected_roster_sha256':'0'*64}):
+            report, found = self.run_retained(source, rows, frames, **override)
+            self.assertEqual((report['custody'], report['memberEofVerified'], found), (None, False, ()))
+        self.path.write_bytes(source.replace(b'>note<', b'>edit<', 1))
+        report, found = self.run_retained(source, rows, frames)
+        self.assertEqual((report['custody'], report['memberEofVerified'], found), (None, False, ()))
+
+    def test_late_named_replacement_releases_nothing(self):
+        source, rows, frames = sample()
+        self.path.write_bytes(source)
+        original_path = self.path
+        replacement = self.path.with_name('other.xml')
+        replacement.write_bytes(source)
+        class LateReplace(io.BytesIO):
+            def read(self, size=-1):
+                b = super().read(size)
+                if not b:
+                    replacement.replace(original_path)
+                return b
+        report, found = self.run_retained(source, rows, frames, expected_roster=LateReplace(roster_wire(rows)))
+        self.assertEqual((report['custody'], report['memberEofVerified'], found), (None, False, ()))
+
+    def test_real_retained_batch_aggregate_caps_only_aggregate(self):
+        source, rows, frames = sample(note_text='x'*24_000)
+        self.path.write_bytes(source)
+        report, found = self.run_retained(source, rows, frames[:2])
+        self.assertTrue(report['memberEofVerified'])
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(24_000 < len(raw) < 32*1024 for _, raw in found))
+        report, found = self.run_retained(source, rows, frames)
+        self.assertEqual((report['phase'], report['custody'], report['memberEofVerified'], found),
+                         ('retained-member-or-source-held', None, False, ()))
+
+
+class RetainedRosterWire(unittest.TestCase):
+    def test_exact_bytes_and_stream_then_pre_source_rejections(self):
+        source, rows, frames = sample()
+        wire = roster_wire(rows)
+        calls = []
+        def reader(path, width, sha, crc, *, _observer):
+            calls.append(path)
+            return _consume_member_stream(io.BytesIO(source), width, sha, crc, _observer=_observer)
+        class InvalidReader:
+            read = 3
+        def invoke(roster, width, pin):
+            return notes_observation.observe_retained_regular_native_notes(
+                'invented', selected_scopes=tuple((scope,digest(scope)) for _,scope in frames),
+                member='usc54.xml', member_bytes=len(source), member_sha256=digest(source),
+                member_crc32=f'{zlib.crc32(source):08x}', edition=EDITION,
+                expected_roster=roster, expected_roster_bytes=width, expected_roster_sha256=pin)
+        with patch.object(notes_observation, 'read_retained_member', reader):
+            byte_value = invoke(wire, len(wire), digest(wire))
+            stream_value = invoke(io.BytesIO(wire), len(wire), digest(wire))
+            self.assertEqual(byte_value, stream_value)
+            report, found = byte_value
+            self.assertEqual((report['custody'], report['memberEofVerified'], len(found)),
+                             ('retained-member-bytes-verified', True, 3))
+            self.assertFalse(report['roleAuthority'])
+            self.assertFalse(report['releaseAuthority'])
+            self.assertNotIn('independentMembershipStatusChecked', report)
+            self.assertEqual(calls, ['invented','invented'])
+            for roster, width, pin in ((object(),len(wire),digest(wire)),
+                    (InvalidReader(),len(wire),digest(wire)),
+                    (wire,len(wire)-1,digest(wire)),(wire,len(wire),'0'*64),
+                    (wire[:-1]+b' ',len(wire),digest(wire))):
+                with self.subTest(kind=type(roster).__name__, width=width, pin=pin):
+                    report, found = invoke(roster,width,pin)
+                    self.assertEqual((report['phase'],report['custody'],report['memberEofVerified'],found),
+                                     ('selection-held',None,False,()))
+            self.assertEqual(calls, ['invented','invented'])
