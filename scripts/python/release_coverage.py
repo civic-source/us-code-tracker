@@ -1,7 +1,7 @@
 """Pure, non-publishing release coverage reducer. Input metadata must be independently pinned."""
 from collections import Counter
 from hashlib import sha256
-import copy,json,re
+import copy,json,os,re,stat,sys
 
 SCHEMA='usct.release-coverage/v2'
 WITNESS='usct.release-coverage-reviewed-witness/v1'
@@ -323,3 +323,43 @@ def reduce(contract_bytes,contract_pin,metadata_bytes,metadata_pin,witness_bytes
     norm_m,norm_w,proofs=_normalize_digest_inputs(c,m,w)
     report=_reduce_v2(contract_bytes,contract_pin,norm_m,sha256(norm_m).hexdigest(),norm_w,sha256(norm_w).hexdigest())
     return _digest_report(report,proofs)
+
+
+def _read_cli_input(path):
+    # Read only regular metadata, without following symlinks or blocking on a FIFO.
+    flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC
+    with os.fdopen(os.open(path,flags),'rb') as stream:
+        before=os.fstat(stream.fileno())
+        need(stat.S_ISREG(before.st_mode) and 0<before.st_size<=CAP,'metadata-file')
+        raw=stream.read(before.st_size+1)
+        after=os.fstat(stream.fileno())
+        need(len(raw)==before.st_size and
+             (before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
+             (after.st_size,after.st_mtime_ns,after.st_ctime_ns),'metadata-file-change')
+    return raw
+
+
+def main(argv):
+    """Emit canonical reducer bytes for one detached batch; never publish or advance a head."""
+    usage=('Usage: release_coverage.py CONTRACT.json CONTRACT_SHA256 METADATA.json '
+           'METADATA_SHA256 WITNESS.json WITNESS_SHA256\n')
+    if argv==['--help']:
+        sys.stdout.write(usage)
+        return 0
+    if len(argv)!=6 or not all(hex64(pin) for pin in argv[1::2]):
+        sys.stderr.write(usage)
+        return 2
+    try:
+        args=[]
+        for path,pin in zip(argv[::2],argv[1::2]):
+            args.extend((_read_cli_input(path),pin))
+        report=wire(reduce(*args))
+    except (OSError,ValueError,TypeError,KeyError,RecursionError,OverflowError):
+        sys.stderr.write('release-coverage-held\n')
+        return 1
+    sys.stdout.buffer.write(report)
+    return 0
+
+
+if __name__=='__main__':
+    raise SystemExit(main(sys.argv[1:]))
