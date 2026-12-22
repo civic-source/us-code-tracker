@@ -3,6 +3,7 @@
 Never use candidate neutral/model bytes to populate expected projection hashes.
 The external pins authenticate exact caller-reviewed input bytes, not authority.
 """
+from datetime import date
 import json
 import re
 
@@ -84,6 +85,50 @@ def paragraph(p):
     return atoms
 
 
+def styled_effective_date(groups, counts):
+    """Exact native cross-heading and styled date(s), PL section, USC locator sequence."""
+    statutory, effective = groups
+    sid, eid = publisher_id(statutory), publisher_id(effective)
+    exact_node(statutory, "note", {"id": sid, "topic": "statutoryNotes",
+                                  "style": "-uslm-lc:I74", "role": "crossHeading"})
+    exact_node(effective, "note", {"id": eid, "topic": "effectiveDate", "style": "-uslm-lc:I74"})
+    heading, = structural(statutory, 1)
+    exact_node(heading, "heading", {"class": "centered"})
+    bold, = structural(heading, 1)
+    exact_node(bold, "b", {})
+    label = literal(bold)
+    heading, p = structural(effective, 2)
+    exact_node(heading, "heading", {"class": "centered smallCaps"})
+    exact_node(p, "p", {"class": "indent0", "style": "-uslm-lc:I21"})
+    need(len(p) in (3, 4), "ordinary-effective-reference-order")
+    atoms = [{"kind": "text", "text": p.text}] if p.text else []
+    for child in list(p)[:-2]:
+        iso = child.get("date")
+        need(type(iso) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", iso),
+             "ordinary-effective-date")
+        exact_node(child, "date", {"date": iso})
+        # Calendar validity excludes year zero in this deliberately narrow profile.
+        date.fromisoformat(iso)
+        atoms.append({"kind": "date", "iso": iso, "text": literal(child)})
+        if child.tail:
+            atoms.append({"kind": "text", "text": child.tail})
+    for child, pattern in zip(list(p)[-2:], (r"/us/pl/[0-9]+/[0-9]+/s[0-9]+",
+                                             r"/us/usc/t[0-9]+/s[0-9]+[a-z]?"), strict=True):
+        href = child.get("href")
+        need(type(href) is str and re.fullmatch(pattern, href), "ordinary-effective-reference-order")
+        exact_node(child, "ref", {"href": href})
+        atoms.append({"kind": "locator", "locator": href, "text": literal(child)})
+        if child.tail:
+            atoms.append({"kind": "text", "text": child.tail})
+    need(sid != eid and counts[sid] == counts[eid] == 1, "ordinary-note-identity")
+    return [
+        {"id": sid, "topic": "statutoryNotes", "publisherRole": "crossHeading",
+         "heading": {"level": 3, "text": label, "strong": True}, "paragraph": None},
+        {"id": eid, "topic": "effectiveDate", "publisherRole": None,
+         "heading": {"level": 4, "text": literal(heading), "strong": False}, "paragraph": atoms},
+    ]
+
+
 class _TypedSelection(_ChapterSelection):
     """Reuse authenticated native scope traversal only; model comes from ET nodes."""
     def __init__(self, plan):
@@ -119,18 +164,24 @@ def project(node, scope, counts, plan, edition):
     wid = publisher_id(wrapper)
     need(slot < 64 and not (wrapper.tail or "").strip(XML_SPACE), "ordinary-note-slot-tail")
     exact_node(wrapper, "notes", {"id": wid, "type": "uscNote"})
-    note, = structural(wrapper, 1)
-    nid = publisher_id(note)
-    need(wid != nid and counts[wid] == counts[nid] == 1, "ordinary-note-identity")
-    exact_node(note, "note", {"id": nid, "topic": "derivation", "style": "-uslm-lc:I74"})
-    heading, p = structural(note, 2)
-    exact_node(heading, "heading", {"class": "centered smallCaps"})
-    typed = {"id": nid, "topic": "derivation", "publisherRole": None,
-             "heading": {"level": 3, "text": literal(heading), "strong": False},
-             "paragraph": paragraph(p)}
+    if len(wrapper) == 2:
+        typed = styled_effective_date(structural(wrapper, 2), counts)
+        ids = [wid, *(group["id"] for group in typed)]
+        need(len(set(ids)) == len(ids) and counts[wid] == 1, "ordinary-note-identity")
+    else:
+        note, = structural(wrapper, 1)
+        nid = publisher_id(note)
+        need(wid != nid and counts[wid] == counts[nid] == 1, "ordinary-note-identity")
+        exact_node(note, "note", {"id": nid, "topic": "derivation", "style": "-uslm-lc:I74"})
+        heading, p = structural(note, 2)
+        exact_node(heading, "heading", {"class": "centered smallCaps"})
+        typed = {"id": nid, "topic": "derivation", "publisherRole": None,
+                 "heading": {"level": 3, "text": literal(heading), "strong": False},
+                 "paragraph": paragraph(p)}
+        typed = [typed]
     model = dict(owner=scope["owner"], identifier=scope["identifier"], edition=edition,
                  memberSha256=plan["memberSha256"], chapterIdentifier=plan["chapterIdentifier"],
-                 chapterId=plan["chapterId"], wrapper=wid, notes=[typed], titleId=plan["titleId"],
+                 chapterId=plan["chapterId"], wrapper=wid, notes=typed, titleId=plan["titleId"],
                  wrapperSlot=slot)
     output = json.dumps(model, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     need(0 < len(output) <= MODEL_CAP, "ordinary-model-cap")

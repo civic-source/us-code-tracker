@@ -1,12 +1,14 @@
 """Literal invented ordinary Derivation model and independently authored neutral binding."""
+from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
+from xml.etree import ElementTree as ET
 import unittest
 import zlib
 
-from regular_ordinary_notes_oracle import issue_retained_ordinary_notes_plan
+from regular_ordinary_notes_oracle import issue_retained_ordinary_notes_plan, project
 
 U = "http://xml.house.gov/schemas/uslm/1.0"
 N = "{" + U + "}"
@@ -207,3 +209,83 @@ class TestOrdinaryOracle(unittest.TestCase):
                 report,result=self.run_fixture(src,pins)
                 self.assertIn(report["phase"], ("ordinary-no-supported-rows", "ordinary-custody-roster-or-scope-held"))
                 self.assertIsNone(result)
+
+class StyledEffectiveDateTests(unittest.TestCase):
+    def test_legacy_derivation_literal_digest_unchanged(self):
+        node = ET.fromstring(section(2, True).replace('<section ', f'<section xmlns="{U}" ', 1))
+        scope = dict(owner=uid(2), identifier=TITLE_LOC+"/s2")
+        counts = Counter([uid(2), uid(12), uid(22)])
+        plan = dict(memberSha256="a"*64, chapterIdentifier=CHAPTER_LOC, chapterId=CHAPTER_ID, titleId=TITLE_ID)
+        self.assertEqual(project(node, scope, counts, plan, EDITION), sha(literal_model("a"*64)))
+
+    def test_exact_independently_literal_typed_projection(self):
+        for second in (False, True):
+            with self.subTest(second=second):
+                raw, scope, counts, plan = self.fixture(second)
+                atoms = [{"kind": "text", "text": " Lead "},
+                         {"kind": "date", "iso": "2024-02-29", "text": "Date display"},
+                         {"kind": "text", "text": "; "}]
+                if second:
+                    atoms += [{"kind": "date", "iso": "2020-02-29", "text": "Date display"},
+                              {"kind": "text", "text": ", "}]
+                atoms += [{"kind": "locator", "locator": "/us/pl/120/2/s3", "text": "Same display"},
+                          {"kind": "text", "text": " and "},
+                          {"kind": "locator", "locator": "/us/usc/t54/s9", "text": "Same display"},
+                          {"kind": "text", "text": "."}]
+                want = dict(owner=uid(1), identifier=TITLE_LOC+"/s1", edition=EDITION,
+                            memberSha256="a"*64, chapterIdentifier=CHAPTER_LOC, chapterId=CHAPTER_ID,
+                            wrapper=uid(11), notes=[
+                                dict(id=uid(21), topic="statutoryNotes", publisherRole="crossHeading",
+                                     heading=dict(level=3, text="Invented Statutory", strong=True), paragraph=None),
+                                dict(id=uid(22), topic="effectiveDate", publisherRole=None,
+                                     heading=dict(level=4, text="Invented Effective", strong=False), paragraph=atoms)],
+                            titleId=TITLE_ID, wrapperSlot=1)
+                expected = sha(wire(want, ordered=True))
+                self.assertEqual(project(ET.fromstring(raw), scope, counts, plan, EDITION), expected)
+                for changed in (raw.replace("; ", ", ", 1), raw.replace("/s9", "/s8", 1),
+                                raw.replace("2024-02-29", "2024-02-28", 1),
+                                raw.replace("Date display", "Changed display", 1)):
+                    self.assertNotEqual(project(ET.fromstring(changed), scope, counts, plan, EDITION), expected)
+
+    def test_holds_wrong_role_shape_count_order_calendar_locator_and_identity(self):
+        raw, scope, counts, plan = self.fixture(False)
+        for bad in (raw.replace('role="crossHeading"', 'role="other"'),
+                    raw.replace('-uslm-lc:I21', '-uslm-lc:I20'),
+                    raw.replace('2024-02-29', '2024-02-30'),
+                    raw.replace('2024-02-29', '0000-01-01'),
+                    raw.replace('/us/pl/120/2/s3', '/us/pl/120/2'),
+                    raw.replace('/us/usc/t54/s9', '/us/pl/120/2/s4'),
+                    raw.replace('topic="effectiveDate"', 'topic="derivation"'),
+                    raw.replace('<date date="2024-02-29">Date display</date>;', 'No date;'),
+                    raw.replace('</heading><p class=', '</heading>unexpected<p class='),
+                    raw.replace(uid(22), uid(21))):
+            with self.subTest():
+                self.assertNotEqual(raw, bad)
+                with self.assertRaises(ValueError):
+                    project(ET.fromstring(bad), scope, counts, plan, EDITION)
+        root = ET.fromstring(raw)
+        wrapper = root[-1]
+        wrapper[:] = list(reversed(wrapper))
+        with self.assertRaises(ValueError):
+            project(root, scope, counts, plan, EDITION)
+        counts[uid(22)] = 2
+        with self.assertRaises(ValueError):
+            project(ET.fromstring(raw), scope, counts, plan, EDITION)
+
+    @staticmethod
+    def fixture(second):
+        optional = '<date date="2020-02-29">Date display</date>, ' if second else ""
+        raw = (f'<section xmlns="{U}" id="{uid(1)}" identifier="{TITLE_LOC}/s1"><num value="1">1</num>'
+               f'<notes id="{uid(11)}" type="uscNote"><note id="{uid(21)}" topic="statutoryNotes" '
+               'style="-uslm-lc:I74" role="crossHeading"><heading class="centered">'
+               '<b>Invented Statutory</b></heading></note>'
+               f'<note id="{uid(22)}" topic="effectiveDate" style="-uslm-lc:I74">'
+               '<heading class="centered smallCaps">Invented Effective</heading>'
+               '<p class="indent0" style="-uslm-lc:I21"> Lead <date date="2024-02-29">Date display</date>; '
+               f'{optional}<ref href="/us/pl/120/2/s3">Same display</ref> and '
+               '<ref href="/us/usc/t54/s9">Same display</ref>.</p></note></notes></section>')
+        scope = dict(owner=uid(1), identifier=TITLE_LOC+"/s1")
+        counts = Counter([uid(1), uid(11), uid(21), uid(22)])
+        plan = dict(memberSha256="a"*64, chapterIdentifier=CHAPTER_LOC, chapterId=CHAPTER_ID, titleId=TITLE_ID)
+        return raw, scope, counts, plan
+
