@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -12,7 +13,7 @@ import tempfile
 # Isolated interpreter: only this trusted checked-in fixture directory is added.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mixed_native_tar_coordinator import compose_candidate_tar
-from mixed_native_tar_verifier import ASSET_CAP, TAR_CAP, verify_mixed_candidate_tar
+from mixed_native_tar_verifier import APPENDIX_PAIR, APPENDIX_PAIR_SCHEMA, ASSET_CAP, TAR_CAP, verify_mixed_candidate_tar
 
 
 def held(path, limit):
@@ -66,6 +67,17 @@ def reject_mutations(root, final, arguments):
         if mutated.stat().st_size != len(original):
             raise AssertionError("negative shard changed width")
         reject("sameWidthIndex", mutated, "mixed TAR leaf digest mismatch")
+        if json.loads(arguments["receipt_raw"])["schema"] == APPENDIX_PAIR_SCHEMA:
+            with tarfile.open(final, mode="r:") as parsed:
+                member = parsed.getmember(next(reversed(APPENDIX_PAIR)))
+                if not member.isreg() or member.size <= 10:
+                    raise AssertionError("missing exact appendix artifact")
+                offset = member.offset_data + 10
+            appendix_mutant = directory/"changed-appendix.tar"
+            appendix_mutant.write_bytes(original[:offset] + bytes([original[offset] ^ 1]) + original[offset+1:])
+            if appendix_mutant.stat().st_size != len(original):
+                raise AssertionError("negative appendix member changed width")
+            reject("sameWidthAppendix", appendix_mutant, "mixed TAR leaf digest mismatch")
         extra = directory/"extra-nonindex.tar"
         extra.write_bytes(original)
         with tarfile.open(extra, mode="a", format=tarfile.GNU_FORMAT) as parsed:
@@ -86,6 +98,34 @@ def reject_mutations(root, final, arguments):
     return sorted(observed)
 
 
+def check_current_appendix_archive_dom(archive, expected):
+    # Read only a bounded byte-identical snapshot of the coordinator's final TAR.
+    raw = held(archive, TAR_CAP)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("archive changed before appendix DOM audit")
+    root = Path(__file__).resolve().parent
+    fixtures = root/"fixtures"/"genuine-olrc"
+    checks = (
+        ["--latest-source-tape", str(fixtures/"rule2-latest-source-facts.json"),
+         str(fixtures/"rule2-latest-source-tape.json")],
+        [str(fixtures/"rule8-latest-private-source-expected.json"), "--current-rule8-bookmarks"],
+    )
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+        for (leaf, pin), args in zip(APPENDIX_PAIR.items(), checks, strict=True):
+            member = tar.getmember(leaf)
+            if not member.isreg() or member.size != pin["bytes"]:
+                raise ValueError("wrong current appendix member in final archive")
+            with tar.extractfile(member) as file:
+                html = file.read(16385)
+            if len(html) != pin["bytes"] or hashlib.sha256(html).hexdigest() != pin["sha256"]:
+                raise ValueError("wrong current appendix bytes before DOM audit")
+            result = subprocess.run([sys.executable, "-I", "-S", "-BO", str(root/"rule2-static-readback.py"), *args],
+                                    input=html, capture_output=True, timeout=3)
+            if (result.returncode != 0 or result.stderr or not result.stdout.endswith(b"no search or release\n")):
+                raise ValueError("independent current appendix DOM audit refused")
+    return len(APPENDIX_PAIR)
+
+
 def main():
     root = Path(sys.argv[1])
     payload = json.loads(held(root/"candidate-input.json", 256*1024))
@@ -99,6 +139,8 @@ def main():
     final = root/"candidate-final.tar"
     result = compose_candidate_tar(final, html={name:data.encode("utf-8") for name,data in payload["pages"].items()},
                                    asset_packet=asset, **arguments)
+    if json.loads(arguments["receipt_raw"])["schema"] == APPENDIX_PAIR_SCHEMA:
+        result["sourceCheckedAppendixFiles"] = check_current_appendix_archive_dom(final, result["archiveSha256"])
     result["negativeCases"] = reject_mutations(root, final, arguments)
     print(json.dumps(result, sort_keys=True))
 

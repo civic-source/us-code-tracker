@@ -357,24 +357,54 @@ type ParagraphNote = Omit<CandidateNote, 'topic' | 'paragraph'> & {
 };
 type ParagraphNotes = { wrapper: string; notes: ParagraphNote[] };
 
-function citedEditorialParagraph(item: unknown): LiteralNoteRun[] {
+function citedEditorialParagraph(item: unknown, bounded = false): LiteralNoteRun[] {
   const p = element(item, 'p');
   attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
   const [before, citation, after] = p.children;
   need(p.children.length === 3, 'unsupported editorial cited paragraph');
+  if (bounded) {
+    const target = element(citation, 'ref').attrs['@_href'];
+    need(typeof target === 'string'
+      && /^\/us\/usc\/t[1-9][0-9]{0,2}\/s[1-9][0-9]{0,7}[a-z]?$/.exec(target)?.[0] === target,
+    'unreviewed Codification USC locator');
+  }
   return [{ kind: 'text', text: literal([before]) }, sourceLocator(citation, 'usc'),
     { kind: 'text', text: literal([after]) }];
 }
 
-function multiEditorialPart(item: unknown, topic: 'codification' | 'amendments'): ParagraphNote {
+function codificationActStatPairs(item: unknown): LiteralNoteRun[] {
+  const p = element(item, 'p');
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  need(p.children.length === 5 || p.children.length === 9, 'unsupported bounded Codification Act/Stat pair count');
+  const out: LiteralNoteRun[] = [{ kind: 'text', text: literal([p.children[0]]) }];
+  for (let i = 1; i < p.children.length; i += 4) {
+    const act = element(p.children[i], 'ref');
+    const locator = act.attrs['@_href'] ?? '';
+    attr(act, { '@_href': locator });
+    const match = /^\/us\/act\/(\d{4}-\d{2}-\d{2})\/ch[1-9][0-9]{0,7}\/s[1-9][0-9]{0,7}$/.exec(locator);
+    need(match && match[0] === locator && locateDate(match[1]!), 'unreviewed Codification Act locator');
+    const stat = sourceLocator(p.children[i + 2], 'stat');
+    need(/^\/us\/stat\/[1-9][0-9]{0,7}\/[1-9][0-9]{0,7}$/.exec(stat.locator)?.[0] === stat.locator,
+      'unreviewed Codification Stat locator');
+    out.push({ kind: 'locator', locator, text: literal(act.children) },
+      { kind: 'text', text: literal([p.children[i + 1]]) }, stat,
+      { kind: 'text', text: literal([p.children[i + 3]]) });
+  }
+  return out;
+}
+
+function multiEditorialPart(item: unknown, topic: 'codification' | 'amendments', orderedActPairs = false): ParagraphNote {
   const el = element(item, 'note'), noteId = id(el);
   attr(el, { '@_id': noteId, '@_topic': topic, '@_style': topic === 'codification' ? '-uslm-lc:I76' : '-uslm-lc:I74' });
   const parts = structural(el.children, true);
-  need(parts.length === 3, 'unsupported two-paragraph editorial note');
+  if (orderedActPairs) need(topic === 'codification' && (parts.length === 3 || parts.length === 4),
+    'unsupported bounded Act/Stat Codification paragraph count');
+  else need(parts.length === 3, 'unsupported two-paragraph editorial note');
   const h = element(parts[0], 'heading');
   attr(h, { '@_class': 'centered smallCaps' });
   const paragraphs = topic === 'codification'
-    ? [inline(element(parts[1], 'p'), true), citedEditorialParagraph(parts[2])]
+    ? [...(orderedActPairs ? parts.slice(1, -1).map(codificationActStatPairs) : [inline(element(parts[1], 'p'), true)]),
+      citedEditorialParagraph(parts.at(-1), orderedActPairs)]
     : parts.slice(1).map((p) => amendmentRuns(element(p, 'p'), 'amendments'));
   return { id: noteId, topic, publisherRole: null,
     heading: { level: 4, text: literal(h.children), strong: false }, paragraphs };
@@ -383,6 +413,104 @@ function multiEditorialPart(item: unknown, topic: 'codification' | 'amendments')
 function paragraphGroup(n: CandidateNote): ParagraphNote {
   const { paragraph, ...fields } = n;
   return { ...fields, paragraphs: paragraph === null ? [] : [paragraph] };
+}
+
+function isCodificationXmlText(value: string): boolean {
+  // for...of coalesces valid surrogate pairs; a lone surrogate remains
+  // in the excluded range U+D800–U+DFFF.
+  for (const character of value) {
+    const point = character.codePointAt(0)!;
+    if (point === 0x09 || point === 0x0a || point === 0x0d
+      || (point >= 0x20 && point <= 0xd7ff)
+      || (point >= 0xe000 && point <= 0xfffd)
+      || (point >= 0x10000 && point <= 0x10ffff)) continue;
+    return false;
+  }
+  return true;
+}
+
+/** A small detached-owner profile, deliberately independent of full-title caps.
+ * AST is inert preserve-order data from the source decoder, not an arbitrary JS object API.
+ */
+function boundEditorialCodification(detached: unknown): void {
+  let nodes = 0, total = 0;
+  function boundedText(v: unknown, limit: number) {
+    need(typeof v === 'string' && v.length <= limit && isCodificationXmlText(v),
+      'bounded Codification source text');
+    const width = Buffer.byteLength(v);
+    total += width;
+    need(width <= limit && total <= 64 * 1024, 'bounded Codification source text');
+  }
+  function visit(value: unknown, level: number): void {
+    need(++nodes <= 1024 && level <= 20, 'bounded Codification source tree');
+    const item = obj(value);
+    let keys = 0, role = false;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      need(++keys <= 2 && key.length <= 64, 'bounded Codification source tree');
+      if (key === ':@') {
+        const attrs = obj(item[key]);
+        let count = 0;
+        for (const k in attrs) {
+          if (!Object.hasOwn(attrs, k)) continue;
+          need(++count <= 16 && k.length <= 64, 'bounded Codification source attributes');
+          boundedText(attrs[k], k === '@_href' || k.endsWith(':href') ? 160 : 512);
+        }
+      } else {
+        need(!role, 'bounded Codification source tree');
+        role = true;
+        const children = item[key];
+        if (key === '#text') boundedText(children, 8192);
+        else {
+          need(Array.isArray(children) && children.length <= (level === 0 ? 64 : 128),
+            'bounded Codification source child roster');
+          for (const child of children) visit(child, level + 1);
+        }
+      }
+    }
+    need(role, 'bounded Codification source tree');
+  }
+  visit(detached, 0);
+}
+
+type EditorialCodificationWitness = Readonly<{
+  owner: string; identifier: string; wrapper: string; editorial: string; codification: string; projectionSha256: string;
+}>;
+
+/** Candidate-only structural codec for an already source-verified detached owner.
+ * The caller must hold publisher-member/edition and owner-placement evidence;
+ * a projection witness alone does not grant route, rendering, or release authority.
+ */
+export function projectOrderedEditorialCodificationNotes(
+  detachedOwner: unknown, proof: EditorialCodificationWitness,
+): ParagraphNotes {
+  const ids = [proof.owner, proof.wrapper, proof.editorial, proof.codification];
+  need(exactKeys(proof, ['owner', 'identifier', 'wrapper', 'editorial', 'codification', 'projectionSha256'])
+    && ids.every(value => typeof value === 'string' && ID.exec(value)?.[0] === value)
+    && new Set(ids).size === ids.length && typeof proof.projectionSha256 === 'string'
+    && DIGEST.exec(proof.projectionSha256)?.[0] === proof.projectionSha256
+    && typeof proof.identifier === 'string'
+    && /^\/us\/usc\/t[1-9][0-9]{0,2}\/s[1-9][0-9]{0,7}[a-z]?$/.exec(proof.identifier)?.[0] === proof.identifier,
+  'invalid independent editorial Codification Notes scope');
+  boundEditorialCodification(detachedOwner);
+  const owner = element(detachedOwner, 'section');
+  need(owner.attrs['@_id'] === proof.owner && owner.attrs['@_identifier'] === proof.identifier,
+    'independent editorial Codification owner differs');
+  need(!owner.children.some(child => Object.keys(obj(child)).some(key => key.endsWith(':notes'))),
+    'foreign editorial Codification Notes wrapper');
+  const wrapper = only(find(owner.children, 'notes'), 'editorial Codification Notes wrapper');
+  attr(wrapper, { '@_id': proof.wrapper, '@_type': 'uscNote' });
+  const blocks = structural(wrapper.children, true);
+  need(blocks.length === 2, 'unsupported editorial Codification Notes wrapper count');
+  const editorial = paragraphGroup(note(blocks[0], 'editorialNotes', true));
+  const codification = multiEditorialPart(blocks[1], 'codification', true);
+  need(editorial.id === proof.editorial && codification.id === proof.codification,
+    'independent editorial Codification note identities differ');
+  noSourceIdCollision([detachedOwner], ids);
+  const result = { wrapper: proof.wrapper, notes: [editorial, codification] };
+  need(digest(JSON.stringify(result)) === proof.projectionSha256,
+    'independent editorial Codification Notes projection differs');
+  return result;
 }
 
 function projectEditorialParagraphs(nodes: unknown[]): ParagraphNotes {
@@ -479,4 +607,72 @@ export function projectOrderedEditorialReferencesNotesChildren(nodes: unknown[])
   ];
   return { wrapper: wrapperId, notes: [editorial, { id: refId, topic: 'referencesInText',
     publisherRole: null, heading: { level: 4, text: literal(h.children), strong: false }, paragraph }] };
+}
+
+export type TwoReferenceNotesProfile = 'codification-two-usc-v1' | 'amendments-pllaw-usc-v1';
+
+function strictTwoReferenceParagraph(item: unknown, first: 'usc' | 'pl-law'): LiteralNoteRun[] {
+  const p = element(item, 'p');
+  attr(p, { '@_class': 'indent0', '@_style': '-uslm-lc:I21' });
+  need(p.children.length === 5, 'expected one original paragraph with two ordered references');
+  const readText = (raw: unknown[]): string => {
+    const v = literal(raw);
+    need([...v].some(ch => !' \t\r\n'.includes(ch)) && Buffer.byteLength(v) <= 1024,
+      'bounded authored two-reference Notes literal');
+    return v;
+  };
+  const prose = (item: unknown): LiteralNoteRun => ({ kind: 'text', text: readText([item]) });
+  function citation(raw: unknown, family: 'usc' | 'pl-law'): LiteralNoteRun {
+    const leaf = element(raw, 'ref');
+    const href = leaf.attrs['@_href'] ?? '';
+    attr(leaf, { '@_href': href });
+    const pattern = family === 'usc' ? /^\/us\/usc\/t[1-9][0-9]{0,2}\/s[1-9][0-9]{0,7}[a-z]?$/u
+      : /^\/us\/pl\/[1-9][0-9]{0,2}\/[1-9][0-9]{0,6}$/u;
+    need(pattern.exec(href)?.[0] === href, 'unsupported exact inert two-reference Notes locator');
+    return { kind: 'locator', locator: href, text: readText(leaf.children) };
+  }
+  return [prose(p.children[0]), citation(p.children[1], first), prose(p.children[2]),
+    citation(p.children[3], 'usc'), prose(p.children[4])];
+}
+
+/** Opt-in structural codec only. No owner, source custody, or renderer admission. */
+export function projectOrderedTwoReferenceNotesChildren(nodes: unknown[], profile: TwoReferenceNotesProfile): ParagraphNotes {
+  need(profile === 'codification-two-usc-v1' || profile === 'amendments-pllaw-usc-v1',
+    'unsupported ordered two-reference Notes profile');
+  need(Array.isArray(nodes) && nodes.length > 0 && nodes.length <= 64,
+    'bounded ordered two-reference Notes sibling count');
+  let original: unknown;
+  for (const child of nodes) {
+    const item = obj(child);
+    let count = 0;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      need(++count <= 2 && key.length <= 64, 'bounded ordered two-reference Notes sibling keys');
+      need(!key.endsWith(':notes'), 'foreign ordered two-reference Notes wrapper');
+      if (key === 'notes') {
+        need(original === undefined, 'expected unique original ordered two-reference Notes');
+        original = item;
+      }
+    }
+  }
+  need(original !== undefined, 'expected unique original ordered two-reference Notes');
+  boundEditorialCodification(original);
+  const wrapper = element(original, 'notes'), wrapperId = id(wrapper);
+  attr(wrapper, { '@_id': wrapperId, '@_type': 'uscNote' });
+  const groups = structural(wrapper.children, true);
+  need(groups.length === 2, 'unsupported ordered two-reference Notes wrapper count');
+  const editorial = paragraphGroup(note(groups[0], 'editorialNotes', true));
+  const topic = profile === 'codification-two-usc-v1' ? 'codification' : 'amendments';
+  const group = element(groups[1], 'note'), groupId = id(group);
+  attr(group, { '@_id': groupId, '@_topic': topic, '@_style': topic === 'codification' ? '-uslm-lc:I76' : '-uslm-lc:I74' });
+  const parts = structural(group.children, true);
+  need(parts.length === 2, 'unsupported ordered two-reference Notes group count');
+  const h = element(parts[0], 'heading');
+  attr(h, { '@_class': 'centered smallCaps' });
+  const ids = [wrapperId, editorial.id, groupId];
+  need(ids.every(x => ID.exec(x)?.[0] === x) && new Set(ids).size === ids.length,
+    'duplicate or malformed ordered two-reference Notes identity');
+  const paragraph = strictTwoReferenceParagraph(parts[1], topic === 'codification' ? 'usc' : 'pl-law');
+  return { wrapper: wrapperId, notes: [editorial, { id: groupId, topic, publisherRole: null,
+    heading: { level: 4, text: literal(h.children), strong: false }, paragraphs: [paragraph] }] };
 }

@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ok, err, type Result } from '@civic-source/types';
-import { trackedBuildGit } from '../../apps/web/src/lib/tracked-build-git.js';
+import { trackedBuildGit, trackedLocalBuildGit } from '../../apps/web/src/lib/tracked-build-git.js';
 
-function trustedTrackerHead(tracker: string): { root: string; head: string } {
+function trustedTrackerHead(tracker: string, readGit: typeof trackedBuildGit): { root: string; head: string } {
   const root = realpathSync(tracker);
-  if (trackedBuildGit(root, ['rev-parse', '--show-toplevel']).trim() !== root) {
+  if (readGit(root, ['rev-parse', '--show-toplevel']).trim() !== root) {
     throw new Error('Trusted tracker checkout required');
   }
-  const head = trackedBuildGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  const head = readGit(root, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
   if (!/^[a-f0-9]{40}$/.test(head)) throw new Error('Trusted tracker commit required');
   return { root, head };
 }
@@ -77,8 +77,8 @@ function completeStatement(candidate: Candidate, trusted: Policy): string {
   }) + '\n';
 }
 
-function actualTitles(data: string, candidate: Candidate): string[] {
-  const ids = trackedBuildGit(data, ['ls-tree', `${candidate.commitSha}:statutes`]).trim().split('\n');
+function actualTitles(data: string, candidate: Candidate, readGit: typeof trackedBuildGit): string[] {
+  const ids = readGit(data, ['ls-tree', `${candidate.commitSha}:statutes`]).trim().split('\n');
   return ids.map(row => {
     const name = /^040000 tree [a-f0-9]{40}\ttitle-([1-9][0-9]*[a-z]?)$/.exec(row)?.[1];
     if (!name) throw new Error('Unexpected entry in candidate statute title tree');
@@ -86,15 +86,15 @@ function actualTitles(data: string, candidate: Candidate): string[] {
   }).sort();
 }
 
-function checkRecordedEvidence(tracker: string, data: string, candidate: Candidate): Admission {
-  const { root, head } = trustedTrackerHead(tracker);
+function checkRecordedEvidence(tracker: string, data: string, candidate: Candidate, readGit: typeof trackedBuildGit): Admission {
+  const { root, head } = trustedTrackerHead(tracker, readGit);
   const prefix = `${head}:data/source-admission/${candidate.tagName}`;
-  const trusted = policy(trackedBuildGit(root, ['cat-file', 'blob', `${prefix}.policy.json`]));
+  const trusted = policy(readGit(root, ['cat-file', 'blob', `${prefix}.policy.json`]));
   if (trusted.release !== candidate.tagName) throw new Error('Source coverage policy does not match candidate release');
-  if (actualTitles(data, candidate).join(',') !== trusted.titles.map(row => row.title).sort().join(',')) {
+  if (actualTitles(data, candidate, readGit).join(',') !== trusted.titles.map(row => row.title).sort().join(',')) {
     throw new Error('Candidate statute tree does not cover exactly the reviewed publisher titles');
   }
-  const evidence = trackedBuildGit(root, ['cat-file', 'blob', `${prefix}.evidence.json`]);
+  const evidence = readGit(root, ['cat-file', 'blob', `${prefix}.evidence.json`]);
   if (evidence !== completeStatement(candidate, trusted)
       || createHash('sha256').update(evidence).digest('hex') !== trusted.evidenceSha256) {
     throw new Error('Source evidence does not match the complete release, exact candidate and reviewed digest');
@@ -103,14 +103,17 @@ function checkRecordedEvidence(tracker: string, data: string, candidate: Candida
 }
 
 /** Source-to-data admission only. Final-render readback and package acceptance are separate gates. */
-export function checkedSourceRelease(tracker: string, data: string, candidate: Candidate): Result<Admission> {
+export function checkedSourceRelease(tracker: string, data: string, candidate: Candidate,
+  options?: Readonly<{ localObjectsOnly: true }>,
+): Result<Admission> {
+  const readGit = options?.localObjectsOnly === true ? trackedLocalBuildGit : trackedBuildGit;
   try {
     if (!TAG.test(candidate.tagName) || !GIT.test(candidate.commitSha) || !GIT.test(candidate.treeSha)
-        || trackedBuildGit(data, ['rev-parse', '--verify', `${candidate.commitSha}^{commit}`]).trim() !== candidate.commitSha
-        || trackedBuildGit(data, ['rev-parse', '--verify', `${candidate.commitSha}^{tree}`]).trim() !== candidate.treeSha) {
+        || readGit(data, ['rev-parse', '--verify', `${candidate.commitSha}^{commit}`]).trim() !== candidate.commitSha
+        || readGit(data, ['rev-parse', '--verify', `${candidate.commitSha}^{tree}`]).trim() !== candidate.treeSha) {
       throw new Error('Source admission requires the exact resolved release commit and tree');
     }
-    return ok(checkRecordedEvidence(tracker, data, candidate));
+    return ok(checkRecordedEvidence(tracker, data, candidate, readGit));
   } catch (error: unknown) {
     return err(new Error('Source admission refused the release candidate', { cause: error }));
   }

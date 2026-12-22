@@ -10,6 +10,7 @@ import tarfile
 
 from mixed_native_tar_verifier import (
     ASSET_CAP, HTML_CAP, TAR_CAP, bind_prior_reports, manifest, verify_mixed_candidate_tar,
+    _bind_scoped_mixed_candidate, read_scoped_mixed_candidate_tar,
 )
 
 HEADER_CAP = 16 * 1024
@@ -53,6 +54,34 @@ def compose_candidate_tar(archive, *, html, asset_packet, receipt_raw, expected_
          "HTML snapshot changed after physical checks")
     need(sum(map(len,html.values())) <= HTML_CAP, "HTML aggregate cap")
     leaves = {**html, **read_packet(asset_packet, receipt["assets"])}
+    def checked(temp_path):
+        return verify_mixed_candidate_tar(temp_path, receipt_raw=receipt_raw,
+            expected_receipt_sha256=expected_receipt_sha256, physical_raw=physical_raw,
+            expected_physical_sha256=expected_physical_sha256, native_raw=native_raw,
+            expected_native_sha256=expected_native_sha256, expected_asset_packet=asset_packet)
+
+    return _compose_checked_candidate_tar(archive, leaves, checked)
+
+
+def compose_scoped_candidate_tar(archive, *, html, asset_packet, plan_raw, expected_plan_sha256,
+                                  native_raw, expected_native_sha256, expected_asset_packet_sha256):
+    """Opt-in private ordinary chapter composition from separately pinned prior witnesses."""
+    proof = dict(plan_raw=plan_raw,expected_plan_sha256=expected_plan_sha256,native_raw=native_raw,
+                 expected_native_sha256=expected_native_sha256,asset_packet=asset_packet,
+                 expected_asset_packet_sha256=expected_asset_packet_sha256)
+    pages,assets,_ = _bind_scoped_mixed_candidate(**proof)
+    need(type(html) is dict and html.keys() == pages.keys(), "wrong scoped HTML snapshot roster")
+    need(all(type(raw) is bytes and len(raw)==pages[path]["bytes"] and hashlib.sha256(raw).hexdigest()==pages[path]["sha256"]
+             for path,raw in html.items()), "scoped HTML changed after physical checks")
+    leaves = {**html, **read_packet(asset_packet, assets)}
+
+    def checked(temp_path):
+        return read_scoped_mixed_candidate_tar(temp_path, **proof)[0]
+
+    return _compose_checked_candidate_tar(archive, leaves, checked)
+
+
+def _compose_checked_candidate_tar(archive, leaves, checked):
     parents = {str(parent) for leaf in leaves for parent in PurePosixPath(leaf).parents}
     # Closed inputs allow no extended-name records. Account for entry headers,
     # data padding, two terminator blocks, and standard GNU TAR record padding.
@@ -82,10 +111,7 @@ def compose_candidate_tar(archive, *, html, asset_packet, receipt_raw, expected_
         os.fsync(fd)
         before = os.fstat(fd)
         temp_path = Path(f"/proc/self/fd/{parent}") / temp
-        result = verify_mixed_candidate_tar(temp_path, receipt_raw=receipt_raw,
-            expected_receipt_sha256=expected_receipt_sha256, physical_raw=physical_raw,
-            expected_physical_sha256=expected_physical_sha256, native_raw=native_raw,
-            expected_native_sha256=expected_native_sha256)
+        result = checked(temp_path)
 
         def proof(st):
             return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_ctime_ns, st.st_mtime_ns

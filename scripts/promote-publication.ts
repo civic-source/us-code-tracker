@@ -30,6 +30,8 @@ import {
 } from '@civic-source/types';
 
 import { checkAnnotationCollection } from './lib/annotation-collection-admission.js';
+import { checkedSourceRelease } from './lib/source-release-admission.js';
+import { trackedLocalBuildGit } from '../apps/web/src/lib/tracked-build-git.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -769,9 +771,11 @@ export async function rollbackToPredecessorPublication(options: {
 // --- CLI Entry Point ---
 
 async function main() {
-  const { values } = parseArgs({
+  const { values, tokens } = parseArgs({
+    tokens: true,
     options: {
-      action: { type: 'string', default: 'promote' }, // promote | verify | rollback
+      action: { type: 'string', default: 'promote' },
+      release: { type: 'string' },
       'tracker-repo': { type: 'string', default: '.' },
       'data-repo': { type: 'string', default: 'apps/web/content-data' },
       ref: { type: 'string', default: 'HEAD' },
@@ -784,6 +788,52 @@ async function main() {
   const trackerRepoPath = values['tracker-repo'] ?? '.';
   const dataRepoPath = values['data-repo'] ?? 'apps/web/content-data';
 
+  const optionTokens = tokens.filter(token => token.kind === 'option');
+  const assessmentRequested = optionTokens.some(token => token.name === 'action' && token.value === 'assess-source');
+  if (assessmentRequested) {
+    const names = optionTokens.map(token => token.name);
+    const distinct = new Set<string>(names);
+    if (action !== 'assess-source' || distinct.size !== names.length
+        || !['action', 'release', 'ref'].every(name => distinct.has(name))) {
+      console.error('Source assessment requires exactly one action, release and ref, with no repeated options');
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (values.release !== undefined && action !== 'assess-source') {
+    console.error('--release is only supported with assess-source');
+    process.exitCode = 1;
+    return;
+  }
+  if (action === 'assess-source') {
+    const tagName = values.release ?? '';
+    const commitSha = values.ref ?? '';
+    if (tagName.length > 64 || tagName !== tagName.trim() || commitSha !== commitSha.trim()
+        || !/^pl-[1-9][0-9]*-[1-9][0-9]*(?:not[1-9][0-9]*)*$/.test(tagName)
+        || !/^[0-9a-f]{40}$/.test(commitSha) || values.receipt !== undefined || values['expected-sha'] !== undefined) {
+      console.error('Source assessment requires --release with a canonical pl-* id and --ref with an exact commit SHA');
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      // Never infer an edition from a nearest tag, worktree, import state, or caller-created receipt.
+      const treeSha = trackedLocalBuildGit(dataRepoPath,
+        ['rev-parse', '--verify', '--end-of-options', `${commitSha}^{tree}`]).trim();
+      // The policy is relative to reviewed local Tracker HEAD, not release authorization.
+      const result = checkedSourceRelease(trackerRepoPath, dataRepoPath, { commitSha, treeSha, tagName },
+        { localObjectsOnly: true });
+      if (result.ok) {
+        console.log(JSON.stringify({ kind: result.value.kind, release: tagName, commitSha, treeSha,
+          evidenceSha256: result.value.evidenceSha256, publicationAuthorized: false }));
+        return;
+      }
+    } catch {
+      // Do not emit filesystem details or object contents.
+    }
+    console.error('Source assessment refused the exact release candidate');
+    process.exitCode = 1;
+    return;
+  }
   if (action === 'promote') {
     const res = await promoteValidatedDataCandidate({
       trackerRepoPath,
@@ -821,7 +871,7 @@ async function main() {
     }
     console.log(`Rolled back to predecessor publication: ${res.value.publicationId} (${res.value.acceptedDataCommitSha})`);
   } else {
-    console.error(`Unknown action '${action}'. Expected promote | verify | rollback.`);
+    console.error(`Unknown action '${action}'. Expected assess-source | promote | verify | rollback.`);
     process.exit(1);
   }
 }
