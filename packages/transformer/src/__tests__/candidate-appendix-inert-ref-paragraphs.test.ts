@@ -95,3 +95,22 @@ test('same-count source roles, namespace, and exact leading separator cannot be 
     expect(()=>project(wrong,{...pin,receiptSha256:sha(wrong)})).toThrow(/Wrong Appendix (?:ref paragraph|inert native ref)/);
   }
 });
+
+test('supports publisher edition exclusions without rewriting the edition or changing projection',()=>{
+  // The receipt does not carry an edition. These validate only the separately
+  // supplied pin grammar, not the old sample's provenance in another edition.
+  const {raw,pin}=exact();
+  const legacy=project(raw,pin);
+  for(const edition of ['Online@119-162not155','Online@119-162not154and155','Online@119-162not162','Online@119-99999not1and99999'] as const) {
+    expect(project(raw,{...pin,edition})).toEqual(legacy);
+  }
+  for(const edition of [
+    'Online@119-162not','Online@119-162not0155','Online@119-162not155and',
+    'Online@119-162and155','Online@119-162not155and0154','Online@119-162not155\n',
+    'Online@119-162not155,154','Online@119-162 not155',' Online@119-162',undefined,null,
+    'Online@119-162not155and155','Online@119-162not155and154','Online@119-162not163',
+    'Online@119-162not9999999999999','Online@119-100000','Online@119-99999not1and100000',
+  ]) {
+    expect(()=>project(raw,{...pin,edition:edition as typeof pin.edition})).toThrow('Unbound Appendix ref receipt');
+  }
+});
