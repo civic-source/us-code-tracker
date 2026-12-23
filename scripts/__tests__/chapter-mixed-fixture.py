@@ -160,6 +160,26 @@ def public_ch4_container(g, mode, raw, frame=b""):
         own = envelope["grants"].get(r)
         g["check_chapter_output"](html, r, caps, paired_grant=own, check_credit=own is not None,
                                   require_no_search_body=True)
+    # Change only the §402 Credit locator's attribute value (not its display).
+    # The three positive pages already passed exact whole-page pins. Send the
+    # mutation directly to the semantic checker so a raw hash cannot mask it.
+    import re
+
+    route = paths[1]
+    locator = b"/us/pl/117/90/s2/a"
+    token = rb"(?<=\s)data-source-locator=(?P<quote>[\"']?)" + re.escape(locator) + rb"(?P=quote)(?=[\s>])"
+    altered, replacements = re.subn(
+        token, lambda match: match[0].replace(locator, b"/us/pl/117/90/s2/b"), pages[route].encode())
+    if replacements != 1:
+        raise ValueError("expected one exact Section 402 Credit locator attribute")
+    try:
+        g["check_chapter_output"](altered, route, caps, paired_grant=envelope["grants"][route],
+                                  check_credit=True, require_no_search_body=True)
+    except g["Refused"] as exc:
+        if str(exc) != "physical source Credit tree differs":
+            raise
+    else:
+        raise ValueError("Section 402 same-visible Credit locator unexpectedly admitted")
     return "three private Chapter 4 Container pages; four exact route refusals; no release"
 
 if len(sys.argv) == 4 and sys.argv[2] in ("--public-ch4-container-inputs", "--public-ch4-container-readback"):
