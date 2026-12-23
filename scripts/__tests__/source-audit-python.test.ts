@@ -134,3 +134,14 @@ it('checks the bounded Title 9 remainder without publication', () => {
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 25_000);
+
+it('checks one-use restored-member registry transactions without opening source', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_restored_member_registry.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
