@@ -132,6 +132,71 @@ pnpm exec vitest run scripts/__tests__/source-audit-python.test.ts \
   scripts/__tests__/regular-native-notes-observation.test.ts
 ```
 
+
+### Opt-in structural Notes AST
+
+`scripts/python/neutral_notes_ast_oracle.py::issue_retained_neutral_notes_ast_plan`
+adds a separate, bounded source-structure evidence profile for selected direct
+chapter sections. It requires independently pinned complete roster, exact
+selection, owner-frame scope and publisher ownership inventory; the independent
+retained reader checks width, CRC, SHA-256 and EOF. The oracle emits the canonical
+AST model size and digest, not Notes prose. A separate candidate implementation
+must match the independent model; a matching digest is not legal-role or
+publication authority.
+
+The versioned AST preserves native note identity, exact topic and style as inert
+metadata, explicit source role, heading content, ordered paragraphs, literal text,
+date attributes, inert source locator attributes, and structural whitespace.
+Topics are not inferred from their words or treated as an exhaustive vocabulary.
+Locator values are not resolved or converted into links. Unknown nodes,
+attributes or unsupported structures remain held; the profile does not flatten
+or silently drop them. Existing single-paragraph and other Notes model wires
+are unchanged. The opt-in AST has no default importer, public route, search or publishing
+caller. It does not establish operative text, source Credit, source role or a
+public reader. A separate private ContentNodes adapter described below accepts
+only an externally matched AST; it does not change those boundaries.
+
+The source-free regression suite uses invented Notes with independent literal
+expected AST bytes, including multi-paragraph shape, unknown topic and opaque
+locator preservation, same-visible metadata mutations, exact roster/scope
+bindings and authenticated EOF. Normal and optimized Python verification run via
+`scripts/__tests__/source-audit-python.test.ts`.
+
+### Private matched AST to physical Notes DOM
+
+`packages/transformer/src/private-neutral-notes-content.ts` accepts the
+canonical AST only with independently issued model size, SHA-256, and exact
+member/edition/owner/frame/scope/slot binding. It maps the structural heading
+and ordered paragraphs to a fixed set of ContentNodes tags. Native note IDs
+are inert data attributes for attachment checks; topics, styles and roles do
+not generate labels or CSS classes. Ref attributes become escaped inert
+`data-source-locator` values, never links, resolvers or anchors. Date display
+and ISO values are both retained. No default renderer or publication caller
+uses this adapter.
+
+`scripts/python/neutral_notes_dom_witness.py` independently maps the exact
+externally pinned AST to a closed private parsed HTML tree. It verifies all
+selected Notes headings, ordering, native note identities, paragraph
+boundaries, literal text and date/ref attributes. The witness requires a
+single noindex/nofollow document without navigation or active content.
+Its receipt establishes only private Notes DOM equality, not operative text,
+Credit, full-body or route/search/release qualification.
+
+The normal test suite executes an invented one-route static Astro fixture
+using the existing ContentNodes component and bounded static-fixture host.
+The independent Python literal fixture has two identical displayed headings
+in distinct ordered groups, with distinct note IDs and payloads; the positive
+preserves both. Same-visible date or locator changes, removal of a duplicate
+heading's group, paragraph merging and an active link all reject. Python
+normal and optimized unit controls also check swapped groups, wrong
+attachment, exact external model pins and escaping. This exercises code
+under the normal frozen-lock verification pipeline; it is not publisher
+source or deployment evidence.
+
+```bash
+pnpm exec vitest run scripts/__tests__/private-neutral-notes-dom.test.ts
+```
+
 ## Build troubleshooting
 
 On GitHub Actions, the normal site build emits best-effort
