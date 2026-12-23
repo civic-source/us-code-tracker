@@ -238,3 +238,22 @@ it('checks retained chapter frame-pins and exact scope joins on invented inputs'
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 25_000);
+
+it('checks private derived collector alias and zero-dependency guards on invented files', () => {
+  // The full managed ready-before-Node fixture is an independent opt-in gate.
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode,
+      resolve('scripts/python/private_derived_collector_invented.py'),
+      '--collector', resolve('scripts/python/private_derived_collector.py'),
+      '--collector-sha', '69e844aba50b1f95feafa4b4082fcfe1968c7181313fef36792aa4fc354898da',
+      '--alias-tests-only'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(result.stdout.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      { case: 'approved-alias-chain', positive: 1, refused: 11 },
+      { case: 'exact-approved-zero-dependency', positive: 1, refused: 6 },
+    ]);
+  }
+}, 25_000);
