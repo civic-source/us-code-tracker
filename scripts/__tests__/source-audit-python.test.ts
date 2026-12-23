@@ -257,3 +257,17 @@ it('checks private derived collector alias and zero-dependency guards on invente
     ]);
   }
 }, 25_000);
+
+it('checks bounded private Notes eight-route output custody on invented files', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_eight_route_output_adapter.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 4 tests\b/);
+  }
+}, 25_000);
