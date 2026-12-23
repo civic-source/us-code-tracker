@@ -366,3 +366,50 @@ test('matches the inline reference and date classless quote without an outside d
  for(const quoteFault of ['locator','whitespace-tail','tail'])
   assert.equal(run(...make({quoteProfile:'inline-only',quoteFault})).rows[1].lanes.notes,'held',quoteFault);
 });
+
+test('explicit generic neutral Notes ABI compares independently literal canonical AST and leaves legacy lanes unchanged',()=>{
+ const inventoryRaw=sorted(fullInventory)+'\n',scopesRaw=sorted(externalScopes)+'\n';
+ const control={inventoryRaw,inventoryPin:H(inventoryRaw),scopesRaw,scopesPin:H(scopesRaw)};
+ const [scope,scopeSha256]=externalScopes.scopes[0];
+ const wRaw=sorted(witness);
+ // Independent literal generic AST for the invented row 0. No candidate projector used to issue the pin.
+ const model={schema:'usct.private-neutral-notes-ast/v1',member:p.member,edition:p.edition,memberSha256:p.memberSha256,
+   owner:p.rows[0].owner,identifier:p.rows[0].identifier,ownerOrdinal:0,frameSha256:p.rows[0].frameSha256,
+   scopeSha256,wrapperSlot:1,wrapper:{id:id(200),type:'uscNote',leadingWhitespace:'',followingWhitespace:'',notes:[
+    {id:id(30),topic:'derivation',style:'-uslm-lc:I74',role:null,leadingWhitespace:'',followingWhitespace:'',
+     heading:{class:'centered smallCaps',body:{kind:'text',text:'Opaque authored heading'},leadingWhitespace:'',innerTrailingWhitespace:'',followingWhitespace:''},
+     paragraphs:[{class:'indent0',style:'-uslm-lc:I21',atoms:[
+      {kind:'ref',locator:'/us/act/2024-02-29/ch1/s2',text:'same visible'},
+      {kind:'text',text:', '},{kind:'ref',locator:'/us/stat/5/6',text:'same visible'},{kind:'text',text:'.'}
+     ],followingWhitespace:''}]}
+   ]}};
+ const raw=sorted(model),modelBytes=Buffer.byteLength(raw);
+ assert.equal(scope.frameSha256,model.frameSha256);
+ const runGeneric=(opts={})=>{
+  const want={...er[0],readerNotes:{abi:'generic-neutral-notes-ast-v1',scopeSha256,scopeFileSha256:control.scopesPin,
+       inventorySha256:control.inventoryPin,modelBytes,...opts.meta},
+       lanes:{...er[0].lanes,notes:{...er[0].lanes.notes,value:opts.value??H(raw)}}};
+  const e=W({schema:'usct.private-title-profile-survey-expectation/v1',...bindSurvey,rows:[want]});
+  const o=W({schema:'usct.private-title-profile-survey-observation/v1',...bindSurvey,rows:opts.noObservation?[]:[ar[0]]});
+  return survey(wRaw,H(wRaw),rr,cr,H(cr),e,H(e),o,H(o),control);
+ };
+ const good=runGeneric();
+ assert.equal(good.rows[0].notesProfile,'generic-neutral-notes-ast-v1');
+ assert.equal(good.rows[0].lanes.notes,'matched');
+ assert.equal(good.rows[0].lanes.operative,'matched');
+ assert.equal(good.rows[1].lanes.notes,'not-examined');
+ assert.equal(good.rows.length,p.rows.length);
+ for(const k of ['censusAuthority','roleAuthority','routeAuthority','searchAuthority','releaseEligible','stageEligible'])assert.equal(good[k],false);
+ assert.equal(runGeneric({meta:{modelBytes:modelBytes+1}}).rows[0].lanes.notes,'held');
+ assert.equal(runGeneric({value:'1'.repeat(64)}).rows[0].lanes.notes,'held');
+ // A legacy model digest cannot become a successful fallback for an explicit generic ABI.
+ assert.equal(runGeneric({value:H(W(exactHistorical[0]))}).rows[0].lanes.notes,'held');
+ assert.equal(runGeneric({noObservation:true}).rows[0].lanes.notes,'held');
+ assert.throws(()=>runGeneric({meta:{scopeSha256:externalScopes.scopes[1][1]}}));
+ assert.throws(()=>runGeneric({meta:{scopeFileSha256:'1'.repeat(64)}}));
+ assert.throws(()=>runGeneric({meta:{inventorySha256:'1'.repeat(64)}}));
+ assert.throws(()=>runGeneric({meta:{modelBytes:0}}));
+ assert.throws(()=>runGeneric({meta:{abi:'unknown-generic'}}));
+ // Existing legacy scoped reader remains independently literal and matched.
+ assert.equal(scopedGo().rows[0].lanes.notes,'matched');
+});
