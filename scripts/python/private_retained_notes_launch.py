@@ -51,6 +51,14 @@ FRAME_SCHEMA="usct.private-retained-frame-pins-control/v1"
 FRAME_CAPS={"selection.json":8192,"roster.ndjson":MAX_ROSTER,"census.json":4096,
             "coordinate-witness.json":2*1024*1024}
 FRAME_RECEIPT="usct.private-retained-frame-pins-receipt/v1"
+FRAME_HOLD_PHASES=frozenset(("pre-source","source-custody","oracle-plan-or-roster","reader-custody",
+    "source-read","tree-or-roster","selected-frame","reader-final-custody","reader-returned","source-final-custody",
+    "scope-bridge","prewrite","output-write"))
+
+def frame_hold(control_sha,attempt,phase):
+    need(phase in FRAME_HOLD_PHASES)
+    return wire(dict(schema="usct.private-retained-frame-pins-held/v1",mode="frame-pins",
+        controlSha256=control_sha,attemptSha256=sha(attempt),phase=phase,candidateOnly=True,**FLAGS))
 
 
 def frame_inputs(fd,c,a):
@@ -97,20 +105,44 @@ def frame_worker(c,a,control_sha):
         snapshots,kw,p,rows=frame_inputs(stage,c,a)
         attempt=frame_attempt(control_sha)
         state={"attempt.json":(attempt,exclusive(out,"attempt.json",attempt))}
-        raw=run_frame_pins(source=c["source"],approved_owners=a["owners"],**kw)
-        report,ordered=frame_output(raw,p,rows,kw)
-        receipt=wire(frame_receipt(control_sha,p,attempt,raw,report,ordered))
-        need(len(receipt)<=CAP)
-        def check():
-            dir_stable(stage,c["inputs"]);dir_stable(out,c["output"])
-            source_stable(c["source"],p["memberBytes"])
-            need(read_inputs(stage,c["files"],FRAME_CAPS)==snapshots and set(os.listdir(out))==set(state)
-                 and all(leaf(out,n,len(v[0]))==v for n,v in state.items()))
-        check()
-        state["scopes.json"]=(raw,exclusive(out,"scopes.json",raw))
-        check()
-        state["receipt.json"]=(receipt,exclusive(out,"receipt.json",receipt))
-        check()
+        phase="pre-source"
+        def progress(value):
+            nonlocal phase
+            need(value in FRAME_HOLD_PHASES)
+            phase=value
+        try:
+            raw=run_frame_pins(source=c["source"],approved_owners=a["owners"],**kw,_progress=progress)
+            progress("scope-bridge")
+            report,ordered=frame_output(raw,p,rows,kw)
+            receipt=wire(frame_receipt(control_sha,p,attempt,raw,report,ordered))
+            need(len(receipt)<=CAP)
+            def check():
+                dir_stable(stage,c["inputs"]);dir_stable(out,c["output"])
+                source_stable(c["source"],p["memberBytes"])
+                need(read_inputs(stage,c["files"],FRAME_CAPS)==snapshots and set(os.listdir(out))==set(state)
+                     and all(leaf(out,n,len(v[0]))==v for n,v in state.items()))
+            progress("prewrite")
+            check()
+            progress("output-write")
+            state["scopes.json"]=(raw,exclusive(out,"scopes.json",raw))
+            check()
+            state["receipt.json"]=(receipt,exclusive(out,"receipt.json",receipt))
+            check()
+        except Exception:
+            # Diagnostic only when positively owned attempt remains sole leaf.
+            # A late/foreign/partial output is still an unqualified hold.
+            try:
+                dir_stable(out,c["output"])
+                need(set(os.listdir(out))=={"attempt.json"} and
+                     leaf(out,"attempt.json",len(attempt))==state["attempt.json"])
+                held=frame_hold(control_sha,attempt,phase)
+                need(len(held)<=CAP)
+                ss=exclusive(out,"held.json",held)
+                need(leaf(out,"held.json",len(held))==(held,ss))
+            except Exception:
+                pass
+            raise
+
 
 
 def scope_join(control_raw, control_sha, approval_raw, approval_sha):
