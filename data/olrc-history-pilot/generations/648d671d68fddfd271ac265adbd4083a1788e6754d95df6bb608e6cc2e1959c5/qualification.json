@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "usct.reviewed-history-materializations/v1",
+  "records": [
+    {
+      "provisionVersionId": "pv-olrc-pilot-bee204f9f4d20a37c9f83b1e9ae0f7a8c8a04ffcb61b1a24594fad180d88fd04",
+      "recordSha256": "54536967f531040738b9e6be72f3b3669f18214d550d880d701ff54c0b99ede4",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-73",
+        "archiveSha256": "449d340683089579811836942bee64f44ac58497f647d54f8aac092dfad1a358",
+        "memberName": "usc18.xml",
+        "memberSha256": "a99ccb727aa6a036482000e3b76789110b67e1a60529d7bc270e7e86ed416ac2",
+        "sectionIdentifier": "/us/usc/t18/s1001",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "41e14af891ce76c4760e0532b9def00a58b11209eb64567dde01971ba6bb7ca2",
+        "htmlSha256": "71df7acde8f7558c89b2761b8779a3947102be6c055b891d7e7ea6d0fad3cb10",
+        "witnessSha256": "c622e37fcb24960dadb8e807ccd4118559e0632097ac0cf962a1aa9ece948d13",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    },
+    {
+      "provisionVersionId": "pv-olrc-pilot-59ef90f071ca3fb7b2be625d72e0860a5ce8464f1fad7b394618805272366261",
+      "recordSha256": "eda50d564413337ea9825c4976d65b0bce9cf93c30afa96c66cc573c04d0c193",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-73",
+        "archiveSha256": "449d340683089579811836942bee64f44ac58497f647d54f8aac092dfad1a358",
+        "memberName": "usc18.xml",
+        "memberSha256": "a99ccb727aa6a036482000e3b76789110b67e1a60529d7bc270e7e86ed416ac2",
+        "sectionIdentifier": "/us/usc/t18/s111",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "b47a76677cdf3891ccf6f5332499bce9fb6fbac010b2df20fabd73a890926c06",
+        "htmlSha256": "5899115a86e5ec816266d0c8c4bd352f4a3834d6e13a8d93f2d937ca7b89b960",
+        "witnessSha256": "cece15179d7066e14127926d58395fbdc7e4369ff48a167676ed8f5591301dfa",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    },
+    {
+      "provisionVersionId": "pv-olrc-pilot-18160ef78289edfc851031977b4e5768083805698efd63a02955ad5edbbe3da8",
+      "recordSha256": "ade4b5029afaaf9603281218de28636be6005a4b8f3e3f74831764df6eb11232",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-73",
+        "archiveSha256": "449d340683089579811836942bee64f44ac58497f647d54f8aac092dfad1a358",
+        "memberName": "usc18.xml",
+        "memberSha256": "a99ccb727aa6a036482000e3b76789110b67e1a60529d7bc270e7e86ed416ac2",
+        "sectionIdentifier": "/us/usc/t18/s1114",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "7ea3994c45883b3f974eb1dd5cb9edf60c73df208fac29b19bb8de0af1c8dfc9",
+        "htmlSha256": "421ab110acdffc173cd9edfa934858a89da017f07475b8048f60f0b318bb203a",
+        "witnessSha256": "05c3d09eeb782ef5dca75b922975819a242fd12204a06f02177e646da05ea851",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    },
+    {
+      "provisionVersionId": "pv-olrc-pilot-087702997fa81c2b3ebf3c037ee57ae094df94d152d4693b916d877b1a2b3055",
+      "recordSha256": "5964ec6a8e511d960311f52114eb6839523224c67acf47fbb366e4dc376412c6",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-142",
+        "archiveSha256": "14d9cf0ecaeb557246546fb837d2fa2e0871ae0d73e27ab8ea954d0f1de57836",
+        "memberName": "usc18.xml",
+        "memberSha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2",
+        "sectionIdentifier": "/us/usc/t18/s1001",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "41e14af891ce76c4760e0532b9def00a58b11209eb64567dde01971ba6bb7ca2",
+        "htmlSha256": "71df7acde8f7558c89b2761b8779a3947102be6c055b891d7e7ea6d0fad3cb10",
+        "witnessSha256": "ba5552bac38e20ab28e78d1ed56924dee75fd71f59d842fa3c40479634ff53fd",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    },
+    {
+      "provisionVersionId": "pv-olrc-pilot-da056f5c1c44d3c55395c91010188598b1e09e5fe1ca1efe591c642bc86a61a1",
+      "recordSha256": "259f3e573063859fc6c5b70b778fe0ec17565cef2e64120445ae5df3b2e29313",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-142",
+        "archiveSha256": "14d9cf0ecaeb557246546fb837d2fa2e0871ae0d73e27ab8ea954d0f1de57836",
+        "memberName": "usc18.xml",
+        "memberSha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2",
+        "sectionIdentifier": "/us/usc/t18/s111",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "b47a76677cdf3891ccf6f5332499bce9fb6fbac010b2df20fabd73a890926c06",
+        "htmlSha256": "5899115a86e5ec816266d0c8c4bd352f4a3834d6e13a8d93f2d937ca7b89b960",
+        "witnessSha256": "c9ebeb910c4b5dcd5d26412a3205a592139a622895c14eb5cf23ab007d5b9512",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    },
+    {
+      "provisionVersionId": "pv-olrc-pilot-b5294da397b0f1fb1b41909b456e01af79f713afe63ebafeee8f95d26a0d5ed9",
+      "recordSha256": "c2ae5d91d73f7ceef077b3e2536256856471fb94c9262240e751010b28b2f579",
+      "sourceQualification": {
+        "schemaVersion": "usct.historical-source-qualification/v1",
+        "releaseId": "pl-119-142",
+        "archiveSha256": "14d9cf0ecaeb557246546fb837d2fa2e0871ae0d73e27ab8ea954d0f1de57836",
+        "memberName": "usc18.xml",
+        "memberSha256": "d7cee2875371e43ada68ec936bc43fe5e8be62b86fa8175cabd8c80c261232c2",
+        "sectionIdentifier": "/us/usc/t18/s1114",
+        "recipeSha256": "648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5",
+        "markdownSha256": "7ea3994c45883b3f974eb1dd5cb9edf60c73df208fac29b19bb8de0af1c8dfc9",
+        "htmlSha256": "421ab110acdffc173cd9edfa934858a89da017f07475b8048f60f0b318bb203a",
+        "witnessSha256": "220f7bdbb6f5569010ad3a0adfce39fa3c69bb59c3c5d1aea19a4998610e7b42",
+        "scope": "text-lanes-and-list-placement-v1"
+      }
+    }
+  ]
+}

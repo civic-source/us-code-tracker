@@ -90,7 +90,7 @@ async function activeReaderWitness(directory: string, version: HistoricalVersion
 }
 
 describe('actual static historical reader templates', () => {
-  it('builds eighteen immutable generation pages and six explicit active aliases with source witnesses', async () => {
+  it('builds twenty-four immutable generation pages and six explicit active aliases with source witnesses', async () => {
     await mkdir(join(process.cwd(), '.workbench'), { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), '.workbench/historical-reader-'));
     try {
@@ -108,27 +108,39 @@ describe('actual static historical reader templates', () => {
       expect(JSON.parse(raw.slice(offset))).toMatchObject({ url: '/current/', content: 'Current-only sentinel.' });
       const versions = await readReviewedHistoricalVersions();
       const active = await readActiveHistoricalVersions();
-      expect(versions).toHaveLength(18); expect(active).toHaveLength(6);
+      expect(versions).toHaveLength(24); expect(active).toHaveLength(6);
       const approvedAliases: Record<string, string> = {
-        'pl-119-73': 'olrc-pilot-680b40082c60e4cd64c0eeaf722d399a0341055b74c3a9950944c528e698975d',
-        'pl-119-142': 'olrc-pilot-1e619fb5b147ecf097678ef46d30c7f1f58fd549fb6bfcc43729d09c0eb25471',
+        'pl-119-73': 'olrc-pilot-dde77c3fb8ac1e1d8444956a41eef7b4fcf5e6f3afd79f21caa0aa3bbe200217',
+        'pl-119-142': 'olrc-pilot-edf46acc60b46e7e25756c933c0f95f7c18744eb2e6aeed21df5d6b19f3c1629',
       };
       for (const version of active) {
         const proof = version.sourceQualification!;
-        expect(proof.recipeSha256).toBe('bba62adada5c28a9fcb6f4fe91d8c66a0643e1b04ca24b9664ee09e41c728a66');
+        expect(proof.recipeSha256).toBe('648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5');
         expect(historicalMembership(version).sourceReleaseId).toBe(approvedAliases[proof.releaseId]);
       }
       const registry = await readFile(join(root, 'data/olrc-history-pilot/generations.json'), 'utf8');
-      const prior = JSON.parse(registry).generations.slice(0, 2);
-      expect(prior.map((item: { materializationsSha256: string }) => item.materializationsSha256)).toEqual([
-        '14472b9dc765216b600292e9df1dbb70d51783748129fd4afee7a1827bfeaeec',
-        'e88771767d692f0f2c7e10d6c43b8ac4610eae60cee1cf31e49c993136f8af75',
+      expect(JSON.parse(registry).generations.slice(0, 3)).toEqual([
+        {
+          recipeSha256: '3c19099e859fe3e6c807ebffd5c01fa2d25d230fa2ac38be03900fdcb4e1a5ad',
+          materializationsSha256: '14472b9dc765216b600292e9df1dbb70d51783748129fd4afee7a1827bfeaeec',
+          qualificationSha256: '7c2223c252fab82b04329eedaf9a3328f3b833ca4f6177316b9307daf368ba05',
+        },
+        {
+          recipeSha256: 'ec6bdb638f414a142a29770af66d4e2895664bfc0290e168d17d6ac67e9c4d3f',
+          materializationsSha256: 'e88771767d692f0f2c7e10d6c43b8ac4610eae60cee1cf31e49c993136f8af75',
+          qualificationSha256: 'ca6d4e7b6fa0db5f9bb9e8002e75a0f3cc83356d251efc64e487beab6328b0bd',
+        },
+        {
+          recipeSha256: 'bba62adada5c28a9fcb6f4fe91d8c66a0643e1b04ca24b9664ee09e41c728a66',
+          materializationsSha256: '8beae280b344b2ec14a8356e56ce56b7946e12f0deb5e9ed8043a5d2bae11b61',
+          qualificationSha256: 'de0e9ce050946aa83035300c7f9305322aadfbb4c18ab05ec468114c29dce4e9',
+        },
       ]);
       const current = await readFile(join(directory, 'dist/current/index.html'), 'utf8');
       expect(current).toContain('Current-only sentinel');
       expect(current).not.toContain('data-collection-id');
       const files = await readdir(join(directory, 'dist/history'), { recursive: true });
-      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(24);
+      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(30);
       for (const version of versions) await immutableReaderWitness(directory, version);
       for (const version of active) await activeReaderWitness(directory, version);
       await expect(readFile(join(directory, 'dist/history/collection', `olrc-pilot-${'f'.repeat(64)}`, '18/111/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });
