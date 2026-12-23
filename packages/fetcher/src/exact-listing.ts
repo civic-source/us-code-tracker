@@ -1,0 +1,219 @@
+import { createHash } from 'node:crypto';
+import { parse, type DefaultTreeAdapterTypes as Html } from 'parse5';
+import { OLRC_DOWNLOAD_PAGE, OLRC_LEGACY_DOWNLOAD_PAGE } from './constants.js';
+import { parseOlrcDateToIso } from './fetcher.js';
+
+const MAX_LISTING = 2 * 1024 * 1024;
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const INLINE = new Set('span strong b em i small u mark abbr'.split(' '));
+// Supported native listing structure, not a CSS/JS visibility model. Dialogs,
+// embedded/media fallback, controls and unknown elements contribute no authority.
+const LISTING_ELEMENTS = new Set([
+  ...INLINE, ...('html body main article section header div details summary p h1 h2 h3 h4 h5 h6 ' +
+    'a ul ol li dl dt dd table caption thead tbody tfoot tr th td').split(' '),
+]);
+const KEY = /^([1-9][0-9]{1,2})-([1-9][0-9]{0,4})(?:not([1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4}){0,7}))?$/;
+const BASE_LAW = '[1-9][0-9]{1,2}-[1-9][0-9]{0,4}';
+const EXCEPT = '(?:, except for ((?:Public Law|PL) ' + BASE_LAW + '(?: and (?:Public Law|PL) ' + BASE_LAW + '){0,7}))?';
+const HEADING = new RegExp('^Public Law (' + BASE_LAW + ')(?: \\(([^()]{4,40})\\))?' + EXCEPT + '$');
+const CURRENCY = new RegExp('^All files are current through Public Law (' + BASE_LAW + ') \\(([^()]{4,40})\\)' + EXCEPT + '\\.$');
+const PREFIX = 'Each update of the United States Code is a release point. This page provides downloadable files for the current release point. ';
+const SUFFIX = ' Titles in bold have been changed since the last release point.';
+const URL_PREFIX = 'https://uscode.house.gov/download/releasepoints/us/pl/';
+const ADVERTISED_ARCHIVE = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/download\/|download\/|)releasepoints\/us\/pl\/[1-9][0-9]{1,2}\/[0-9a-z-]+\/xml_usc(?:All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)[0-9a-z-]+\.zip$/;
+const ARCHIVE_PATH = /^\/download\/releasepoints\/us\/pl\/([1-9][0-9]{1,2})\/([^/]+)\/xml_usc(All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)([^/]+)\.zip$/;
+
+type Element = Html.Element;
+
+export interface ExactListingSelection {
+  schema: 'usct.olrc-exact-listing-selection/v1';
+  edition: string;
+  sourceUrl: string;
+  listingSha256: string;
+  dateET: string;
+  aggregateUrl: string;
+  titleLinks: { title: string; url: string }[];
+  corpusAuthority: false;
+}
+
+function element(node: Html.Node): node is Element {
+  return 'tagName' in node;
+}
+
+function attr(node: Element, name: string): string | undefined {
+  return node.attrs.find(a => a.name === name && !a.namespace)?.value;
+}
+
+function eligibleElement(node: Element): boolean {
+  // A collapsed or named/mutually exclusive disclosure has no static
+  // listing authority, including its summary.
+  return node.namespaceURI === HTML_NS && LISTING_ELEMENTS.has(node.tagName) &&
+    !['style', 'hidden', 'inert'].some(k => attr(node, k) !== undefined) &&
+    attr(node, 'aria-hidden')?.toLowerCase().trim() !== 'true' &&
+    (node.tagName !== 'details' || (attr(node, 'open') !== undefined && attr(node, 'name') === undefined));
+}
+
+function sectionBoundary(node: Element): boolean {
+  return node.tagName === 'h1' || node.tagName === 'h2';
+}
+
+function classHas(node: Element, value: string): boolean {
+  return attr(node, 'class')?.split(/[\t\n\f\r ]+/).includes(value) ?? false;
+}
+
+function inlineText(node: Element, depth = 0, allowLinks = false): string | undefined {
+  if (!eligibleElement(node) || depth > 12) return;
+  let out = '';
+  for (const child of node.childNodes) {
+    if ('value' in child) out += child.value;
+    else if (element(child) && (INLINE.has(child.tagName) || (allowLinks && child.tagName === 'a'))) {
+      const text = inlineText(child, depth + 1, allowLinks);
+      if (text === undefined) return;
+      out += text;
+    } else if (child.nodeName !== '#comment') return;
+    if (out.length > 4096) return;
+  }
+  return depth ? out : out.replace(/[\t\n\f\r \u00a0]+/g, ' ').trim();
+}
+
+function releaseKey(input: string): { base: string; congress: string; law: string } | undefined {
+  const m = KEY.exec(input);
+  if (m?.[0] !== input || !m[1] || !m[2]) return;
+  const [congress, through, ignored] = [m[1], m[2], m[3]];
+  let previous = 0;
+  for (const value of ignored?.split('and') ?? []) {
+    if (Number(value) <= previous || Number(value) >= Number(through)) return;
+    previous = Number(value);
+  }
+  return { base: congress + '-' + through, congress, law: through + (ignored ? 'not' + ignored : '') };
+}
+
+function keyFromProse(base: string, ignored?: string): string | undefined {
+  const congress = base.split('-')[0];
+  const exclusions = [];
+  for (const law of ignored?.split(' and ') ?? []) {
+    const m = /^(?:Public Law|PL) ([1-9][0-9]{1,2})-([1-9][0-9]{0,4})$/.exec(law);
+    if (m?.[0] !== law || m[1] !== congress) return;
+    exclusions.push(m[2]);
+  }
+  const key = base + (exclusions.length ? 'not' + exclusions.join('and') : '');
+  return releaseKey(key) ? key : undefined;
+}
+
+/**
+ * Match only the supported current Downloads section. This is bounded discovery
+ * of advertised links, not retrieval, XML/ZIP verification, or roster admission.
+ * Pass the exact response bytes and final allowed listing URL; no I/O occurs here.
+ */
+export function selectExactOlrcListing(
+  raw: Uint8Array, sourceUrl: string, requestedEdition: string,
+): ExactListingSelection | undefined {
+  const request = releaseKey(requestedEdition);
+  if (!request || ![OLRC_DOWNLOAD_PAGE, OLRC_LEGACY_DOWNLOAD_PAGE].includes(sourceUrl) ||
+      raw.byteLength === 0 || raw.byteLength > MAX_LISTING) return;
+  let source: string;
+  try { source = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { return; }
+  if (source.includes('\0')) return;
+  let bad = false;
+  const doc = parse(source, {
+    onParseError(error) { if (error.code !== 'missing-doctype') bad = true; },
+  });
+  if (bad) return;
+  // A native base changes document-relative link resolution even in a hidden
+  // subtree. Scan the bounded DOM for it separately from heading eligibility.
+  // parse5 puts template content outside childNodes and raw text is not markup.
+  const headings: Element[] = [];
+  const queue: [Html.Node, number, boolean][] = [[doc, 0, true]];
+  let budget = 30_000;
+  while (queue.length) {
+    const item = queue.pop();
+    if (!item || item[1] > 48 || --budget < 0) return;
+    const [node, depth, eligibleAncestor] = item;
+    let eligible = eligibleAncestor;
+    if (element(node)) {
+      if (node.namespaceURI === HTML_NS && node.tagName === 'base' && attr(node, 'href') !== undefined) return;
+      eligible = eligibleAncestor && eligibleElement(node);
+      if (eligible && /^h[1-6]$/.test(node.tagName) && inlineText(node) === 'Current Release Point') headings.push(node);
+    }
+    if ('childNodes' in node) for (const child of node.childNodes) queue.push([child, depth + 1, eligible]);
+  }
+  const heading = headings[0];
+  const parent = heading?.parentNode;
+  if (headings.length !== 1 || !heading || heading.tagName !== 'h2' || !parent || !element(parent)) return;
+  const siblings = parent.childNodes;
+  const start = siblings.indexOf(heading);
+  const after = siblings.slice(start + 1);
+  const end = after.findIndex(n => element(n) && sectionBoundary(n) && eligibleElement(n));
+  const section = end === -1 ? after : after.slice(0, end);
+  const scoped = section.flatMap((entry, position) => {
+    const rows: Html.Node[] = [entry];
+    const found: { node: Element; position: number }[] = [];
+    while (rows.length) {
+      const node = rows.pop();
+      if (!node || !element(node) || !eligibleElement(node)) continue;
+      found.push({ node, position });
+      rows.push(...node.childNodes);
+    }
+    return found;
+  });
+  // Peer/higher headings may delimit a section only as siblings in this
+  // supported layout. A nested boundary makes ownership of the links ambiguous.
+  if (scoped.some(({ node }) => sectionBoundary(node))) return;
+  const declarations = scoped.map(({ node }) => node).filter(n => classHas(n, 'releasepointinformation'));
+  const descriptions = scoped.map(({ node }) => node).filter(n => classHas(n, 'releasepointdescription'));
+  if (declarations.length !== 1 || declarations[0]?.tagName !== 'h3' ||
+      declarations[0].parentNode !== parent || descriptions.some(n => n.parentNode !== parent)) return;
+  const header = HEADING.exec(inlineText(declarations[0]) ?? '');
+  if (!header?.[1] || header[1] !== request.base) return;
+  const currencies = descriptions.flatMap(n => {
+    const text = n.tagName === 'p' ? inlineText(n) ?? '' : '';
+    const scoped = text.startsWith(PREFIX) && text.endsWith(SUFFIX) ? text.slice(PREFIX.length, -SUFFIX.length) : text;
+    const matched = CURRENCY.exec(scoped);
+    return matched ? [{ n, matched }] : [];
+  });
+  const currency = currencies[0];
+  if (!currency || currencies.length !== 1 || section.indexOf(currency.n) <= section.indexOf(declarations[0])) return;
+  // Don't ignore an extra malformed competing declaration of currency.
+  const information = descriptions.filter(n => n !== currency.n);
+  if (information.length > 1 || information.some(n => n.tagName !== 'p' || inlineText(n, 0, true) !==
+      'Information about the currency of United States Code titles is available on the Currency page. ' +
+      'Files for prior release points are available on the Prior Release Points page.')) return;
+  const [, base, date, excluded] = currency.matched;
+  const parsedDate = date && parseOlrcDateToIso(date);
+  if (!base || !parsedDate || keyFromProse(base, excluded) !== requestedEdition ||
+      (header[2] !== undefined && parseOlrcDateToIso(header[2]) !== parsedDate) ||
+      (header[3] !== undefined && keyFromProse(header[1], header[3]) !== requestedEdition)) return;
+  const currencyIndex = section.indexOf(currency.n);
+  const links = new Map<string, string>();
+  let aggregateUrl: string | undefined;
+  for (const { node, position } of scoped) {
+    if (node.tagName !== 'a') continue;
+    const href = attr(node, 'href');
+    if (!href || !/xml_usc|releasepoints\/us\/pl\/.*\.zip/i.test(href)) continue;
+    if (ADVERTISED_ARCHIVE.exec(href)?.[0] !== href || position <= currencyIndex) return;
+    // Resolve exactly as the browser, then require the resolved publisher path.
+    // Do not repair a wrong relative directory based on the requested edition.
+    const resolved = new URL(href, sourceUrl);
+    const m = ARCHIVE_PATH.exec(resolved.pathname);
+    const title = m?.[3];
+    if (resolved.origin !== 'https://uscode.house.gov' || m?.[0] !== resolved.pathname || !title ||
+        m[1] !== request.congress || m[2] !== request.law || m[4] !== requestedEdition) return;
+    const url = URL_PREFIX + request.congress + '/' + request.law + '/xml_usc' + title + '@' + requestedEdition + '.zip';
+    if (resolved.href !== url && resolved.href !== url.replace('@', '%40')) return;
+    if (title === 'All') {
+      if (aggregateUrl) return;
+      aggregateUrl = url;
+      continue;
+    }
+    const n = /^([0-9]{1,3})([a-zA-Z]?)$/.exec(title);
+    if (!n?.[1] || Number(n[1]) < 1 || Number(n[1]) > 999) return;
+    const key = String(Number(n[1])) + (n[2]?.toLowerCase() ?? '');
+    if (links.has(key) || links.size >= 128) return;
+    links.set(key, url);
+  }
+  if (!aggregateUrl || links.size === 0) return;
+  const titleLinks = [...links.entries()].sort(([a], [b]) =>
+    Number.parseInt(a, 10) - Number.parseInt(b, 10) || (a < b ? -1 : a > b ? 1 : 0)).map(([title, url]) => ({ title, url }));
+  return { schema: 'usct.olrc-exact-listing-selection/v1', edition: requestedEdition, sourceUrl,
+    listingSha256: createHash('sha256').update(raw).digest('hex'), dateET: parsedDate, aggregateUrl, titleLinks, corpusAuthority: false };
+}

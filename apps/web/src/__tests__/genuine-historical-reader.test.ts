@@ -90,7 +90,7 @@ async function activeReaderWitness(directory: string, version: HistoricalVersion
 }
 
 describe('actual static historical reader templates', () => {
-  it('builds twenty-four immutable generation pages and six explicit active aliases with source witnesses', async () => {
+  it('builds thirty immutable generation pages and six explicit active aliases with source witnesses', async () => {
     await mkdir(join(process.cwd(), '.workbench'), { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), '.workbench/historical-reader-'));
     try {
@@ -108,18 +108,18 @@ describe('actual static historical reader templates', () => {
       expect(JSON.parse(raw.slice(offset))).toMatchObject({ url: '/current/', content: 'Current-only sentinel.' });
       const versions = await readReviewedHistoricalVersions();
       const active = await readActiveHistoricalVersions();
-      expect(versions).toHaveLength(24); expect(active).toHaveLength(6);
+      expect(versions).toHaveLength(30); expect(active).toHaveLength(6);
       const approvedAliases: Record<string, string> = {
-        'pl-119-73': 'olrc-pilot-dde77c3fb8ac1e1d8444956a41eef7b4fcf5e6f3afd79f21caa0aa3bbe200217',
-        'pl-119-142': 'olrc-pilot-edf46acc60b46e7e25756c933c0f95f7c18744eb2e6aeed21df5d6b19f3c1629',
+        'pl-119-73': 'olrc-pilot-e741fa2005b973f9fa8118d0d809f86c891a66c7c0036788aff39760d6311367',
+        'pl-119-142': 'olrc-pilot-a3b7ceb50259d0ecaf3e15e7a10cc9a0cc4fc8e356882c9bc0b87d1181b4aff1',
       };
       for (const version of active) {
         const proof = version.sourceQualification!;
-        expect(proof.recipeSha256).toBe('648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5');
+        expect(proof.recipeSha256).toBe('e929c0e43c0346b37f4354c0e5695bef6f185060bf26ae2c21bf092ff00f0354');
         expect(historicalMembership(version).sourceReleaseId).toBe(approvedAliases[proof.releaseId]);
       }
       const registry = await readFile(join(root, 'data/olrc-history-pilot/generations.json'), 'utf8');
-      expect(JSON.parse(registry).generations.slice(0, 3)).toEqual([
+      expect(JSON.parse(registry).generations.slice(0, 4)).toEqual([
         {
           recipeSha256: '3c19099e859fe3e6c807ebffd5c01fa2d25d230fa2ac38be03900fdcb4e1a5ad',
           materializationsSha256: '14472b9dc765216b600292e9df1dbb70d51783748129fd4afee7a1827bfeaeec',
@@ -135,12 +135,17 @@ describe('actual static historical reader templates', () => {
           materializationsSha256: '8beae280b344b2ec14a8356e56ce56b7946e12f0deb5e9ed8043a5d2bae11b61',
           qualificationSha256: 'de0e9ce050946aa83035300c7f9305322aadfbb4c18ab05ec468114c29dce4e9',
         },
+        {
+          recipeSha256: '648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5',
+          materializationsSha256: '2e96efcd1172436aa5b36103d7f40ec607ef1bf7e351a374352f76352fc9fc1c',
+          qualificationSha256: '1b466475b193144b011383ab192cfb688fc429f71d2cfddb6b7cabe6c46c087d',
+        },
       ]);
       const current = await readFile(join(directory, 'dist/current/index.html'), 'utf8');
       expect(current).toContain('Current-only sentinel');
       expect(current).not.toContain('data-collection-id');
       const files = await readdir(join(directory, 'dist/history'), { recursive: true });
-      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(30);
+      expect(files.filter(path => path.endsWith('index.html'))).toHaveLength(36);
       for (const version of versions) await immutableReaderWitness(directory, version);
       for (const version of active) await activeReaderWitness(directory, version);
       await expect(readFile(join(directory, 'dist/history/collection', `olrc-pilot-${'f'.repeat(64)}`, '18/111/index.html'))).rejects.toMatchObject({ code: 'ENOENT' });

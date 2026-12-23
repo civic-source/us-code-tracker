@@ -22,7 +22,8 @@
   },
   "dependencies": {
     "@civic-source/shared": "workspace:*",
-    "@civic-source/types": "workspace:*"
+    "@civic-source/types": "workspace:*",
+    "parse5": "7.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
