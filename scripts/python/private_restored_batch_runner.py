@@ -112,7 +112,7 @@ def archive_metadata(c):
          os.getxattr(p,'user.library-file-id',follow_symlinks=False)==c['libraryFileId'].encode('ascii') and
          os.getxattr(p,'user.library-file-version',follow_symlinks=False)==b'0')
     return stamp(s)
-def process(argv,fds,stdout,stderr,budget):
+def process(argv,fds,stdout,stderr,budget,*,_ready_poll=None):
     # WNOWAIT leaves the original group leader owned until kill and sole reap.
     need(signal.getsignal(signal.SIGCHLD)==signal.SIG_DFL)
     stopped=[]
@@ -132,6 +132,9 @@ def process(argv,fds,stdout,stderr,budget):
                 if stopped:phase='signal-held';break
                 if time.monotonic()>=until:phase='deadline-held';break
                 if os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOWAIT|os.WNOHANG) is not None:break
+                if _ready_poll is not None:
+                    try:_ready_poll(p.pid,until,lambda:bool(stopped))
+                    except (Exception,KeyboardInterrupt):phase='readiness-held';break
                 time.sleep(.01)
             # For stop/deadline, WNOHANG may return None; no other code can
             # reap this Popen under default SIGCHLD in this single-threaded runner.

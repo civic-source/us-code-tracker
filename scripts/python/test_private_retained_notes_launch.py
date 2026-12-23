@@ -210,6 +210,34 @@ class Launch(unittest.TestCase):
                 self.assertEqual(json.loads(raw),result["exit"])
             finally:os.close(fd)
 
+
+    def test_optional_ready_poll_keeps_owned_true_exit(self):
+        # Portable invented pipe checkpoint only. Actual independent
+        # PID1/net observation is an opt-in managed fixture, not CI proof.
+        from private_restored_batch_runner import process
+        for reject in (False, True):
+            with self.subTest(reject=reject):
+                rd,wr=os.pipe2(os.O_CLOEXEC)
+                out,err=memfd("ready-test-out"),memfd("ready-test-err")
+                observed=[]
+                def poll(pid,until,stopped):
+                    self.assertGreater(pid,0)
+                    self.assertFalse(stopped())
+                    if not observed:
+                        observed.append(pid)
+                        if reject:raise ValueError("invented readiness held")
+                        self.assertEqual(os.write(wr,b"R"),1)
+                try:
+                    program="import os,sys;raise SystemExit(0 if os.read(int(sys.argv[1]),1)==b'R' else 31)"
+                    result=process([sys.executable,"-ISBO","-c",program,str(rd)],(rd,),out,err,2,_ready_poll=poll)
+                    self.assertEqual(len(observed),1)
+                    self.assertEqual(result,{"returncode":-9,"disposition":"readiness-held"} if reject else
+                                     {"returncode":0,"disposition":"returned"})
+                    self.assertEqual((os.fstat(out).st_size,os.fstat(err).st_size),(0,0))
+                    with self.assertRaises(ChildProcessError):os.waitpid(observed[0],os.WNOHANG)
+                finally:
+                    for fd in (rd,wr,out,err):os.close(fd)
+
 def frame_controls(root,defect=None):
     source,kw,rows,want=frame_fixture.fixture()
     if defect in ("tree-or-roster","selected-frame"):
