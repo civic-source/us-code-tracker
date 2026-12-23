@@ -136,6 +136,44 @@ function keyFromProse(base: string, ignored?: string): string | undefined {
   return releaseKey(key) ? key : undefined;
 }
 
+export type ExactListingRejection =
+  | 'request-edition' | 'request-source' | 'input-size' | 'input-encoding'
+  | 'html-duplicate-attribute' | 'html-token-syntax' | 'html-tree-syntax' | 'html-other'
+  | 'dom-budget' | 'document-base' | 'section-heading' | 'section-geometry'
+  | 'release-heading' | 'currency-description' | 'edition-disagreement'
+  | 'archive-format' | 'archive-position' | 'archive-url'
+  | 'companion-label' | 'companion-duplicate' | 'companion-row'
+  | 'xml-identity' | 'xml-duplicate-or-cap' | 'xml-incomplete';
+
+export type ExactListingDiagnostic =
+  | { phase: 'selected'; selection: ExactListingSelection }
+  | { phase: 'held'; reason: ExactListingRejection };
+
+function reject(reason: ExactListingRejection): ExactListingDiagnostic {
+  return { phase: 'held', reason };
+}
+
+function htmlErrorClass(code: string): ExactListingRejection {
+  switch (code) {
+    case 'duplicate-attribute': return 'html-duplicate-attribute';
+    case 'end-tag-without-matching-open-element':
+    case 'closing-of-element-with-open-child-elements':
+    case 'open-elements-left-after-eof':
+    case 'misplaced-start-tag-for-head-element':
+    case 'abandoned-head-element-child':
+      return 'html-tree-syntax';
+    case 'unexpected-null-character':
+    case 'unexpected-character-in-attribute-name':
+    case 'unexpected-character-in-unquoted-attribute-value':
+    case 'missing-attribute-value':
+    case 'missing-whitespace-between-attributes':
+    case 'unexpected-solidus-in-tag':
+    case 'eof-in-tag':
+      return 'html-token-syntax';
+    default: return 'html-other';
+  }
+}
+
 /**
  * Match only the supported current Downloads section. This is bounded discovery
  * of advertised links, not retrieval, XML/ZIP verification, or roster admission.
@@ -144,17 +182,28 @@ function keyFromProse(base: string, ignored?: string): string | undefined {
 export function selectExactOlrcListing(
   raw: Uint8Array, sourceUrl: string, requestedEdition: string,
 ): ExactListingSelection | undefined {
+  const result = diagnoseExactOlrcListing(raw, sourceUrl, requestedEdition);
+  return result.phase === 'selected' ? result.selection : undefined;
+}
+
+/** Same one-pass selector; reports one finite phase, never parser error details. */
+export function diagnoseExactOlrcListing(
+  raw: Uint8Array, sourceUrl: string, requestedEdition: string,
+): ExactListingDiagnostic {
   const request = releaseKey(requestedEdition);
-  if (!request || ![OLRC_DOWNLOAD_PAGE, OLRC_LEGACY_DOWNLOAD_PAGE].includes(sourceUrl) ||
-      raw.byteLength === 0 || raw.byteLength > MAX_LISTING) return;
+  if (!request) return reject('request-edition');
+  if (![OLRC_DOWNLOAD_PAGE, OLRC_LEGACY_DOWNLOAD_PAGE].includes(sourceUrl)) return reject('request-source');
+  if (raw.byteLength === 0 || raw.byteLength > MAX_LISTING) return reject('input-size');
   let source: string;
-  try { source = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { return; }
-  if (source.includes('\0')) return;
-  let bad = false;
+  try { source = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { return reject('input-encoding'); }
+  if (source.includes('\0')) return reject('input-encoding');
+  const state: { html?: ExactListingRejection } = {};
   const doc = parse(source, {
-    onParseError(error) { if (error.code !== 'missing-doctype') bad = true; },
+    onParseError(error) {
+      if (error.code !== 'missing-doctype') state.html ??= htmlErrorClass(error.code);
+    },
   });
-  if (bad) return;
+  if (state.html) return reject(state.html);
   // A native base changes document-relative link resolution even in a hidden
   // subtree. Scan the bounded DOM for it separately from heading eligibility.
   // parse5 puts template content outside childNodes and raw text is not markup.
@@ -163,11 +212,11 @@ export function selectExactOlrcListing(
   let budget = 30_000;
   while (queue.length) {
     const item = queue.pop();
-    if (!item || item[1] > 48 || --budget < 0) return;
+    if (!item || item[1] > 48 || --budget < 0) return reject('dom-budget');
     const [node, depth, eligibleAncestor] = item;
     let eligible = eligibleAncestor;
     if (element(node)) {
-      if (node.namespaceURI === HTML_NS && node.tagName === 'base' && attr(node, 'href') !== undefined) return;
+      if (node.namespaceURI === HTML_NS && node.tagName === 'base' && attr(node, 'href') !== undefined) return reject('document-base');
       eligible = eligibleAncestor && eligibleElement(node);
       if (eligible && /^h[1-6]$/.test(node.tagName) && inlineText(node) === 'Current Release Point') headings.push(node);
     }
@@ -175,7 +224,7 @@ export function selectExactOlrcListing(
   }
   const heading = headings[0];
   const parent = heading?.parentNode;
-  if (headings.length !== 1 || !heading || heading.tagName !== 'h2' || !parent || !element(parent)) return;
+  if (headings.length !== 1 || !heading || heading.tagName !== 'h2' || !parent || !element(parent)) return reject('section-heading');
   const siblings = parent.childNodes;
   const start = siblings.indexOf(heading);
   const after = siblings.slice(start + 1);
@@ -194,13 +243,14 @@ export function selectExactOlrcListing(
   });
   // Peer/higher headings may delimit a section only as siblings in this
   // supported layout. A nested boundary makes ownership of the links ambiguous.
-  if (scoped.some(({ node }) => sectionBoundary(node))) return;
+  if (scoped.some(({ node }) => sectionBoundary(node))) return reject('section-geometry');
   const declarations = scoped.map(({ node }) => node).filter(n => classHas(n, 'releasepointinformation'));
   const descriptions = scoped.map(({ node }) => node).filter(n => classHas(n, 'releasepointdescription'));
   if (declarations.length !== 1 || declarations[0]?.tagName !== 'h3' ||
-      declarations[0].parentNode !== parent || descriptions.some(n => n.parentNode !== parent)) return;
+      declarations[0].parentNode !== parent || descriptions.some(n => n.parentNode !== parent)) return reject('section-geometry');
   const header = HEADING.exec(inlineText(declarations[0]) ?? '');
-  if (!header?.[1] || header[1] !== request.base) return;
+  if (!header?.[1]) return reject('release-heading');
+  if (header[1] !== request.base) return reject('edition-disagreement');
   const currencies = descriptions.flatMap(n => {
     const text = n.tagName === 'p' ? inlineText(n) ?? '' : '';
     const scoped = text.startsWith(PREFIX) && text.endsWith(SUFFIX) ? text.slice(PREFIX.length, -SUFFIX.length) : text;
@@ -208,17 +258,17 @@ export function selectExactOlrcListing(
     return matched ? [{ n, matched }] : [];
   });
   const currency = currencies[0];
-  if (!currency || currencies.length !== 1 || section.indexOf(currency.n) <= section.indexOf(declarations[0])) return;
+  if (!currency || currencies.length !== 1 || section.indexOf(currency.n) <= section.indexOf(declarations[0])) return reject('currency-description');
   // Don't ignore an extra malformed competing declaration of currency.
   const information = descriptions.filter(n => n !== currency.n);
   if (information.length > 1 || information.some(n => n.tagName !== 'p' || inlineText(n, 0, true) !==
       'Information about the currency of United States Code titles is available on the Currency page. ' +
-      'Files for prior release points are available on the Prior Release Points page.')) return;
+      'Files for prior release points are available on the Prior Release Points page.')) return reject('currency-description');
   const [, base, date, excluded] = currency.matched;
   const parsedDate = date && parseOlrcDateToIso(date);
   if (!base || !parsedDate || keyFromProse(base, excluded) !== requestedEdition ||
       (header[2] !== undefined && parseOlrcDateToIso(header[2]) !== parsedDate) ||
-      (header[3] !== undefined && keyFromProse(header[1], header[3]) !== requestedEdition)) return;
+      (header[3] !== undefined && keyFromProse(header[1], header[3]) !== requestedEdition)) return reject('edition-disagreement');
   const currencyIndex = section.indexOf(currency.n);
   const links = new Map<string, string>();
   let aggregateUrl: string | undefined;
@@ -228,7 +278,8 @@ export function selectExactOlrcListing(
     if (node.tagName !== 'a') continue;
     const href = attr(node, 'href');
     if (!href || !/xml_usc|releasepoints\/us\/pl\/.*\.zip/i.test(href)) continue;
-    if (ADVERTISED_ARCHIVE.exec(href)?.[0] !== href || position <= currencyIndex) return;
+    if (ADVERTISED_ARCHIVE.exec(href)?.[0] !== href) return reject('archive-format');
+    if (position <= currencyIndex) return reject('archive-position');
     // Resolve exactly as the browser, then require the resolved publisher path.
     // Do not repair a wrong relative directory based on the requested edition.
     const resolved = new URL(href, sourceUrl);
@@ -236,16 +287,17 @@ export function selectExactOlrcListing(
     const format = m?.[3];
     const title = m?.[4];
     if (resolved.origin !== 'https://uscode.house.gov' || m?.[0] !== resolved.pathname || !format || !title ||
-        m[1] !== request.congress || m[2] !== request.law || m[5] !== requestedEdition) return;
+        m[1] !== request.congress || m[2] !== request.law || m[5] !== requestedEdition) return reject('archive-url');
     const url = URL_PREFIX + request.congress + '/' + request.law + '/' + format + '_usc' + title + '@' + requestedEdition + '.zip';
-    if (resolved.href !== url && resolved.href !== url.replace('@', '%40')) return;
+    if (resolved.href !== url && resolved.href !== url.replace('@', '%40')) return reject('archive-url');
     const direct = node.parentNode;
     const row = direct && element(direct) && direct.tagName === 'div' &&
       classHas(direct, 'itemdownloadlinks') ? direct : undefined;
     if (format !== 'xml') {
-      if (!row || inlineText(node) !== COMPANION_LABELS.get(format)) return;
+      if (!row) return reject('companion-row');
+      if (inlineText(node) !== COMPANION_LABELS.get(format)) return reject('companion-label');
       const formats = companions.get(row) ?? new Map<string, string>();
-      if (formats.has(format)) return;
+      if (formats.has(format)) return reject('companion-duplicate');
       formats.set(format, title);
       companions.set(row, formats);
       continue;
@@ -256,14 +308,14 @@ export function selectExactOlrcListing(
       xmlPeer.set(row, titles);
     }
     if (title === 'All') {
-      if (aggregateUrl) return;
+      if (aggregateUrl) return reject('xml-duplicate-or-cap');
       aggregateUrl = url;
       continue;
     }
     const n = /^([0-9]{1,3})([a-zA-Z]?)$/.exec(title);
-    if (!n?.[1] || Number(n[1]) < 1 || Number(n[1]) > 999) return;
+    if (!n?.[1] || Number(n[1]) < 1 || Number(n[1]) > 999) return reject('xml-identity');
     const key = String(Number(n[1])) + (n[2]?.toLowerCase() ?? '');
-    if (links.has(key) || links.size >= 128) return;
+    if (links.has(key) || links.size >= 128) return reject('xml-duplicate-or-cap');
     links.set(key, url);
   }
   // Ignore only native sidecars that share exactly one XML peer in the same
@@ -271,11 +323,11 @@ export function selectExactOlrcListing(
   for (const [row, formats] of companions) {
     const peer = xmlPeer.get(row);
     if (peer?.size !== 1 || [...formats.values()].some(title =>
-      peer.get(title) !== true || !nativeCompanionRow(row, parent, title))) return;
+      peer.get(title) !== true || !nativeCompanionRow(row, parent, title))) return reject('companion-row');
   }
-  if (!aggregateUrl || links.size === 0) return;
+  if (!aggregateUrl || links.size === 0) return reject('xml-incomplete');
   const titleLinks = [...links.entries()].sort(([a], [b]) =>
     Number.parseInt(a, 10) - Number.parseInt(b, 10) || (a < b ? -1 : a > b ? 1 : 0)).map(([title, url]) => ({ title, url }));
-  return { schema: 'usct.olrc-exact-listing-selection/v1', edition: requestedEdition, sourceUrl,
-    listingSha256: createHash('sha256').update(raw).digest('hex'), dateET: parsedDate, aggregateUrl, titleLinks, corpusAuthority: false };
+  return { phase: 'selected', selection: { schema: 'usct.olrc-exact-listing-selection/v1', edition: requestedEdition, sourceUrl,
+    listingSha256: createHash('sha256').update(raw).digest('hex'), dateET: parsedDate, aggregateUrl, titleLinks, corpusAuthority: false } };
 }
