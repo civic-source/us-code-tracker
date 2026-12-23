@@ -70,8 +70,9 @@ def _frame(owner, where, ordinal):
 
 
 class _ChapterSelection:
-    def __init__(self, p):
+    def __init__(self, p, progress=None):
         self.p = p
+        self.progress = progress if progress is not None else lambda _: None
         self.id_counts = Counter()
         self.chapter_count = 0
         self.offset = 0
@@ -100,34 +101,43 @@ class _ChapterSelection:
             return
         uid = node.get("id")
         need(node.get("status") is None and self.id_counts[uid] == 1, "oracle-owner-status-or-identity")
+        self.progress("selected-frame")
+        frame_sha = _frame(node,where,ordinal)
+        self.progress("tree-or-roster")
         scope = canon(dict(schema="usct.private-owner-notes-frame-scope/v1", member=self.p["member"],
-            edition=self.p["edition"], memberSha256=self.p["memberSha256"], frameSha256=_frame(node,where,ordinal),
+            edition=self.p["edition"], memberSha256=self.p["memberSha256"], frameSha256=frame_sha,
             owner=uid, identifier=node.get("identifier"), ownerOrdinal=ordinal,
             physicalOrdinals=[x[1] for x in where], ownerQName=node.tag, publisherStatus=None))
         need(len(scope) <= 8192, "oracle-output-cap")
         self.selected.append((scope, digest(scope)))
 
 
-def issue_retained_regular_chapter_frame_pins(source_path, *, plan_raw, plan_sha256, roster_raw):
+def issue_retained_regular_chapter_frame_pins(source_path, *, plan_raw, plan_sha256, roster_raw, _progress=None):
     """Output scope bytes and neutral frame SHA only, after retained-byte verification."""
+    progress = _progress if _progress is not None else lambda _: None
     phase = "oracle-plan-or-roster-held"
     try:
         p, title = _plan(plan_raw, plan_sha256)
         expected = read_roster(roster_raw, p["rosterSha256"])
         phase = "oracle-retained-source-or-scope-held"
+        progress("reader-custody")
         def observe(read):
+            progress("source-read")
             snapshot = bytearray()
             while chunk := read(32 * 1024):
                 snapshot.extend(chunk)
                 need(len(snapshot) <= MAX_ORACLE_MEMBER, "oracle-source-cap")
-            witness = _ChapterSelection(p)
+            progress("tree-or-roster")
+            witness = _ChapterSelection(p, progress)
             actual = _source_rows(bytes(snapshot), title, p["edition"], _witness=witness)
             need(actual == expected and witness.chapter_count == 1 and
                  witness.id_counts[p["titleId"]] == witness.id_counts[p["chapterId"]] == 1 and
                  len(witness.selected) == p["count"], "oracle-roster-or-selection-mismatch")
+            progress("reader-final-custody")
             return tuple(witness.selected)
         scopes = read_retained_member(source_path, p["memberBytes"], p["memberSha256"],
                                      int(p["memberCrc32"], 16), _observer=observe)
+        progress("reader-returned")
     except (ValueError, TypeError, KeyError, IndexError, OSError, EOFError, RecursionError, UnicodeError):
         return dict(phase=phase, custody=None, censusAuthority=False, roleAuthority=False, releaseAuthority=False), ()
     return dict(phase="neutral-chapter-frame-pins-observed", custody="retained-member-bytes-verified",

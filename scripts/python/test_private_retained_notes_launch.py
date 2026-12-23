@@ -210,8 +210,18 @@ class Launch(unittest.TestCase):
                 self.assertEqual(json.loads(raw),result["exit"])
             finally:os.close(fd)
 
-def frame_controls(root):
+def frame_controls(root,defect=None):
     source,kw,rows,want=frame_fixture.fixture()
+    if defect in ("tree-or-roster","selected-frame"):
+        import zlib
+        source=source.replace(b"Invented 1",b"<broken>" if defect=="tree-or-roster" else b"x"*66000,1)
+        member=sha(source);crc=f"{zlib.crc32(source):08x}"
+        c=json.loads(kw["census_raw"]);c.update(memberSha256=member,memberBytes=len(source),memberCrc32=crc)
+        kw["census_raw"]=frame_fixture.canon(c)
+        w=json.loads(kw["witness_raw"]);w.update(memberSha256=member,censusSha256=sha(kw["census_raw"]))
+        kw["witness_raw"]=frame_fixture.canon(w)
+        p=json.loads(kw["selection_raw"]);p.update(memberSha256=member,memberBytes=len(source),memberCrc32=crc)
+        kw["selection_raw"]=frame_fixture.canon(p)
     path=root/"invented.xml";path.write_bytes(source);path.chmod(0o400)
     stage=root/"inputs";stage.mkdir(mode=0o700)
     out=root/"output";out.mkdir(mode=0o700)
@@ -241,6 +251,28 @@ class FrameLaunch(unittest.TestCase):
                 with self.assertRaises(ValueError):reserve_once(wire(c),sha(wire(c)),wire(a),sha(wire(a)),reg.kw)
             finally:reg.doCleanups()
 
+    def test_invented_finite_held_receipt(self):
+        import private_retained_notes_launch as launch
+        for phase in ("tree-or-roster","selected-frame","scope-bridge"):
+            with self.subTest(phase=phase),tempfile.TemporaryDirectory() as tmp:
+                c,a,_=frame_controls(Path(tmp),phase)
+                ctx=patch.object(launch,"frame_output",side_effect=ValueError("private synthetic message")) if phase=="scope-bridge" else patch.object(launch,"frame_output",wraps=launch.frame_output)
+                with ctx,self.assertRaises(ValueError):launch.frame_worker(c,a,sha(wire(c)))
+                out=Path(c["output"][0]);attempt=(out/"attempt.json").read_bytes()
+                self.assertEqual(set(x.name for x in out.iterdir()),{"attempt.json","held.json"})
+                expected=dict(schema="usct.private-retained-frame-pins-held/v1",mode="frame-pins",
+                              controlSha256=sha(wire(c)),attemptSha256=sha(attempt),phase=phase,
+                              candidateOnly=True,**launch.FLAGS)
+                self.assertEqual((out/"held.json").read_bytes(),wire(expected))
+    def test_invented_success_has_unchanged_scope_and_receipt(self):
+        import private_retained_notes_launch as launch
+        with tempfile.TemporaryDirectory() as tmp:
+            c,a,want=frame_controls(Path(tmp))
+            launch.frame_worker(c,a,sha(wire(c)))
+            out=Path(c["output"][0])
+            self.assertEqual(set(x.name for x in out.iterdir()),{"attempt.json","receipt.json","scopes.json"})
+            self.assertEqual((out/"scopes.json").read_bytes(),want)
+
 
 def physical_invented_namespace(mode="independent-et"):
     """Explicit opt-in namespace fixture, not a portable hosted CI test."""
@@ -263,8 +295,8 @@ def physical_invented_namespace(mode="independent-et"):
                 dependency=reg.dep(k,t)|dict(expectedResultSha256=sha(expected),reviewedEtReceiptSha256=sha(receipt))
                 a=approval(mode,owners[:2],dependency)|dict(memberSha256=prior["memberSha256"],
                       stageControlSha256=sha(wire(c)),rosterSha256=sha(roster))
-            elif mode=="frame-pins":
-                c,a,want=frame_controls(root)
+            elif mode in ("frame-pins","frame-pins-held"):
+                c,a,want=frame_controls(root,"selected-frame" if mode=="frame-pins-held" else None)
             else:raise ValueError("invented mode held")
             code=root/"code";code.mkdir(mode=0o700);pins={}
             for n in CODE:
@@ -286,6 +318,23 @@ def physical_invented_namespace(mode="independent-et"):
                      "(r/'control').read_bytes(),(r/'approval').read_bytes())")
             result=subprocess.run([python,"-ISBO","-c",program,str(code),str(request),sha(wire(p))],
                                   capture_output=True,timeout=35)
+            if mode=="frame-pins-held":
+                payload=Path(c["output"][0])
+                if result.returncode==0 or set(x.name for x in payload.iterdir())!={"attempt.json","held.json"} or (capture/"candidate.json").exists():
+                    raise ValueError("invented physical failure not held")
+                if json.loads((payload/"held.json").read_bytes())["phase"]!="selected-frame":raise ValueError("invented phase held")
+                empty=sha(b"")
+                for role in ("worker","wrapper"):
+                    if json.loads((capture/(role+"-exit.json")).read_bytes())!={"returncode":31,"disposition":"returned"}:raise ValueError("invented true exit held")
+                    if json.loads((capture/(role+"-streams.json")).read_bytes())!={k:dict(bytes=0,sha256=empty) for k in ("stdout","stderr")}:raise ValueError("invented stream held")
+                before={str(x):sha(x.read_bytes()) for d in (capture,payload) for x in d.iterdir()}
+                names_before=reg.names()
+                repeated=subprocess.run([python,"-ISBO","-c",program,str(code),str(request),sha(wire(p))],
+                                        capture_output=True,timeout=35)
+                after={str(x):sha(x.read_bytes()) for d in (capture,payload) for x in d.iterdir()}
+                if repeated.returncode==0 or before!=after or names_before!=reg.names():raise ValueError("invented replay held")
+                print(json.dumps(dict(mode=mode,workerExit=31,wrapperExit=31,outerExit=result.returncode,repeatHeld=True,phase="selected-frame")))
+                return
             if result.returncode!=0 or result.stdout or result.stderr:
                 # No raw stdout/stderr or private payload disclosure on failure.
                 raise RuntimeError("invented namespace launch held: returncode="+str(result.returncode)+

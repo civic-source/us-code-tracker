@@ -74,8 +74,10 @@ def scope_file(p,rows,report,scopes):
         out.append([s,pin])
     raw=canon(dict(report=report,scopes=out))+b"\n";need(0<len(raw)<=CAP);return raw
 
-def run_frame_pins(*,source,approved_owners,selection_raw,selection_sha256,roster_raw,census_raw,census_sha256,witness_raw,witness_sha256):
+def run_frame_pins(*,source,approved_owners,selection_raw,selection_sha256,roster_raw,census_raw,census_sha256,witness_raw,witness_sha256,_progress=None):
     """Exactly one signed retained frame-pin traversal; only scope hashes emitted."""
+    progress = _progress if _progress is not None else lambda _: None
+    progress("pre-source")
     p,selected=prepare(selection_raw=selection_raw,selection_sha256=selection_sha256,roster_raw=roster_raw,
          census_raw=census_raw,census_sha256=census_sha256,witness_raw=witness_raw,witness_sha256=witness_sha256)
     need(type(approved_owners) is list and canon(approved_owners)==canon(approval_owners(selected)))
@@ -83,15 +85,21 @@ def run_frame_pins(*,source,approved_owners,selection_raw,selection_sha256,roste
          and os.path.realpath(source[0])==source[0] and type(source[1]) is list and len(source[1])==9
          and all(type(n) is int for n in source[1]))
     path,pin=source
+    progress("source-custody")
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
     try:
         st=os.fstat(fd)
         need(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o400 and st.st_nlink==1 and st.st_uid==os.geteuid()
              and st.st_size==p["memberBytes"] and stamp(st)==pin==stamp(os.lstat(path)))
+        progress("oracle-plan-or-roster")
         report,scopes=issue_retained_regular_chapter_frame_pins(path,plan_raw=selection_raw,
-                 plan_sha256=selection_sha256,roster_raw=roster_raw)
+                 plan_sha256=selection_sha256,roster_raw=roster_raw,_progress=progress)
+        success=canon(report)==canon(REPORT)
+        if success:progress("source-final-custody")
         need(stamp(os.fstat(fd))==pin==stamp(os.lstat(path)))
+        if success:progress("scope-bridge")
         raw=scope_file(p,selected,report,scopes)
+        progress("source-final-custody")
         need(stamp(os.fstat(fd))==pin==stamp(os.lstat(path)))
         return raw
     finally:os.close(fd)
