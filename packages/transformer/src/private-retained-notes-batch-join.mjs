@@ -88,11 +88,12 @@ function modelPreimage(frame,scope,context){
   return {binding,modelRaw};
 }
 
-function join(input){
+function join(input,progress=()=>{}){
   need(exact(input,['selection','roster','census','witness','scopes','inventory','expected','etReceipt','candidateReceipt','frames']));
   const selection=canonical(input.selection,8192),witness=canonical(input.witness,2<<20);
   const roster=rawPin(input.roster,1<<20),census=rawPin(input.census,4096),censusMeta=JSON.parse(census);
   const inv=rawPin(input.inventory,1<<20);
+  progress("derived-envelope-held");
   const scopeBundle=canonical(input.scopes,64<<10,true),expected=canonical(input.expected,16<<10);
   const et=receipt(input.etReceipt,'independent-et'),candidate=receipt(input.candidateReceipt,'candidate-frame');
   const scopes=scopeBundle.scopes;
@@ -132,6 +133,7 @@ function join(input){
   const expectation=[],observation=[],preimages=[];
   let total=0;
   for(const [i,[scope,pin]] of supported.entries()){
+    progress("derived-frame-held");
     const model=expected.owners[i],f=input.frames[i],name=frameNames[i];
     need(exact(model,['owner','ownerOrdinal','scopeSha256','modelBytes','modelSha256'])&&
          model.owner===scope.owner&&model.ownerOrdinal===scope.ownerOrdinal&&model.scopeSha256===pin&&
@@ -141,6 +143,7 @@ function join(input){
     const raw=rawPin({raw:f.raw,sha256:f.sha256},64<<10);
     need(f.sha256===scope.frameSha256&&same(candidate.outputs[name],[width(raw),f.sha256]));
     const row=witness.rows[scope.ownerOrdinal],context=bindingFrom(scope,pin,row,model,selection);
+    progress("derived-ast-preimage-held");
     const preimage=modelPreimage(raw,scope,context);
     preimages.push(preimage);
     const shared={ordinal:scope.ownerOrdinal,owner:scope.owner,coordinateSha256:row.coordinateSha256,frameSha256:f.sha256};
@@ -150,6 +153,7 @@ function join(input){
         inventorySha256:input.inventory.sha256,modelBytes:model.modelBytes}});
     observation.push({...shared,frame:raw,lanes:{operative:null,credit:null,notes:input.candidateReceipt.sha256,label:null}});
   }
+  progress("derived-survey-held");
   const identity={censusSha256:input.census.sha256,witnessSha256:input.witness.sha256,rosterSha256:input.roster.sha256,
     memberSha256:witness.memberSha256,edition:witness.edition};
   const e=W({schema:'usct.private-title-profile-survey-expectation/v1',...identity,rows:expectation});
@@ -159,6 +163,7 @@ function join(input){
   need(preimages.every(p=>survey.rows[p.binding.ownerOrdinal]?.lanes.notes==='matched')&&
        survey.censusAuthority===false&&survey.roleAuthority===false&&survey.routeAuthority===false&&
        survey.searchAuthority===false&&survey.releaseEligible===false&&survey.stageEligible===false);
+  progress("derived-dto-held");
   return {schema:'usct.private-retained-notes-batch-join/v1',independentRows,survey,
     matched:preimages.map(p=>({...p,content:privateNeutralNotesContent(p.modelRaw,p.binding)})),
     candidateOnly:true,censusAuthority:false,roleAuthority:false,routeAuthority:false,searchAuthority:false,releaseAuthority:false};
@@ -166,4 +171,11 @@ function join(input){
 
 export function joinPrivateRetainedNotesBatch(input){
   try {return join(input);} catch {throw new Error('private-retained-notes-batch-join-held');}
+}
+
+/** Opt-in private diagnostic boundary only. Failure never returns partial data or exception text. */
+export function diagnosePrivateRetainedNotesBatch(input){
+  let phase="derived-input-held";
+  try {return {ok:true,result:join(input,value=>{phase=value;})};}
+  catch {return {ok:false,phase};}
 }

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
-import {expect,it} from 'vitest';
-import {joinPrivateRetainedNotesBatch} from './private-retained-notes-batch-join.mjs';
+import {expect,it,vi} from 'vitest';
+import {diagnosePrivateRetainedNotesBatch,joinPrivateRetainedNotesBatch} from './private-retained-notes-batch-join.mjs';
+import * as contentAdapter from './private-neutral-notes-content.js';
 import {fixture,H,W,canon,pinned,id} from './private-retained-notes-batch-join.fixture.mjs';
 
 it('joins only independently supported owners and preserves absent/held/unexamined without public routes',()=>{
@@ -53,4 +54,44 @@ it('refuses contradictory candidate authority, changed independent phase, and ex
   const candidateReceipt=pinned(canon(candidate)+'\n');
   expect(()=>joinPrivateRetainedNotesBatch({...inputs,candidateReceipt})).toThrow('private-retained-notes-batch-join-held');
  }
+});
+
+it('opt-in diagnostics preserve the exact legacy successful result and refuse bounded input/envelope/frame/AST failures',()=>{
+ const {inputs}=fixture();
+ expect(JSON.stringify(diagnosePrivateRetainedNotesBatch(inputs))).toBe(JSON.stringify({ok:true,result:joinPrivateRetainedNotesBatch(inputs)}));
+ const held=(changed,phase)=>{
+  expect(diagnosePrivateRetainedNotesBatch(changed)).toEqual({ok:false,phase});
+  expect(()=>joinPrivateRetainedNotesBatch(changed)).toThrow('private-retained-notes-batch-join-held');
+ };
+ held({...inputs,selection:{...inputs.selection,sha256:'f'.repeat(64)}},'derived-input-held');
+ held({...inputs,candidateReceipt:{...inputs.candidateReceipt,sha256:'f'.repeat(64)}},'derived-envelope-held');
+ held({...inputs,frames:inputs.frames.slice(0,1)},'derived-envelope-held');
+ held({...inputs,frames:inputs.frames.slice().reverse()},'derived-frame-held');
+ held({...inputs,frames:[{...inputs.frames[0],raw:inputs.frames[1].raw},inputs.frames[1]]},'derived-frame-held');
+ held(fixture({duplicate:true}).inputs,'derived-ast-preimage-held');
+ const expectedObject=JSON.parse(inputs.expected.raw);expectedObject.owners[0].modelSha256='f'.repeat(64);
+ const expected=pinned(canon(expectedObject)),et=JSON.parse(inputs.etReceipt.raw);
+ et.outputs['expected.json']=[Buffer.byteLength(expected.raw),expected.sha256];
+ const etReceipt=pinned(canon(et)+'\n'),candidate=JSON.parse(inputs.candidateReceipt.raw);
+ candidate.reviewedEtReceiptSha256=etReceipt.sha256;candidate.expectedSha256=expected.sha256;
+ const candidateReceipt=pinned(canon(candidate)+'\n');
+ held({...inputs,expected,etReceipt,candidateReceipt},'derived-ast-preimage-held');
+});
+
+it('holds whole-survey witness mismatch outside the supported rows after exact typed preimage',()=>{
+ const {inputs}=fixture(),witness=JSON.parse(inputs.witness.raw);
+ witness.rows[4].identifier='/us/usc/t99/s999';
+ const changed={...inputs,witness:pinned(canon(witness))};
+ expect(diagnosePrivateRetainedNotesBatch(changed)).toEqual({ok:false,phase:'derived-survey-held'});
+ expect(()=>joinPrivateRetainedNotesBatch(changed)).toThrow('private-retained-notes-batch-join-held');
+});
+
+it('DTO boundary returns only finite diagnostic on an injected unit-only adapter failure',()=>{
+ const {inputs}=fixture();
+ const spy=vi.spyOn(contentAdapter,'privateNeutralNotesContent').mockImplementationOnce(()=>{throw Error('invented private detail');});
+ try {
+  expect(diagnosePrivateRetainedNotesBatch(inputs)).toEqual({ok:false,phase:'derived-dto-held'});
+  expect(spy).toHaveBeenCalledTimes(1);
+ } finally {spy.mockRestore();}
+ expect(diagnosePrivateRetainedNotesBatch(inputs).ok).toBe(true);
 });
