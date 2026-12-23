@@ -4,6 +4,7 @@ Hosted discovery never treats missing kernel isolation as a pass. It runs the
 separate in-memory packet/reader tests. A reviewed local execution boundary
 must also pass the physical tests with --namespace; any physical failure fails.
 """
+import hashlib
 import io
 import os
 import pathlib
@@ -34,8 +35,14 @@ def fixture(parent,case,order=NAMES,*,portable=False):
         lock.touch(mode=0o600)
     ar=root/'invented.zip'
     b=io.BytesIO()
-    with zipfile.ZipFile(b,'w',compression=zipfile.ZIP_STORED) as z:
-        for n,value in zip(NAMES,VALUES,strict=True):z.writestr(n,value)
+    large=case=='large'
+    with zipfile.ZipFile(b,'w',compression=zipfile.ZIP_DEFLATED if large else zipfile.ZIP_STORED,compresslevel=1 if large else None) as z:
+        for n,value in zip(NAMES,VALUES,strict=True):
+            if large and n==order[0]:
+                with z.open(n,'w') as entry:
+                    for _ in range(256):entry.write(b'x'*65536)
+                    entry.write(b'x')
+            else:z.writestr(n,value)
         z.writestr('usc02.xml',b'invented unselected')
     archive=b.getvalue()
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
@@ -80,7 +87,7 @@ def fixture(parent,case,order=NAMES,*,portable=False):
                  archiveBytes=aw,archiveSha256=ah,archiveEntries=len(rows),archiveStamp=original,
                  memberBytes=row['uncompressedBytes'],memberCrc32=row['crc32']))
         policy=w(dict(ip,schema='usct.private-fresh-member-measurement-policy/v1',planSha256=h(p),allowedMember=n,
-                      stopMembers=stops,maxMemberBytes=1024,restrictionSha256=h(rest)))
+                      stopMembers=stops,maxMemberBytes=row['uncompressedBytes'] if large else 1024,restrictionSha256=h(rest)))
         elig=w(dict(schema='usct.private-controlled-measurement-eligibility/v1',conflictKey=key,member=n,
                     history='prior-history-incomplete',proof='qualified-artifact-unavailable',knownEquivalent=False,
                     decision='controlled-validation-approved',reviewEvidenceSha256='b'*64))
@@ -95,7 +102,7 @@ def fixture(parent,case,order=NAMES,*,portable=False):
             a,b=f't0-{kind}.json',f't1-{kind}.json'
             raw[a],raw[b]=raw[b],raw[a]
             for i in (0,1):targets[i][kind+'Sha256']=h(raw[f't{i}-{kind}.json'])
-    sel=w(dict(schema='usct.private-restored-member-selection/v1',archiveSha256=ah,intentSha256=h(intent),
+    sel=w(dict(schema=registry.LARGE_SELECTION if large else registry.SELECTION,archiveSha256=ah,intentSha256=h(intent),
                targets=targets,knownTombstones=[]))
     raw.update({'custody.json':cust,'inventory.json':inv,'listing.html':listing,'restriction.json':rest,'selection.json':sel})
     if portable:return archive,raw,s
@@ -174,13 +181,19 @@ class PhysicalFixture:
 
 class Portable(unittest.TestCase):
     def test_real_invented_pair_order_and_second_crc_hold(self):
-        for case,order in (('valid',tuple(reversed(NAMES))),('second-crc',NAMES)):
+        for case,order in (('valid',tuple(reversed(NAMES))),('second-crc',NAMES),('large',('usc08.xml',))):
             with self.subTest(case=case):
                 data,raw,st=fixture(None,case,order,portable=True)
                 txn=m.transaction(raw,['net:[11]','pid:[12]'])
                 args,_,_=m.bindings(raw,txn)
                 mod,_=m.mods(raw)
                 mod.approved_batch(*args)
+                if case=='large':
+                    scope=m.obj(raw['selection.json'])
+                    self.assertEqual(m.obj(txn)['schema'],'usct.private-restored-large-singleton-reservation/v1')
+                    small=dict(raw,**{'selection.json':m.wire(dict(scope,schema='usct.private-restored-member-selection/v1'))})
+                    default_args,_,_=m.bindings(small,m.transaction(small,['net:[11]','pid:[12]']))
+                    with self.assertRaises(ValueError):mod.approved_batch(*default_args)
                 fd=os.memfd_create('invented-portable-zip')
                 try:
                     m.writeall(fd,data);os.lseek(fd,0,os.SEEK_SET)
@@ -199,9 +212,18 @@ class Portable(unittest.TestCase):
                             packet=mod.measure_restored_batch('/invented-batch/invented.zip',*args)
                             m.shape(packet,raw,txn)
                             want=dict(zip(NAMES,VALUES,strict=True))
-                            self.assertEqual([(r['member'],r['memberSha256']) for r in packet['members']],
-                                             [(n,m.sha(want[n])) for n in order])
-                            for bad in (packet['members'][:1],packet['members'][::-1]):
+                            if case=='large':
+                                h=hashlib.sha256()
+                                for _ in range(256):h.update(b'x'*65536)
+                                h.update(b'x')
+                                expected=[(order[0],h.hexdigest())]
+                                self.assertEqual(packet['members'][0]['memberBytes'],16*1024*1024+1)
+                                malformed=([],)
+                            else:
+                                expected=[(n,m.sha(want[n])) for n in order]
+                                malformed=(packet['members'][:1],packet['members'][::-1])
+                            self.assertEqual([(r['member'],r['memberSha256']) for r in packet['members']],expected)
+                            for bad in malformed:
                                 with self.assertRaises(ValueError):m.shape(dict(packet,members=bad),raw,txn)
                     self.assertEqual(opened,list(order))
                 finally:os.close(fd)

@@ -94,8 +94,35 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'^measurement-held$'):self.run_case(**options)
 
 class RestoredBatch(unittest.TestCase):
-    def controls(self,root,count=2,change=None):
+    def controls(self,root,count=2,change=None,*,large=False,width=None,physical=False):
         original,_,listing,inv,base,_=Test().fixture(root,'usc07.xml')
+        if physical:
+            actual=width-1 if change=='large-short' else width
+            block=b'x'*65536
+            with zipfile.ZipFile(original,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+                with z.open('usc07.xml','w') as stream:
+                    while actual:
+                        size=min(len(block),actual);stream.write(block[:size]);actual-=size
+                z.writestr('usc02.xml',b'other invented')
+            if change in ('large-short','large-crc'):
+                with zipfile.ZipFile(original) as z:
+                    first=z.infolist()[0];central=z.start_dir
+                # Coherently update outer byte pins while the invented
+                # expanded stream stays one byte short / CRC-disagrees.
+                with original.open('r+b') as stream:
+                    for offset in ((22,central+24) if change=='large-short' else (14,central+16)):
+                        stream.seek(offset)
+                        stream.write(struct.pack('<I',width if change=='large-short' else first.CRC^1))
+            with zipfile.ZipFile(original) as z:
+                for row,entry in zip(inv['members'],z.infolist(),strict=True):
+                    row.update(uncompressedBytes=entry.file_size,crc32=f'{entry.CRC:08x}',
+                               compressedBytes=entry.compress_size,headerOffset=entry.header_offset,
+                               flags=entry.flag_bits,compressionMethod=entry.compress_type)
+            archive=original.read_bytes() # compressed invented fixture only
+            sp=dict(bytes=len(archive),sha256=H(archive),stamp=M.stamp(original.lstat()))
+            inv['aggregate'].update(sp)
+            base.update(archiveBytes=sp['bytes'],archiveSha256=sp['sha256'],archiveStamp=sp['stamp'])
+        if width is not None:inv['members'][0]['uncompressedBytes']=width
         restored=root/'restored.zip'
         restored.write_bytes(original.read_bytes())
         restored.chmod(0o600)
@@ -122,7 +149,8 @@ class RestoredBatch(unittest.TestCase):
                        memberBytes=row['uncompressedBytes'],memberCrc32=row['crc32']))
             policy=J(dict(schema='usct.private-fresh-member-measurement-policy/v1',
                 inventorySha256=H(raw),listingSha256=H(listing),planSha256=H(plan),allowedMember=member,
-                stopMembers=stops,maxMemberBytes=M.MAX_BYTES,measurementOnly=True,restrictionSha256=H(restriction)))
+                stopMembers=stops,maxMemberBytes=(row['uncompressedBytes'] if large and change!='widened-policy' else M.MAX_BYTES),
+                measurementOnly=True,restrictionSha256=H(restriction)))
             e=J(dict(schema='usct.private-controlled-measurement-eligibility/v1',conflictKey=key,
                 member=member,history='never-issued' if change=='never-issued' else 'prior-history-incomplete',
                 proof='qualified-artifact-unavailable' if change!='unknown' else 'unknown',
@@ -136,10 +164,43 @@ class RestoredBatch(unittest.TestCase):
             controls.append((plan,policy,e,c))
         if change=='missing':controls.pop()
         if change=='duplicate':targets[-1]=targets[0];controls[-1]=controls[0]
-        batch=J(dict(schema='usct.private-restored-member-batch/v2',inventorySha256=H(raw),
+        batch=J(dict(schema=M.RESTORED_LARGE_SINGLETON if large else 'usct.private-restored-member-batch/v2',inventorySha256=H(raw),
             listingSha256=H(listing),restrictionSha256=H(restriction),restoredCustodySha256=H(custody),
             targets=targets,measurementOnly=True))
         return restored,(raw,listing,restriction,H(restriction),batch,H(batch),custody,tuple(controls))
+
+    def test_large_profile_exact_singleton_boundaries_before_io(self):
+        cap=16*1024*1024
+        for width,large,n,change,ok in ((cap,False,1,None,True),(cap+1,False,1,None,False),
+                (cap,True,1,None,False),(cap+1,True,1,None,True),(M.MAX_BYTES,True,1,None,True),
+                (M.MAX_BYTES+1,True,1,None,False),(cap+1,True,2,None,False),
+                (cap+1,True,1,'widened-policy',False),(cap+1,True,1,'known',False),(cap+1,True,1,'stop',False)):
+            with self.subTest(width=width,large=large,count=n,change=change),tempfile.TemporaryDirectory() as d:
+                p,a=self.controls(Path(d),n,change,large=large,width=width)
+                with patch.object(M,'_hold_pinned_archive',side_effect=AssertionError('unexpected archive access')):
+                    if ok:
+                        _,rows=M.approved_batch(*a)
+                        self.assertEqual([x[0]['memberBytes'] for x in rows],[width])
+                    else:
+                        with self.assertRaises(ValueError):M.measure_restored_batch(p,*a)
+
+    def test_large_stream_and_corrupt_or_short_invented_member(self):
+        width=16*1024*1024+1
+        for change in (None,'large-crc','large-short'):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as d:
+                p,a=self.controls(Path(d),1,change,large=True,width=width,physical=True)
+                if change:
+                    with self.assertRaisesRegex(ValueError,'^restored-batch-held$'):M.measure_restored_batch(p,*a)
+                else:
+                    r=M.measure_restored_batch(p,*a)
+                    h=hashlib.sha256()
+                    for _ in range(width//65536):h.update(b'x'*65536)
+                    h.update(b'x'*(width%65536))
+                    self.assertEqual(r['members'][0]['memberSha256'],h.hexdigest())
+                    self.assertEqual(r['members'][0]['memberBytes'],width)
+                    self.assertIs(r['members'][0]['originalMemberEofVerified'],True)
+                    self.assertTrue(all(r[k] is False for k in
+                                         ('candidateAuthority','censusAuthority','roleAuthority','releaseAuthority')))
 
     def test_restored_single_and_pair_one_outer_and_directory(self):
         for n in (1,2):
