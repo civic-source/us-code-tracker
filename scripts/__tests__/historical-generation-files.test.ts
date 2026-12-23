@@ -37,8 +37,9 @@ describe('historical generation real filesystem admission', () => {
       'ec6bdb638f414a142a29770af66d4e2895664bfc0290e168d17d6ac67e9c4d3f',
       'bba62adada5c28a9fcb6f4fe91d8c66a0643e1b04ca24b9664ee09e41c728a66',
       '648d671d68fddfd271ac265adbd4083a1788e6754d95df6bb608e6cc2e1959c5',
+      'e929c0e43c0346b37f4354c0e5695bef6f185060bf26ae2c21bf092ff00f0354',
     ]);
-    expect(new Set(Object.values(registry.active))).toEqual(new Set([registry.generations[3]!.recipeSha256]));
+    expect(new Set(Object.values(registry.active))).toEqual(new Set([registry.generations[4]!.recipeSha256]));
   });
 
   it('cannot redirect a checked registry to a replacement symlink', () => {
