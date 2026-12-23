@@ -210,13 +210,15 @@ def read_retained_member(path, member_bytes, member_sha256, member_crc32, *, _ob
 
 
 @contextmanager
-def _hold_pinned_archive(path, archive_bytes, archive_sha256):
+def _hold_pinned_archive(path, archive_bytes, archive_sha256, *, _preflight=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     with os.fdopen(os.open(path, flags), 'rb') as stream:
         metadata = os.fstat(stream.fileno())
         expected = file_stamp(metadata)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != archive_bytes or file_stamp(os.lstat(path)) != expected:
             raise ValueError('Archive byte pin mismatch')
+        if _preflight is not None:
+            _preflight(stream)
         hasher = hashlib.sha256()
         remaining = archive_bytes
         while remaining:
