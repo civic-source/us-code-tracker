@@ -193,3 +193,25 @@ it('checks the opt-in neutral structural Notes AST without publication', () => {
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 25_000);
+
+it('checks the opt-in independent ET and candidate frame batch transport on invented members', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_neutral_notes_batch.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
+
+it('checks one-shot retained Notes scope-purpose reservations without publisher source', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_retained_notes_registry.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
