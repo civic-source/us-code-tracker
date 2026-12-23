@@ -22,9 +22,9 @@ FLAGS=os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK
 FALSES=('candidateAuthority','censusAuthority','roleAuthority','releaseAuthority')
 STOP=[]
 HEX=re.compile('[a-f0-9]{64}')
-BLOB={'fresh_member_measurement.py':'591cd62d8cfa6241112541cea95b0e608c5eae836fdc03d75c4bf119c5f59b73',
+BLOB={'fresh_member_measurement.py':'2e29a7ee7bf3d6a64fbc8d6c3cec0a98efb671a87b7ea3e55ae4392b61268239',
       'olrc_archive_member.py':'4808cc264e9a77b580ad910be0ed7328a50a2ebbe1100a4e9669dc303cb26dbb',
-      'private_restored_member_registry.py':'2782aaf948a68225d246cf57f43a94136541abf663f0c179ee05df389c8fde30'}
+      'private_restored_member_registry.py':'8f7d6f96d502bab4ce94ad34074b3709cc81f759d2ffcbe1053bec060d809ea5'}
 
 def need(ok):
     if not ok:raise ValueError('private-restored-batch-held')
@@ -217,9 +217,15 @@ def commit_candidate(out,terminal):
         need(not STOP and not (signal.sigpending() & STOP_SIGNALS))
     finally:signal.pthread_sigmask(signal.SIG_SETMASK,old)
 
+def large_selection(scope):
+    need(scope['schema'] in ('usct.private-restored-member-selection/v1',
+         'usct.private-restored-large-singleton-selection/v1'))
+    return scope['schema']=='usct.private-restored-large-singleton-selection/v1'
+
 def bindings(raw,txn):
     scope=obj(raw['selection.json']);c=raw['custody.json'];r=raw['restriction.json']
-    _,count=roster(raw);need(type(scope['targets']) is list and len(scope['targets'])==count)
+    large=large_selection(scope)
+    _,count=roster(raw);need(type(scope['targets']) is list and len(scope['targets'])==count and (not large or count==1))
     inputs=[];specs=[];plans=[]
     for i,t in enumerate(scope['targets']):
         plan,policy,e=(raw[f't{i}-{field}.json'] for field in TARGET_FIELDS)
@@ -233,7 +239,8 @@ def bindings(raw,txn):
         specs.append(dict(member=p['member'],planSha256=sha(plan),policySha256=sha(policy),
                           eligibilitySha256=sha(e),claimSha256=sha(claim)))
         inputs.append((plan,policy,e,claim));plans.append(p)
-    batch=wire(dict(schema='usct.private-restored-member-batch/v2',inventorySha256=sha(raw['inventory.json']),
+    schema='usct.private-restored-large-singleton/v1' if large else 'usct.private-restored-member-batch/v2'
+    batch=wire(dict(schema=schema,inventorySha256=sha(raw['inventory.json']),
                     listingSha256=sha(raw['listing.html']),restrictionSha256=sha(r),
                     restoredCustodySha256=sha(c),targets=specs,measurementOnly=True))
     return (raw['inventory.json'],raw['listing.html'],r,sha(r),batch,sha(batch),c,tuple(inputs)),plans,specs
@@ -257,7 +264,9 @@ def shape(result,raw,txn):
 
 def transaction(raw,host):
     scope=obj(raw['selection.json'])
-    return wire(dict(schema='usct.private-restored-member-reservation/v1',purpose='digest-only',
+    schema=('usct.private-restored-large-singleton-reservation/v1' if large_selection(scope)
+            else 'usct.private-restored-member-reservation/v1')
+    return wire(dict(schema=schema,purpose='digest-only',
         archiveSha256=scope['archiveSha256'],intentSha256=scope['intentSha256'],
         hostNS=host,targets=scope['targets'],selectionSha256=sha(raw['selection.json'])))
 

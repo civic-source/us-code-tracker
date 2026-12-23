@@ -124,6 +124,9 @@ def measure_member(path,inventory_raw,listing_raw,plan_raw,policy_raw,reviewed_p
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,EOFError,zipfile.BadZipFile,zlib.error,RecursionError):
         raise ValueError('measurement-held') from None
 
+RESTORED_LARGE_SINGLETON = 'usct.private-restored-large-singleton/v1'
+RESTORED_STANDARD_CAP = 16*1024*1024
+
 # Additive restored-v0 lane. This key is shared with earlier digest-only
 # activity; a new inode, batch, or version does not make a new purpose.
 def measurement_conflict_key(archive_sha,member):
@@ -142,9 +145,10 @@ def approved_batch(inventory,listing,restriction,restriction_pin,batch,batch_pin
          all(type(entry) is tuple and len(entry)==4 and
              all(bounded(raw,8192) for raw in entry) for entry in selections))
     ctrl=pinned(batch,batch_pin,8192)
+    large=ctrl.get('schema')==RESTORED_LARGE_SINGLETON
     need(set(ctrl)=={'schema','inventorySha256','listingSha256','restrictionSha256',
                      'restoredCustodySha256','targets','measurementOnly'} and
-         ctrl['schema']=='usct.private-restored-member-batch/v2' and ctrl['measurementOnly'] is True and
+         (large or ctrl['schema']=='usct.private-restored-member-batch/v2') and ctrl['measurementOnly'] is True and
          ctrl['inventorySha256']==digest(inventory) and ctrl['listingSha256']==digest(listing) and
          ctrl['restrictionSha256']==restriction_pin)
     restored=pinned(custody,ctrl['restoredCustodySha256'],8192)
@@ -161,13 +165,16 @@ def approved_batch(inventory,listing,restriction,restriction_pin,batch,batch_pin
          stat.S_ISREG(st[2]) and st[3]==1 and type(restored['archiveBytes']) is int and
          0<restored['archiveBytes']==st[5]<=MAX_BYTES and type(restored['archiveEntries']) is int)
     need(type(selections) is tuple and type(ctrl['targets']) is list and
-         1<=len(selections)==len(ctrl['targets'])<=2)
+         1<=len(selections)==len(ctrl['targets'])<=(1 if large else 2))
     chosen=[];keys=set();commits=set()
     for spec,inputs in zip(ctrl['targets'],selections,strict=True):
         need(set(spec)=={'member','planSha256','policySha256','eligibilitySha256','claimSha256'})
         plan_raw,policy_raw,eligibility_raw,claim_raw=inputs
         need(digest(plan_raw)==spec['planSha256'])
         p,row=approved(inventory,listing,plan_raw,policy_raw,spec['policySha256'],restriction,restriction_pin)
+        if large:
+            need(RESTORED_STANDARD_CAP<p['memberBytes']<=MAX_BYTES and
+                 json.loads(policy_raw)['maxMemberBytes']==p['memberBytes'])
         name=p['member'];need(name==spec['member'] and re.fullmatch(r'usc[0-9]{2}\.xml',name) and name not in keys)
         keys.add(name)
         need(all(type(p[k]) is type(restored[k]) and p[k]==restored[k]
@@ -190,7 +197,7 @@ def approved_batch(inventory,listing,restriction,restriction_pin,batch,batch_pin
         commits.add(c['registryCommitSha256'])
         chosen.append((p,row,conflict,spec))
     need(len(commits)==1)
-    need(sum(p['memberBytes'] for p,_,_,_ in chosen)<=16*1024*1024)
+    if not large:need(sum(p['memberBytes'] for p,_,_,_ in chosen)<=RESTORED_STANDARD_CAP)
     return restored,chosen
 
 

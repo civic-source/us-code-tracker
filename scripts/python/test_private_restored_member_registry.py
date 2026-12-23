@@ -10,11 +10,12 @@ HOST=['net:[500]','pid:[501]']
 def leaf(n):
     return dict(member=n,memberBytes=17,conflictKey=m.member_key(ART,n),eligibilitySha256='b'*64,
                 planSha256='c'*64,policySha256='d'*64)
-def selection(names,known=()):
-    return m.wire(dict(schema='usct.private-restored-member-selection/v1',archiveSha256=ART,
-                       intentSha256='e'*64,targets=[leaf(n) for n in names],knownTombstones=sorted(known)))
-def call(root,names,known=()):
-    raw=selection(names,known)
+def selection(names,known=(),*,large=False,width=17):
+    return m.wire(dict(schema=m.LARGE_SELECTION if large else m.SELECTION,archiveSha256=ART,
+                       intentSha256='e'*64,targets=[dict(leaf(n),memberBytes=width) for n in names],
+                       knownTombstones=sorted(known)))
+def call(root,names,known=(),*,large=False,width=17):
+    raw=selection(names,known,large=large,width=width)
     return m.reserve_targets(path=str(root),registry_id=m.identity(root.lstat()),
            lock_stamp=m.stamp((root/'registry.lock').lstat()),selection=raw,selection_sha256=m.digest(raw),host=HOST)
 def invented_root(parent):
@@ -30,6 +31,33 @@ class Test(unittest.TestCase):
         with self.assertRaises(ValueError):m.targets([dict(t,memberBytes=True)],ART)
         with self.assertRaises(ValueError):m.targets([dict(t,conflictKey='0'*64)],ART)
         self.assertEqual(m.targets([leaf('usc44.xml'),t],ART),[leaf('usc44.xml')['conflictKey'],t['conflictKey']])
+    def test_large_caps_and_same_key_across_profiles(self):
+        row=leaf('usc07.xml');k=row['conflictKey']
+        for w in (m.TOTAL+1,m.LARGE_MAX):
+            self.assertEqual(m.targets([dict(row,memberBytes=w)],ART,large=True),[k])
+            with self.assertRaises(ValueError):m.targets([dict(row,memberBytes=w)],ART)
+        for w in (m.TOTAL,m.LARGE_MAX+1):
+            with self.assertRaises(ValueError):m.targets([dict(row,memberBytes=w)],ART,large=True)
+        with self.assertRaises(ValueError):
+            m.targets([dict(row,memberBytes=m.TOTAL+1),dict(leaf('usc08.xml'),memberBytes=m.TOTAL+1)],ART,large=True)
+
+    def test_large_same_key_conflicts_with_both_old_profiles_and_known(self):
+        for first in ('legacy','standard','large','known'):
+            with self.subTest(first=first),tempfile.TemporaryDirectory() as d:
+                root=invented_root(d);k=m.member_key(ART,'usc07.xml')
+                if first=='legacy':(root/(k+'.claim')).touch(mode=0o400)
+                if first in ('standard','large'):
+                    wide=first=='large'
+                    with call(root,('usc07.xml',),large=wide,width=m.TOTAL+1 if wide else 17) as prior:
+                        tx=m.parse(prior['transaction'])
+                        self.assertEqual(tx['schema'],m.LARGE_RESERVATION if wide else m.RESERVATION)
+                before=sorted(root.iterdir());wide=first!='large'
+                with self.assertRaises(ValueError):
+                    with call(root,('usc07.xml',),[k] if first=='known' else (),large=wide,
+                              width=m.TOTAL+1 if wide else 17):
+                        self.fail('known or already allocated profile key yielded')
+                self.assertEqual(sorted(root.iterdir()),before)
+
     def test_known_rejected_before_fs_open(self):
         raw=selection(('usc07.xml','usc08.xml'),[m.member_key(ART,'usc08.xml')])
         with patch.object(m.os,'open',side_effect=AssertionError('known target attempted registry access')):

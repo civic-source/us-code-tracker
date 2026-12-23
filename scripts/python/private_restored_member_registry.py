@@ -16,6 +16,11 @@ FLAGS=os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK
 CAP=8192
 FILES=128
 TOTAL=16*1024*1024
+LARGE_MAX=128*1024*1024
+SELECTION='usct.private-restored-member-selection/v1'
+LARGE_SELECTION='usct.private-restored-large-singleton-selection/v1'
+RESERVATION='usct.private-restored-member-reservation/v1'
+LARGE_RESERVATION='usct.private-restored-large-singleton-reservation/v1'
 
 def need(ok):
     if not ok:raise ValueError('private-member-reservation-held')
@@ -43,14 +48,14 @@ def member_key(archive,member):
     need(hexpin(archive) and type(member) is str and MEMBER.fullmatch(member) and member not in STOP)
     return digest(wire(dict(archiveSha256=archive,member=member,purpose='digest-only')))
 
-def targets(items,archive):
-    need(type(items) is list and 1<=len(items)<=2)
+def targets(items,archive,*,large=False):
+    need(type(large) is bool and type(items) is list and 1<=len(items)<=(1 if large else 2))
     for r in items:
         need(type(r) is dict and set(r)=={'member','memberBytes','conflictKey','eligibilitySha256','planSha256','policySha256'} and
              r['conflictKey']==member_key(archive,r['member']) and type(r['memberBytes']) is int and
-             0<r['memberBytes']<=TOTAL and all(hexpin(r[k]) for k in ('eligibilitySha256','planSha256','policySha256')))
+             (TOTAL if large else 0)<r['memberBytes']<=(LARGE_MAX if large else TOTAL) and all(hexpin(r[k]) for k in ('eligibilitySha256','planSha256','policySha256')))
     keys=[r['conflictKey'] for r in items]
-    need(len(set(keys))==len(keys) and sum(r['memberBytes'] for r in items)<=TOTAL)
+    need(len(set(keys))==len(keys) and (large or sum(r['memberBytes'] for r in items)<=TOTAL))
     return keys
 
 def observed_host(v):
@@ -84,9 +89,9 @@ def scan(reg):
             raw,_=leaf(reg,name);tx=parse(raw)
             need(pat[1]==digest(raw) and set(tx)=={'schema','purpose','archiveSha256','intentSha256',
                  'hostNS','targets','selectionSha256'} and
-                 tx['schema']=='usct.private-restored-member-reservation/v1' and tx['purpose']=='digest-only' and
+                 tx['schema'] in (RESERVATION,LARGE_RESERVATION) and tx['purpose']=='digest-only' and
                  observed_host(tx['hostNS']) and all(hexpin(tx[k]) for k in ('archiveSha256','intentSha256','selectionSha256')))
-            keys=targets(tx['targets'],tx['archiveSha256'])
+            keys=targets(tx['targets'],tx['archiveSha256'],large=tx['schema']==LARGE_RESERVATION)
             need(used.isdisjoint(keys));used.update(keys)
     return used,count
 
@@ -120,9 +125,10 @@ def reserve_targets(*,path,registry_id,lock_stamp,selection,selection_sha256,hos
          digest(selection)==selection_sha256 and observed_host(host))
     scope=parse(selection)
     need(set(scope)=={'schema','archiveSha256','intentSha256','targets','knownTombstones'} and
-         scope['schema']=='usct.private-restored-member-selection/v1' and
+         scope['schema'] in (SELECTION,LARGE_SELECTION) and
          hexpin(scope['archiveSha256']) and hexpin(scope['intentSha256']))
-    keys=targets(scope['targets'],scope['archiveSha256'])
+    large=scope['schema']==LARGE_SELECTION
+    keys=targets(scope['targets'],scope['archiveSha256'],large=large)
     known=scope['knownTombstones']
     need(type(known) is list and len(known)<=256 and all(hexpin(k) for k in known) and
          known==sorted(set(known)) and set(known).isdisjoint(keys))
@@ -140,7 +146,7 @@ def reserve_targets(*,path,registry_id,lock_stamp,selection,selection_sha256,hos
             registry_names(path,reg,registry_id,lock,lock_stamp)
             occupied,count=scan(reg)
             need(count<FILES and occupied.isdisjoint(keys))
-            b=wire(dict(schema='usct.private-restored-member-reservation/v1',purpose='digest-only',
+            b=wire(dict(schema=LARGE_RESERVATION if large else RESERVATION,purpose='digest-only',
                 archiveSha256=scope['archiveSha256'],intentSha256=scope['intentSha256'],
                 hostNS=host,targets=scope['targets'],selectionSha256=selection_sha256))
             need(len(b)<=CAP)

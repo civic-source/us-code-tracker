@@ -33,10 +33,12 @@ def compose(*,inventory,listing,restriction,custody,review,review_sha256):
     rev=measurement.pinned(review,review_sha256,8192)
     need(set(rev)=={'schema','inventorySha256','listingSha256','restrictionSha256','restoredCustodySha256',
         'runnerSha256','targets','knownTombstones'} and
-        rev['schema']=='usct.private-restored-member-control-review/v1' and
+        rev['schema'] in ('usct.private-restored-member-control-review/v1',
+                          'usct.private-restored-large-singleton-control-review/v1') and
         type(rev['runnerSha256']) is str and HEX.fullmatch(rev['runnerSha256']))
+    large=rev['schema']=='usct.private-restored-large-singleton-control-review/v1'
     known=rev['knownTombstones'];rows=rev['targets']
-    need(type(rows) is list and 1<=len(rows)<=2 and type(known) is list and len(known)<=256 and
+    need(type(rows) is list and 1<=len(rows)<=(1 if large else 2) and type(known) is list and len(known)<=256 and
         all(type(k) is str and HEX.fullmatch(k) for k in known) and known==sorted(set(known)))
     for k,raw in (('inventorySha256',inventory),('listingSha256',listing),
                   ('restrictionSha256',restriction),('restoredCustodySha256',custody)):
@@ -82,9 +84,9 @@ def compose(*,inventory,listing,restriction,custody,review,review_sha256):
         specs.append(dict(member=name,planSha256=h(p),policySha256=h(policy),eligibilitySha256=e_sha,
                           claimSha256=h(synthetic)))
         selections.append((p,policy,eligible,synthetic))
-    keys=registry.targets(expected,agg['sha256'])
+    keys=registry.targets(expected,agg['sha256'],large=large)
     need(set(known).isdisjoint(keys))
-    synthetic_batch=w(dict(common,schema='usct.private-restored-member-batch/v2',
+    synthetic_batch=w(dict(common,schema=measurement.RESTORED_LARGE_SINGLETON if large else 'usct.private-restored-member-batch/v2',
                            restrictionSha256=rev['restrictionSha256'],restoredCustodySha256=rev['restoredCustodySha256'],
                            targets=specs))
     _,planned=measurement.approved_batch(inventory,listing,restriction,rev['restrictionSha256'],
@@ -93,7 +95,7 @@ def compose(*,inventory,listing,restriction,custody,review,review_sha256):
     need(members==[plan['member'] for plan,_,_,_ in planned])
     intent=w(dict(schema='usct.private-restored-batch-intent/v1',codeSha256=rev['runnerSha256'],
                   members=members,approvalSha256=review_sha256))
-    raw['selection.json']=w(dict(schema='usct.private-restored-member-selection/v1',
+    raw['selection.json']=w(dict(schema=registry.LARGE_SELECTION if large else registry.SELECTION,
                 archiveSha256=agg['sha256'],intentSha256=h(intent),targets=expected,knownTombstones=known),SELECTION_CAP)
     return {'controls':raw,'controlPins':{n:[len(b),h(b)] for n,b in raw.items()},
             'intentDraft':intent,'intentSha256':h(intent),'conflictKeys':keys}

@@ -62,6 +62,26 @@ class Controls(unittest.TestCase):
             with patch.object(composer.measurement,'digest',side_effect=AssertionError('hash before cap')):
                 with self.assertRaises(ValueError):
                     composer.compose(**dict(files,**{key:b'x'*(cap+1)}),review=r,review_sha256='a'*64)
+    def test_explicit_large_review_and_selection_only(self):
+        files,review=self.prepare(('usc08.xml',))
+        inv=runner.obj(files['inventory']);wide=16*1024*1024+1
+        chosen=next(r for r in inv['members'] if r['filename']=='usc08.xml')
+        chosen['uncompressedBytes']=wide
+        files['inventory']=runner.wire(inv)
+        restrict=runner.obj(files['restriction']);restrict['inventorySha256']=runner.sha(files['inventory'])
+        files['restriction']=runner.wire(restrict)
+        review['targets'][0]['uncompressedBytes']=wide
+        review['inventorySha256']=runner.sha(files['inventory']);review['restrictionSha256']=runner.sha(files['restriction'])
+        with self.assertRaises(ValueError):self.call(files,review)
+        review['schema']='usct.private-restored-large-singleton-control-review/v1'
+        result=self.call(files,review)
+        raw=result['controls'];scope=runner.obj(raw['selection.json'])
+        self.assertEqual(scope['schema'],'usct.private-restored-large-singleton-selection/v1')
+        self.assertEqual(scope['targets'][0]['memberBytes'],wide)
+        self.assertEqual(runner.obj(raw['t0-policy.json'])['maxMemberBytes'],wide)
+        review['targets'].append(dict(review['targets'][0]))
+        with self.assertRaises(ValueError):self.call(files,review)
+
     def test_emitted_selection_cap_is_checked_before_hash(self):
         files,review=self.prepare(NAMES)
         hashes=sorted(hashlib.sha256(f'invented-{i}'.encode()).hexdigest() for i in range(120))
