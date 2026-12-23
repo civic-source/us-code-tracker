@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 /** Private source-profile matrix. No build, grants, or default import integration. */
 import { createHash } from 'node:crypto';
 import { decodeDetachedOwner } from './owned-owner-frame.js';
+import { projectPrivateNeutralNotesAst } from './private-neutral-notes-ast.js';
 import { projectOrderedNotesChildren,projectDatedEditorialNotes,projectActOnlyDerivationNotes,
   projectGroupedNotesWrapper } from './candidate-typed-notes.js';
 const LANES=['operative','credit','notes','label'];
@@ -230,10 +231,17 @@ function reduceMatrix(planRaw,planPin,observedRaw,observedPin,rosterRaw,censusRa
       try{
         if(k==='notes'){
           need(typeof x.frame==='string'&&Buffer.byteLength(x.frame)<=CAPS.frame&&H(x.frame)===s.frameSha256);
+          const reader=readerBindings.get(i);
+          if(reader?.abi===GENERIC_NOTES){
+            // Explicit opt-in ABI; never fall back to a legacy topic projector after a generic hold.
+            const projection=projectPrivateNeutralNotesAst(x.frame,{scopeRaw:reader.scopeRaw,scopeSha256:reader.scopeSha256,
+              ancestors:s.ancestors,wrapperSlot:s.notesSlot});
+            profile=GENERIC_NOTES;
+            return Buffer.byteLength(projection)===reader.modelBytes&&H(projection)===expected?'matched':'held';
+          }
           const selected=notes(decodeDetachedOwner(x.frame,{batchOrdinal:i,ancestors:s.ancestors}),s,protectedIds,protectedIdentifiers);
           if(selected===null)return expected==='absent'?'absent':'held';
           profile=selected[0];
-          const reader=readerBindings.get(i);
           const projection=reader?scopedReaderNotes(selected,s,reader):selected[1];
           return H(JSON.stringify(projection))===expected?'matched':'held';
         }
@@ -270,6 +278,7 @@ function sparse(xs,all){
 }
 
 const SCOPED_NOTES="scoped-reader-notes-v1";
+const GENERIC_NOTES="generic-neutral-notes-ast-v1";
 const SCOPED_PROFILES=new Set(['ordinary','dated','act-only']);
 function detachedReaderControl(raw,pin,cap,requireLf){
   need(typeof raw==='string'&&Buffer.byteLength(raw)>0&&Buffer.byteLength(raw)<=cap&&valid(pin,SHA)&&H(raw)===pin);
@@ -319,7 +328,9 @@ function scopedControls(control,w,title){
   return {edition:inv.release,scopes,records,inventoryPin:control.inventoryPin,scopesPin:control.scopesPin};
 }
 function readerBinding(meta,control,s){
-  need(control!==null&&exact(meta,['abi','scopeSha256','scopeFileSha256','inventorySha256'])&&meta.abi===SCOPED_NOTES&&
+  const generic=meta?.abi===GENERIC_NOTES;
+  need(control!==null&&exact(meta,['abi','scopeSha256','scopeFileSha256','inventorySha256',...(generic?['modelBytes']:[])])&&
+    (generic?Number.isInteger(meta.modelBytes)&&meta.modelBytes>0&&meta.modelBytes<=CAPS.lane:meta.abi===SCOPED_NOTES)&&
     meta.scopeFileSha256===control.scopesPin&&meta.inventorySha256===control.inventoryPin&&
     s.expected.notes!==null&&s.expected.notes!=='absent'&&s.notesSlot!==null&&s.status==='undeclared'&&s.ancestors.length===2);
   const scope=control.scopes.get(s.ordinal), inv=control.records.get(s.owner);
@@ -327,6 +338,7 @@ function readerBinding(meta,control,s){
   need(scope!==undefined&&scope[1]===meta.scopeSha256&&scope[0].frameSha256===s.frameSha256&&
     title[0]==='title'&&ch[0]==='chapter'&&valid(title[2],ID)&&valid(ch[2],ID)&&
     inv!==undefined&&inv.disposition==='chapter'&&inv.members===null&&inv.chapterIdentifier===ch[1]);
+  if(generic)return {abi:GENERIC_NOTES,scopeRaw:strictSorted(scope[0]),scopeSha256:scope[1],modelBytes:meta.modelBytes};
   return {edition:control.edition,titleId:title[2],chapterId:ch[2],chapterIdentifier:ch[1]};
 }
 function scopedReaderNotes([profile,notes],s,reader){
