@@ -182,3 +182,14 @@ it('checks acquisition-only composition without opening source or publishing', (
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 20_000);
+
+it('checks the opt-in neutral structural Notes AST without publication', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_neutral_notes_ast_oracle.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
