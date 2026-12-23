@@ -14,6 +14,7 @@ from uslm_stream_xml import feed_xml
 
 CAPTURE_EVENTS = 4096
 MAX_RETAINED_NOTES_BYTES = 64 * 1024
+MAX_RETAINED_FRAME_BYTES = 8 * MAX_FRAME
 SCOPE_KEYS = {"schema", "member", "edition", "memberSha256", "frameSha256", "owner",
               "identifier", "ownerOrdinal", "physicalOrdinals", "ownerQName", "publisherStatus"}
 CENSUS_KEYS = {"archive_bytes", "archive_sha256", "archive_entries", "member", "member_bytes",
@@ -48,7 +49,7 @@ def _selected(scopes, census):
 
 
 class _SelectedNotes(_NativeTarget):
-    def __init__(self, title, edition, roster, selected, *, output_cap=None):
+    def __init__(self, title, edition, roster, selected, *, output_cap=None, full_frames=False):
         super().__init__(title, edition, roster)
         self.selected = selected
         self.identities = set()
@@ -60,6 +61,9 @@ class _SelectedNotes(_NativeTarget):
         self.results = []
         self.output_cap = output_cap
         self.output_bytes = 0
+        self.full_frames = full_frames
+        self.frames = []
+        self.frame_bytes = 0
 
     def _owner(self, tag, attrs, slot):
         ordinal = self.count
@@ -121,6 +125,12 @@ class _SelectedNotes(_NativeTarget):
             if self.output_cap is not None and result[1] is not None:
                 self.output_bytes += len(result[1])
                 need(self.output_bytes <= self.output_cap, "notes-aggregate-output-cap")
+            if self.full_frames:
+                need(len(frame) <= MAX_FRAME and digest(frame) == s["frameSha256"] and
+                     len(self.events_out) <= CAPTURE_EVENTS, "notes-full-frame-pin")
+                self.frame_bytes += len(frame)
+                need(self.frame_bytes <= MAX_RETAINED_FRAME_BYTES, "notes-full-frame-cap")
+                self.frames.append((s["ownerOrdinal"], pin, frame))
             self.results.append(result)
             self.current = self.events_out = None
 
@@ -157,14 +167,18 @@ def observe_regular_native_notes(archive_path, *, selected_scopes, **census):
 
 def observe_retained_regular_native_notes(source_path, *, selected_scopes, member,
                                           member_bytes, member_sha256, member_crc32, edition,
-                                          expected_roster, expected_roster_bytes, expected_roster_sha256):
+                                          expected_roster, expected_roster_bytes, expected_roster_sha256,
+                                          full_frames=False):
     """Neutral Notes over retained bytes; independently authenticated origin is external.
 
     The expected roster may be exact immutable NDJSON bytes or a binary reader.
     Its independent pin and width are mandatory for either transport.
+    Opt-in full_frames returns (ordinal, scope SHA, original canonical frame bytes)
+    only after full roster and retained-member custody verification.
     """
     phase = "selection-held"
     try:
+        need(type(full_frames) is bool, "notes-full-frame-mode")
         match = re.fullmatch(r"usc(0[1-9]|[1-9][0-9])\.xml", member) if type(member) is str else None
         need(match is not None and type(member_bytes) is int and 0 < member_bytes <= MAX_STREAM_MEMBER and
              type(member_sha256) is str and HASH.fullmatch(member_sha256) and
@@ -179,13 +193,19 @@ def observe_retained_regular_native_notes(source_path, *, selected_scopes, membe
             expected_roster = BytesIO(expected_roster)
         need(callable(getattr(expected_roster, "read", None)), "notes-retained-roster-reader")
         roster = _Roster(expected_roster, expected_roster_bytes, expected_roster_sha256)
-        target = _SelectedNotes(str(int(match[1])), edition, roster, selected, output_cap=MAX_RETAINED_NOTES_BYTES)
+        target = _SelectedNotes(str(int(match[1])), edition, roster, selected, output_cap=MAX_RETAINED_NOTES_BYTES,
+                                full_frames=full_frames)
         phase = "retained-member-or-source-held"
         read_retained_member(source_path, member_bytes, member_sha256, int(member_crc32, 16),
                              _observer=lambda read: feed_xml(read, target, MAX_STREAM_MEMBER))
         need(len(target.results) == len(selected), "notes-selection-incomplete")
+        if full_frames:
+            need([(ordinal, pin) for ordinal, pin, _ in target.frames] ==
+                 [(scope["ownerOrdinal"], pin) for scope, _, pin in selected.values()],
+                 "notes-full-frame-order")
     except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError,
             OSError, EOFError, BadZipFile, zlib.error):
         return dict(phase=phase, custody=None, memberEofVerified=False, roleAuthority=False, releaseAuthority=False), ()
     return dict(phase="neutral-owner-notes-observed", custody="retained-member-bytes-verified",
-                memberEofVerified=True, roleAuthority=False, releaseAuthority=False), tuple(target.results)
+                memberEofVerified=True, roleAuthority=False, releaseAuthority=False), tuple(
+                    target.frames if full_frames else target.results)

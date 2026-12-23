@@ -244,6 +244,30 @@ class RetainedCaller(unittest.TestCase):
         report, found = self.run_retained(source, rows, frames)
         self.assertEqual((report['custody'], report['memberEofVerified'], found), (None, False, ()))
 
+    def test_full_frames_return_exact_selected_bytes_or_nothing(self):
+        source, rows, frames = sample()
+        self.path.write_bytes(source)
+        report, found = self.run_retained(source, rows, frames[1:], full_frames=True)
+        self.assertTrue(report['memberEofVerified'])
+        self.assertEqual(found, tuple((i, digest(scope), raw)
+                                     for i, (raw, scope) in enumerate(frames[1:], 1)))
+        self.assertFalse(report['roleAuthority'])
+        self.assertFalse(report['releaseAuthority'])
+        raw, scope = frames[1]
+        for field, wrong in [('identifier', PREFIX + '/s1'),
+                             ('physicalOrdinals', [0, 1, 0, 2, 0]),
+                             ('frameSha256', 'a'*64)]:
+            bad = json.loads(scope)
+            bad[field] = wrong
+            # A valid earlier capture must not survive a later selection failure.
+            report, found = self.run_retained(source, rows, (frames[0], (raw, canon(bad))), full_frames=True)
+            self.assertEqual((report['memberEofVerified'], found), (False, ()), field)
+        for bad in [(frames[1], frames[0]), (frames[1], frames[1])]:
+            report, found = self.run_retained(source, rows, bad, full_frames=True)
+            self.assertEqual((report['memberEofVerified'], found), (False, ()))
+        report, found = self.run_retained(source, rows, frames[1:], full_frames=True, member_crc32='00000000')
+        self.assertEqual((report['memberEofVerified'], found), (False, ()))
+
     def test_late_named_replacement_releases_nothing(self):
         source, rows, frames = sample()
         self.path.write_bytes(source)
