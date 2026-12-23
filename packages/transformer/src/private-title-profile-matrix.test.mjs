@@ -57,7 +57,19 @@ const make=(opts={})=>{
  const rows=[],obs=[];
  for(let i=0;i<models.length;i++){
   const owner=id(i+100),identifier='/us/usc/t9/s'+(i+1),wrapper=id(i+200);
-  const want=globalThis.structuredClone(i===1&&opts.datedFour?datedFour:models[i]), incoming=globalThis.structuredClone(want);
+  const styled=[X(41,'statutoryNotes'),note(id(42),'effectiveDate',[
+   txt(' Lead '),date('2024-02-29'),txt('; '),
+   ...(opts.styled===2?[date('2020-02-29'),txt(', ')]:[]),
+   ref(pl),txt(' and '),ref(usc),txt('.')])];
+  const want=globalThis.structuredClone(i===1&&opts.styled?styled:i===1&&opts.datedFour?datedFour:models[i]), incoming=globalThis.structuredClone(want);
+  if(i===1&&opts.styled){
+   const runs=incoming[1].paragraph;
+   if(opts.styledFault==='date')runs[1].iso='2024-02-30';
+   if(opts.styledFault==='locator')runs.at(-2).locator='/us/usc/t9/s2';
+   if(opts.styledFault==='order') [runs[1],runs[runs.length-2]]=[runs[runs.length-2],runs[1]];
+   if(opts.styledFault==='tail')runs.at(-1).text='!';
+   if(opts.styledFault==='role')incoming[0].publisherRole=null;
+  }
   if(i===1&&opts.datedFour&&opts.datedFault){
    const amend=incoming[3];
    switch(opts.datedFault){
@@ -74,6 +86,10 @@ const make=(opts={})=>{
   if(i===0&&opts.shadow)incoming[0].id=chapter;
   if(i===0&&opts.otherOwner)incoming[0].id=id(101);
   const ws=want.length?node('notes',{id:wrapper,type:'uscNote'},incoming.flatMap(part)):[];
+  if(i===1&&opts.styled&&['classless','extra-attribute'].includes(opts.styledFault)){
+   const paragraph=ws.find(event=>event[0]==='open'&&event[1]===N+'p');
+   paragraph[2]=opts.styledFault==='classless'?[]:[...paragraph[2],['unexpected','invented']];
+  }
   const frame=W({context:anchors.map(([role,key,n])=>[N+role,key,n]),
     events:node('section',{id:owner,identifier,...(opts.explicitActive&&i===0?{status:'active'}:{}),...(opts.rootAlias&&i===0?{ID:title}:{}),...(opts.identAlias&&i===0?{Identifier:'/us/usc/t9/s1'}:{})},node('num',{value:String(i+1)},literal(String(i+1))),
       opts.nested&&i===5?node('content',{},node('notes',{type:'uscNote',id:wrapper},[])):
@@ -294,4 +310,14 @@ test('keeps the existing legacy mixed projector separate from grouped survey adm
   outcome:'ordinary',ownerOrdinal:0});
  const decoded=decodeDetachedOwner(frame,{batchOrdinal:0,ancestors:anchors});
  assert.deepEqual(projectMixedOrderedNotesChildren(decoded.children),{wrapper,notes:want});
+});
+
+test('matches exact styled Effective Date Notes with one or two dates',()=>{
+ for(const styled of [1,2]){
+  const result=run(...make({styled}));
+  assert.equal(result.rows[1].notesProfile,'ordinary');
+  assert.equal(result.rows[1].lanes.notes,'matched');
+  for(const styledFault of ['date','locator','order','tail','role','classless','extra-attribute'])
+   assert.equal(run(...make({styled,styledFault})).rows[1].lanes.notes,'held',styledFault);
+ }
 });
