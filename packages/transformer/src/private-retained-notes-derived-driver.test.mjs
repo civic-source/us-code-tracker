@@ -5,7 +5,8 @@ import {cpSync,lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpath
 import {stripTypeScriptTypes} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import process from 'node:process';
+import {fileURLToPath,URL} from 'node:url';
 import {expect,it} from 'vitest';
 import {fixture,H,canon,pinned} from './private-retained-notes-batch-join.fixture.mjs';
 

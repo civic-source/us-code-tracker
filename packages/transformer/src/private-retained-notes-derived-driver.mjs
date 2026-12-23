@@ -2,7 +2,8 @@
 import {Buffer} from 'node:buffer';
 import {openSync,closeSync,readSync,fstatSync,lstatSync,constants} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
+import process from 'node:process';
+import {fileURLToPath,URL} from 'node:url';
 
 const root=fileURLToPath(new URL('.',import.meta.url));
 const H=b=>createHash('sha256').update(b).digest('hex');
