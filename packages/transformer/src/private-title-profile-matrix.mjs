@@ -80,8 +80,9 @@ function notes(e,s,protectedIds,protectedIdentifiers){
   }
   if(topics==='statutoryNotes effectiveDate'){
     const [parts]=node('note',blocks[1]);
-    const [,attrs]=node('p',elements(parts)[1]);
-    if(exact(attrs,['@_class','@_style'])&&attrs['@_class']==='indent0'&&attrs['@_style']==='-uslm-lc:I21')
+    const [runs,attrs]=node('p',elements(parts)[1]);
+    if(exact(attrs,['@_class','@_style'])&&attrs['@_class']==='indent0'&&attrs['@_style']==='-uslm-lc:I21'||
+       Object.keys(attrs).length===0&&elements(runs).some(x=>Object.hasOwn(x,'quotedContent')))
       return ['ordinary',projectOrderedNotesChildren([raw])];
   }
   if(topics==='derivation editorialNotes amendments'||topics==='derivation editorialNotes referencesInText amendments')

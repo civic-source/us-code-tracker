@@ -272,6 +272,72 @@ class StyledEffectiveDateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project(ET.fromstring(raw), scope, counts, plan, EDITION)
 
+
+    def test_classless_quote_preserves_source_bound_atoms(self):
+        source = "/us/pl/120/2/s3"
+        for form in ("plain", "date", "ref-date", "ref-date-inline"):
+            with self.subTest(form=form):
+                raw, scope, counts, plan = self.fixture(False)
+                owner = ET.fromstring(raw)
+                p = owner[-1][-1][-1]
+                nested = {"plain": "“Invented quote”",
+                          "date": '“Before <date date="2021-01-01">Date display</date> after”',
+                          "ref-date": '“Before <ref href="/us/usc/t54/s9">Same display</ref> near '
+                                      '<date date="2021-01-01">Date display</date> after”',
+                          "ref-date-inline": '“Before <ref href="/us/usc/t54/s9">Same display</ref> near '
+                                             '<date date="2021-01-01">Date display</date> after”'}[form]
+                outside = ' on <date date="2022-01-01">Date display</date>.' if form in ("date", "ref-date") else " "
+                owner[-1][-1][-1] = ET.fromstring(
+                    f'<p xmlns="{U}"><ref href="{source}">PL</ref>, '
+                    '<date date="2020-01-01">Date display</date>, <ref href="/us/stat/1/2">Stat</ref>, provided that: '
+                    f'<quotedContent origin="{source}">{nested}</quotedContent>{outside}</p>')
+                q = [{"kind": "text", "text": "“Invented quote”"}]
+                if form != "plain":
+                    q = [{"kind": "text", "text": "“Before "}]
+                    if form in ("ref-date", "ref-date-inline"):
+                        q += [{"kind": "locator", "locator": "/us/usc/t54/s9", "text": "Same display"},
+                              {"kind": "text", "text": " near "}]
+                    q += [{"kind": "date", "iso": "2021-01-01", "text": "Date display"},
+                          {"kind": "text", "text": " after”"}]
+                atoms = [{"kind": "locator", "locator": source, "text": "PL"}, {"kind": "text", "text": ", "},
+                         {"kind": "date", "iso": "2020-01-01", "text": "Date display"},
+                         {"kind": "text", "text": ", "}, {"kind": "locator", "locator": "/us/stat/1/2", "text": "Stat"},
+                         {"kind": "text", "text": ", provided that: "},
+                         {"kind": "quote", "origin": source, "children": q},
+                         {"kind": "text", "text": " " if form in ("plain", "ref-date-inline") else " on "}]
+                if form in ("date", "ref-date"):
+                    atoms += [{"kind": "date", "iso": "2022-01-01", "text": "Date display"}, {"kind": "text", "text": "."}]
+                model = dict(owner=uid(1), identifier=TITLE_LOC+"/s1", edition=EDITION, memberSha256="a"*64,
+                             chapterIdentifier=CHAPTER_LOC, chapterId=CHAPTER_ID, wrapper=uid(11), notes=[
+                                 dict(id=uid(21), topic="statutoryNotes", publisherRole="crossHeading",
+                                      heading=dict(level=3, text="Invented Statutory", strong=True), paragraph=None),
+                                 dict(id=uid(22), topic="effectiveDate", publisherRole=None,
+                                      heading=dict(level=4, text="Invented Effective", strong=False), paragraph=atoms)],
+                             titleId=TITLE_ID, wrapperSlot=1)
+                pin = sha(wire(model, ordered=True))
+                self.assertEqual(project(owner, scope, counts, plan, EDITION), pin)
+                quote = owner[-1][-1][-1][3]
+                if form == "ref-date-inline":
+                    # Same visible locator and whitespace-only tail remain exact source atoms.
+                    quote[0].set("href", "/us/usc/t54/s8")
+                    self.assertNotEqual(project(owner, scope, counts, plan, EDITION), pin)
+                    quote[0].set("href", "/us/usc/t54/s9")
+                    quote.tail = " \t"
+                    self.assertNotEqual(project(owner, scope, counts, plan, EDITION), pin)
+                    quote.tail = " unexpected"
+                    with self.assertRaises(ValueError):
+                        project(owner, scope, counts, plan, EDITION)
+                    quote.tail = " "
+                    self.assertEqual(project(owner, scope, counts, plan, EDITION), pin)
+                quote.set("origin", "/us/pl/120/2/s4")
+                with self.assertRaises(ValueError):
+                    project(owner, scope, counts, plan, EDITION)
+                quote.set("origin", source)
+                quote.text = "Missing delimiter"
+                with self.assertRaises(ValueError):
+                    project(owner, scope, counts, plan, EDITION)
+                owner[-1][-1][-1] = p
+
     @staticmethod
     def fixture(second):
         optional = '<date date="2020-02-29">Date display</date>, ' if second else ""
