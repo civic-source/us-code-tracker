@@ -20,8 +20,10 @@ const CURRENCY = new RegExp('^All files are current through Public Law (' + BASE
 const PREFIX = 'Each update of the United States Code is a release point. This page provides downloadable files for the current release point. ';
 const SUFFIX = ' Titles in bold have been changed since the last release point.';
 const URL_PREFIX = 'https://uscode.house.gov/download/releasepoints/us/pl/';
-const ADVERTISED_ARCHIVE = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/download\/|download\/|)releasepoints\/us\/pl\/[1-9][0-9]{1,2}\/[0-9a-z-]+\/xml_usc(?:All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)[0-9a-z-]+\.zip$/;
-const ARCHIVE_PATH = /^\/download\/releasepoints\/us\/pl\/([1-9][0-9]{1,2})\/([^/]+)\/xml_usc(All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)([^/]+)\.zip$/;
+const ADVERTISED_ARCHIVE = /^(?:https:\/\/uscode\.house\.gov\/download\/|\/download\/|download\/|)releasepoints\/us\/pl\/[1-9][0-9]{1,2}\/[0-9a-z-]+\/(?:xml|htm|pcc|pdf)_usc(?:All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)[0-9a-z-]+\.zip$/;
+const ARCHIVE_PATH = /^\/download\/releasepoints\/us\/pl\/([1-9][0-9]{1,2})\/([^/]+)\/(xml|htm|pcc|pdf)_usc(All|[0-9]{1,3}[A-Za-z]?)(?:@|%40)([^/]+)\.zip$/;
+
+const COMPANION_LABELS = new Map([['htm', '[XHTML]'], ['pcc', '[PCC]'], ['pdf', '[PDF]']]);
 
 type Element = Html.Element;
 
@@ -59,6 +61,40 @@ function sectionBoundary(node: Element): boolean {
 
 function classHas(node: Element, value: string): boolean {
   return attr(node, 'class')?.split(/[\t\n\f\r ]+/).includes(value) ?? false;
+}
+
+function nativeCompanionRow(links: Element, sectionParent: Element, stem: string): boolean {
+  const item = links.parentNode;
+  if (!item || !element(item) || item.tagName !== 'div' || !eligibleElement(item) ||
+      !classHas(item, 'uscitem')) return false;
+  const list = item.parentNode;
+  if (!list || !element(list) || list.tagName !== 'div' || !eligibleElement(list) ||
+      !classHas(list, 'uscitemlist') || list.parentNode !== sectionParent) return false;
+  const kids = item.childNodes.filter(element);
+  const marker = kids[0];
+  const currency = kids[1];
+  if (kids.length !== 3 || !marker || !currency || kids[2] !== links ||
+      marker.tagName !== 'div' || currency.tagName !== 'div' || !eligibleElement(marker) ||
+      !eligibleElement(currency) || !classHas(currency, 'itemcurrency')) return false;
+  if (stem === 'All') {
+    return classHas(marker, 'usctitle') && attr(marker, 'id') === 'alltitles' &&
+      inlineText(marker) === 'All titles in the format selected compressed into a zip archive.' &&
+      inlineText(currency) === '';
+  }
+  if (attr(marker, 'id') === 'alltitles' || !inlineText(currency)) return false;
+  const number = /^([0-9]{1,3})([aA]?)$/.exec(stem);
+  if (!number?.[1]) return false;
+  const display = String(Number(number[1])) + ' - ';
+  if (!number[2]) {
+    return classHas(marker, 'usctitle') && inlineText(marker, 0, true)?.startsWith(display) === true;
+  }
+  if (!classHas(marker, 'usctitleappendix') || inlineText(marker) !== 'Appendix') return false;
+  const siblings = list.childNodes.filter(element);
+  const previous = siblings[siblings.indexOf(item) - 1];
+  const title = previous?.childNodes.filter(element)[0];
+  return !!previous && previous.tagName === 'div' && eligibleElement(previous) &&
+    classHas(previous, 'uscitem') && !!title && title.tagName === 'div' &&
+    classHas(title, 'usctitle') && inlineText(title, 0, true)?.startsWith(display) === true;
 }
 
 function inlineText(node: Element, depth = 0, allowLinks = false): string | undefined {
@@ -186,6 +222,8 @@ export function selectExactOlrcListing(
   const currencyIndex = section.indexOf(currency.n);
   const links = new Map<string, string>();
   let aggregateUrl: string | undefined;
+  const xmlPeer = new Map<Element, Map<string, boolean>>();
+  const companions = new Map<Element, Map<string, string>>();
   for (const { node, position } of scoped) {
     if (node.tagName !== 'a') continue;
     const href = attr(node, 'href');
@@ -195,11 +233,28 @@ export function selectExactOlrcListing(
     // Do not repair a wrong relative directory based on the requested edition.
     const resolved = new URL(href, sourceUrl);
     const m = ARCHIVE_PATH.exec(resolved.pathname);
-    const title = m?.[3];
-    if (resolved.origin !== 'https://uscode.house.gov' || m?.[0] !== resolved.pathname || !title ||
-        m[1] !== request.congress || m[2] !== request.law || m[4] !== requestedEdition) return;
-    const url = URL_PREFIX + request.congress + '/' + request.law + '/xml_usc' + title + '@' + requestedEdition + '.zip';
+    const format = m?.[3];
+    const title = m?.[4];
+    if (resolved.origin !== 'https://uscode.house.gov' || m?.[0] !== resolved.pathname || !format || !title ||
+        m[1] !== request.congress || m[2] !== request.law || m[5] !== requestedEdition) return;
+    const url = URL_PREFIX + request.congress + '/' + request.law + '/' + format + '_usc' + title + '@' + requestedEdition + '.zip';
     if (resolved.href !== url && resolved.href !== url.replace('@', '%40')) return;
+    const direct = node.parentNode;
+    const row = direct && element(direct) && direct.tagName === 'div' &&
+      classHas(direct, 'itemdownloadlinks') ? direct : undefined;
+    if (format !== 'xml') {
+      if (!row || inlineText(node) !== COMPANION_LABELS.get(format)) return;
+      const formats = companions.get(row) ?? new Map<string, string>();
+      if (formats.has(format)) return;
+      formats.set(format, title);
+      companions.set(row, formats);
+      continue;
+    }
+    if (row) {
+      const titles = xmlPeer.get(row) ?? new Map<string, boolean>();
+      titles.set(title, inlineText(node) === '[XML]');
+      xmlPeer.set(row, titles);
+    }
     if (title === 'All') {
       if (aggregateUrl) return;
       aggregateUrl = url;
@@ -210,6 +265,13 @@ export function selectExactOlrcListing(
     const key = String(Number(n[1])) + (n[2]?.toLowerCase() ?? '');
     if (links.has(key) || links.size >= 128) return;
     links.set(key, url);
+  }
+  // Ignore only native sidecars that share exactly one XML peer in the same
+  // direct row. DOM traversal order must not affect these joins.
+  for (const [row, formats] of companions) {
+    const peer = xmlPeer.get(row);
+    if (peer?.size !== 1 || [...formats.values()].some(title =>
+      peer.get(title) !== true || !nativeCompanionRow(row, parent, title))) return;
   }
   if (!aggregateUrl || links.size === 0) return;
   const titleLinks = [...links.entries()].sort(([a], [b]) =>
