@@ -215,3 +215,26 @@ it('checks one-shot retained Notes scope-purpose reservations without publisher 
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 25_000);
+
+it('checks the bounded retained Notes launch contract and live continuations on invented inputs', () => {
+  // The physical namespace fixture is explicitly opt-in, not a portable CI gate.
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_retained_notes_launch.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
+
+it('checks retained chapter frame-pins and exact scope joins on invented inputs', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_retained_frame_pins.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 25_000);
