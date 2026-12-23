@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { selectExactOlrcListing } from '../exact-listing.js';
+import { diagnoseExactOlrcListing, selectExactOlrcListing } from '../exact-listing.js';
 
 const edition = '120-42not40';
 const sourceUrl = 'https://uscode.house.gov/download.html';
@@ -76,5 +77,50 @@ describe('exact listing: recognized co-advertised non-XML formats', () => {
   it('holds an orphan known-format link outside the native XML row', () => {
     expect(select(row('All')+row('01')+
       '<div class="itemdownloadlinks">'+companion('htm','01','[XHTML]')+'</div>')).toBeUndefined();
+  });
+});
+
+describe('exact listing diagnostics keep selection behavior and hold details bounded', () => {
+  const valid = row('All',siblings('All'))+row('01',siblings('01'));
+  const diagnostic = (links: string) => diagnoseExactOlrcListing(fixture(links),sourceUrl,edition);
+  const sameHold = (raw: Uint8Array, reason: string, source = sourceUrl, requested = edition) => {
+    expect(diagnoseExactOlrcListing(raw,source,requested)).toEqual({phase:'held',reason});
+    expect(selectExactOlrcListing(raw,source,requested)).toBeUndefined();
+  };
+
+  it('returns precisely the old selection payload, with no diagnostic fields added', () => {
+    const raw = fixture(valid);
+    const expected = {
+      schema:'usct.olrc-exact-listing-selection/v1',edition,sourceUrl,
+      listingSha256:createHash('sha256').update(raw).digest('hex'),
+      dateET:'2027-01-19T00:00:00.000Z',
+      aggregateUrl:'https://uscode.house.gov/'+url('xml_uscAll'),
+      titleLinks:[{title:'1',url:'https://uscode.house.gov/'+url('xml_usc01')}],
+      corpusAuthority:false,
+    };
+    const actual = diagnoseExactOlrcListing(raw,sourceUrl,edition);
+    expect(actual).toEqual({phase:'selected',selection:expected});
+    expect(JSON.stringify(selectExactOlrcListing(raw,sourceUrl,edition))).toBe(JSON.stringify(expected));
+  });
+  it('reports bounded request and parser classes, not paths, text, or raw parser values', () => {
+    sameHold(fixture(valid),'request-edition',sourceUrl,'120-42not42');
+    sameHold(fixture(valid),'request-source','https://example.invalid/invented-private');
+    sameHold(new Uint8Array(),'input-size');
+    sameHold(new Uint8Array([0xc0,0x80]),'input-encoding');
+    sameHold(fixture(valid+'<p class="secret" class="dup">x</p>'),'html-duplicate-attribute');
+    sameHold(fixture(valid+'<p k=>x</p>'),'html-token-syntax');
+    sameHold(fixture(valid+'<p>&#65 test</p>'),'html-other');
+  });
+  it('separates native heading scope, edition, and archive validity without widening', () => {
+    sameHold(fixture(valid+'<div><h2>Unrelated nested section</h2></div>'),'section-geometry');
+    sameHold(fixture(valid+'<h2>Current Release Point</h2>'),'section-heading');
+    sameHold(fixture(valid),'edition-disagreement',sourceUrl,'120-42not39');
+    sameHold(fixture(row('All')+row('01',companion('other','01','[OTHER]'))),'archive-format');
+    sameHold(fixture(row('All')+row('01',a(url('htm_usc01').replace('@'+edition,'@120-42'),'[XHTML]'))),'archive-url');
+    sameHold(fixture(row('All')+row('01',companion('htm','1','[XHTML]'))),'companion-row');
+    sameHold(fixture(row('All')+row('01',companion('htm','01','[XML]'))),'companion-label');
+    sameHold(fixture(row('All')+row('01',companion('htm','01','[XHTML]').repeat(2))),'companion-duplicate');
+    sameHold(fixture(row('01')),'xml-incomplete');
+    expect(diagnostic(valid).phase).toBe('selected');
   });
 });
