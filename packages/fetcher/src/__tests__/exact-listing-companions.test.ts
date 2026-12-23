@@ -124,3 +124,34 @@ describe('exact listing diagnostics keep selection behavior and hold details bou
     expect(diagnostic(valid).phase).toBe('selected');
   });
 });
+
+describe('exact listing: numbered changed-title companion rows', () => {
+  const changed = (markup: string) =>
+    markup.replace('class="usctitle"', 'class="usctitlechanged"');
+
+  it('accepts a changed numbered title without returning its companions', () => {
+    const got = select(row('All')+changed(row('01',siblings('01'))));
+    expect(got?.titleLinks).toEqual([{title:'1',url:'https://uscode.house.gov/'+url('xml_usc01')}]);
+    expect(got?.corpusAuthority).toBe(false);
+  });
+  it('accepts an appendix following the matching changed numbered title', () => {
+    expect(select(row('All')+changed(row('01',siblings('01')))+row('01a',siblings('01a')))
+      ?.titleLinks.map(link => link.title)).toEqual(['1','1a']);
+    expect(select(row('All')+changed(row('02'))+row('01a',siblings('01a')))).toBeUndefined();
+  });
+  it.each(['usctitlechanged-lookalike','usctitle usctitlechanged',
+    'usctitlechanged unknown','usctitlechanged usctitlechanged'])('rejects marker %s', marker => {
+    const forged = row('01',siblings('01')).replace('class="usctitle"', 'class="'+marker+'"');
+    expect(select(row('All')+forged)).toBeUndefined();
+  });
+  it('still rejects wrong displayed title and a changed aggregate marker', () => {
+    expect(select(row('All')+changed(row('01',siblings('01'))).replace('1 - Invented title','2 - Invented title')))
+      .toBeUndefined();
+    expect(select(changed(row('All',siblings('All')))+row('01'))).toBeUndefined();
+  });
+  it('leaves the XML-only adapter result unchanged without companion geometry', () => {
+    const accepted = select(row('All')+changed(row('01','',{xmlLabel:'download'})));
+    expect(accepted?.titleLinks).toEqual([{title:'1',url:'https://uscode.house.gov/'+url('xml_usc01')}]);
+    expect(accepted?.corpusAuthority).toBe(false);
+  });
+});

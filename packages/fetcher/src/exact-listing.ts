@@ -63,6 +63,13 @@ function classHas(node: Element, value: string): boolean {
   return attr(node, 'class')?.split(/[\t\n\f\r ]+/).includes(value) ?? false;
 }
 
+function numberedTitleMarker(node: Element, display: string): boolean {
+  const tokens = attr(node, 'class')?.split(/[\t\n\f\r ]+/).filter(Boolean);
+  const kind = tokens?.[0];
+  return tokens?.length === 1 && (kind === 'usctitle' || kind === 'usctitlechanged') &&
+    inlineText(node, 0, true)?.startsWith(display) === true;
+}
+
 function nativeCompanionRow(links: Element, sectionParent: Element, stem: string): boolean {
   const item = links.parentNode;
   if (!item || !element(item) || item.tagName !== 'div' || !eligibleElement(item) ||
@@ -86,7 +93,7 @@ function nativeCompanionRow(links: Element, sectionParent: Element, stem: string
   if (!number?.[1]) return false;
   const display = String(Number(number[1])) + ' - ';
   if (!number[2]) {
-    return classHas(marker, 'usctitle') && inlineText(marker, 0, true)?.startsWith(display) === true;
+    return numberedTitleMarker(marker, display);
   }
   if (!classHas(marker, 'usctitleappendix') || inlineText(marker) !== 'Appendix') return false;
   const siblings = list.childNodes.filter(element);
@@ -94,7 +101,7 @@ function nativeCompanionRow(links: Element, sectionParent: Element, stem: string
   const title = previous?.childNodes.filter(element)[0];
   return !!previous && previous.tagName === 'div' && eligibleElement(previous) &&
     classHas(previous, 'uscitem') && !!title && title.tagName === 'div' &&
-    classHas(title, 'usctitle') && inlineText(title, 0, true)?.startsWith(display) === true;
+    numberedTitleMarker(title, display);
 }
 
 function inlineText(node: Element, depth = 0, allowLinks = false): string | undefined {
