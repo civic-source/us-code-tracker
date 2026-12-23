@@ -85,8 +85,71 @@ def paragraph(p):
     return atoms
 
 
-def styled_effective_date(groups, counts):
-    """Exact native cross-heading and styled date(s), PL section, USC locator sequence."""
+def quote_parts(node):
+    parts = [node.text] if node.text else []
+    for child in node:
+        parts.append(child)
+        if child.tail:
+            parts.append(child.tail)
+    return parts
+
+
+def quote_ref(node, pattern):
+    need(not isinstance(node, str), "ordinary-quote-reference")
+    href = node.get("href")
+    need(type(href) is str and re.fullmatch(pattern, href), "ordinary-quote-reference")
+    exact_node(node, "ref", {"href": href})
+    return {"kind": "locator", "locator": href, "text": literal(node)}
+
+
+def quote_date(node):
+    need(not isinstance(node, str), "ordinary-quote-date")
+    iso = node.get("date")
+    need(type(iso) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", iso), "ordinary-quote-date")
+    exact_node(node, "date", {"date": iso})
+    date.fromisoformat(iso)
+    return {"kind": "date", "iso": iso, "text": literal(node)}
+
+
+def classless_quote(p):
+    exact_node(p, "p", {})
+    parts = quote_parts(p)
+    need(len(parts) in (8, 10), "ordinary-quote-shape")
+    source, comma, signed, comma2, statute, lead, q, tail = parts[:8]
+    need(comma == comma2 == ", " and lead == ", provided that: "
+         and not isinstance(q, str) and isinstance(tail, str), "ordinary-quote-delimiters")
+    publication = quote_ref(source, r"/us/pl/[0-9]+/[0-9]+/s[0-9]+")
+    origin = publication["locator"]
+    exact_node(q, "quotedContent", {"origin": origin})
+    inside = quote_parts(q)
+    need(1 <= len(inside) <= 5 and isinstance(inside[0], str) and isinstance(inside[-1], str)
+         and inside[0].startswith("“") and inside[-1].endswith("”"), "ordinary-quote-boundary")
+    nested, kinds = [], []
+    for item in inside:
+        if isinstance(item, str):
+            nested.append({"kind": "text", "text": item})
+        elif item.tag == N+"date":
+            nested.append(quote_date(item))
+            kinds.append("date")
+        else:
+            nested.append(quote_ref(item, r"/us/usc/t[0-9]+/s[0-9]+[a-z]?"))
+            kinds.append("ref")
+    need(kinds in ([], ["date"], ["ref", "date"]), "ordinary-quote-atom-order")
+    atoms = [publication, {"kind": "text", "text": comma}, quote_date(signed),
+             {"kind": "text", "text": comma2}, quote_ref(statute, r"/us/stat/[0-9]+/[0-9]+"),
+             {"kind": "text", "text": lead}, {"kind": "quote", "origin": origin, "children": nested},
+             {"kind": "text", "text": tail}]
+    if len(parts) == 8:
+        need(not tail.strip(XML_SPACE), "ordinary-quote-tail")
+    else:
+        effective, period = parts[8:]
+        need(tail.strip() and period == ".", "ordinary-quote-tail")
+        atoms.extend([quote_date(effective), {"kind": "text", "text": period}])
+    return atoms
+
+
+def ordinary_effective_date(groups, counts):
+    """Exact native cross-heading and one of two disjoint paragraph profiles."""
     statutory, effective = groups
     sid, eid = publisher_id(statutory), publisher_id(effective)
     exact_node(statutory, "note", {"id": sid, "topic": "statutoryNotes",
@@ -99,27 +162,30 @@ def styled_effective_date(groups, counts):
     label = literal(bold)
     heading, p = structural(effective, 2)
     exact_node(heading, "heading", {"class": "centered smallCaps"})
-    exact_node(p, "p", {"class": "indent0", "style": "-uslm-lc:I21"})
-    need(len(p) in (3, 4), "ordinary-effective-reference-order")
-    atoms = [{"kind": "text", "text": p.text}] if p.text else []
-    for child in list(p)[:-2]:
-        iso = child.get("date")
-        need(type(iso) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", iso),
-             "ordinary-effective-date")
-        exact_node(child, "date", {"date": iso})
-        # Calendar validity excludes year zero in this deliberately narrow profile.
-        date.fromisoformat(iso)
-        atoms.append({"kind": "date", "iso": iso, "text": literal(child)})
-        if child.tail:
-            atoms.append({"kind": "text", "text": child.tail})
-    for child, pattern in zip(list(p)[-2:], (r"/us/pl/[0-9]+/[0-9]+/s[0-9]+",
-                                             r"/us/usc/t[0-9]+/s[0-9]+[a-z]?"), strict=True):
-        href = child.get("href")
-        need(type(href) is str and re.fullmatch(pattern, href), "ordinary-effective-reference-order")
-        exact_node(child, "ref", {"href": href})
-        atoms.append({"kind": "locator", "locator": href, "text": literal(child)})
-        if child.tail:
-            atoms.append({"kind": "text", "text": child.tail})
+    if not p.attrib:
+        atoms = classless_quote(p)
+    else:
+        exact_node(p, "p", {"class": "indent0", "style": "-uslm-lc:I21"})
+        need(len(p) in (3, 4), "ordinary-effective-reference-order")
+        atoms = [{"kind": "text", "text": p.text}] if p.text else []
+        for child in list(p)[:-2]:
+            iso = child.get("date")
+            need(type(iso) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", iso),
+                 "ordinary-effective-date")
+            exact_node(child, "date", {"date": iso})
+            # Calendar validity excludes year zero in this deliberately narrow profile.
+            date.fromisoformat(iso)
+            atoms.append({"kind": "date", "iso": iso, "text": literal(child)})
+            if child.tail:
+                atoms.append({"kind": "text", "text": child.tail})
+        for child, pattern in zip(list(p)[-2:], (r"/us/pl/[0-9]+/[0-9]+/s[0-9]+",
+                                                 r"/us/usc/t[0-9]+/s[0-9]+[a-z]?"), strict=True):
+            href = child.get("href")
+            need(type(href) is str and re.fullmatch(pattern, href), "ordinary-effective-reference-order")
+            exact_node(child, "ref", {"href": href})
+            atoms.append({"kind": "locator", "locator": href, "text": literal(child)})
+            if child.tail:
+                atoms.append({"kind": "text", "text": child.tail})
     need(sid != eid and counts[sid] == counts[eid] == 1, "ordinary-note-identity")
     return [
         {"id": sid, "topic": "statutoryNotes", "publisherRole": "crossHeading",
@@ -165,7 +231,7 @@ def project(node, scope, counts, plan, edition):
     need(slot < 64 and not (wrapper.tail or "").strip(XML_SPACE), "ordinary-note-slot-tail")
     exact_node(wrapper, "notes", {"id": wid, "type": "uscNote"})
     if len(wrapper) == 2:
-        typed = styled_effective_date(structural(wrapper, 2), counts)
+        typed = ordinary_effective_date(structural(wrapper, 2), counts)
         ids = [wid, *(group["id"] for group in typed)]
         need(len(set(ids)) == len(ids) and counts[wid] == 1, "ordinary-note-identity")
     else:

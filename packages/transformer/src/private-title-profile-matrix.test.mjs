@@ -45,13 +45,26 @@ function part(x){
   const a={id:x.id,topic:x.topic,style:x.topic==='referencesInText'?'-uslm-lc:I75':'-uslm-lc:I74',...(cross?{role:'crossHeading'}:{})};
   return node('note',a,
    node('heading',{class:cross?'centered':'centered smallCaps'},cross?node('b',{},literal(x.heading.text)):literal(x.heading.text)),
-   x.paragraph?node('p',x.topic==='shortTitleOfAmendment'?{}:{class:'indent0',style:'-uslm-lc:I21'},runs(x.paragraph)):[]);
+   x.paragraph?node('p',(x.topic==='shortTitleOfAmendment'||(x.topic==='effectiveDate'&&x.paragraph.some(a=>a.kind==='quote')))?{}:{class:'indent0',style:'-uslm-lc:I21'},runs(x.paragraph)):[]);
 }
 // Separate invented reference paragraph and amendment date wire; not derived from projection.
 const datedFour=[
  A(40), X(41,'editorialNotes'),
  note(id(43),'referencesInText',[txt(' Authored reference prose. ')]),
  note(id(42),'amendments',[txt(' before '),date('2024-02-29'),txt(' after.')]),
+];
+const classless=[
+ X(41,'statutoryNotes'),
+ note(id(42),'effectiveDate',[ref(pl),txt(', '),date('2024-02-29'),txt(', '),ref(stat),txt(', provided that: '),
+   {kind:'quote',origin:pl,children:[txt('“Before '),ref(usc),txt(' near '),date('2025-02-28'),txt(' after”')]},
+   txt(' on '),date('2026-02-28'),txt('.')]),
+];
+// Independently literal eight-part profile: ref/date inside quote, no outside date.
+const classlessInline=[
+ X(41,'statutoryNotes'),
+ note(id(42),'effectiveDate',[ref(pl),txt(', '),date('2024-02-29'),txt(', '),ref(stat),txt(', provided that: '),
+   {kind:'quote',origin:pl,children:[txt('“Before '),ref(usc),txt(' near '),date('2025-02-28'),txt(' after”')]},
+   txt(' ')]),
 ];
 const make=(opts={})=>{
  const rows=[],obs=[];
@@ -61,7 +74,7 @@ const make=(opts={})=>{
    txt(' Lead '),date('2024-02-29'),txt('; '),
    ...(opts.styled===2?[date('2020-02-29'),txt(', ')]:[]),
    ref(pl),txt(' and '),ref(usc),txt('.')])];
-  const want=globalThis.structuredClone(i===1&&opts.styled?styled:i===1&&opts.datedFour?datedFour:models[i]), incoming=globalThis.structuredClone(want);
+  const want=globalThis.structuredClone(i===1&&opts.quoteProfile?(opts.quoteProfile==='inline-only'?classlessInline:classless):i===1&&opts.styled?styled:i===1&&opts.datedFour?datedFour:models[i]), incoming=globalThis.structuredClone(want);
   if(i===1&&opts.styled){
    const runs=incoming[1].paragraph;
    if(opts.styledFault==='date')runs[1].iso='2024-02-30';
@@ -79,6 +92,19 @@ const make=(opts={})=>{
    case 'tail': amend.paragraph[2].text=' changed tail.';break;
    case 'identity': incoming[2].id=chapter;break;
    default: assert.fail('unknown invented dated mutation');
+   }
+  }
+  if(i===1&&opts.quoteFault){
+   const runs=incoming[1].paragraph, quote=runs[6];
+   switch(opts.quoteFault){
+   case 'origin': quote.origin='/us/pl/119/4/s3';break;
+   case 'locator': quote.children[1].locator='/us/usc/t9/s2';break;
+   case 'order': [quote.children[1],quote.children[3]]=[quote.children[3],quote.children[1]];break;
+   case 'boundary': quote.children[0].text='Before ';break;
+   case 'punctuation': runs[5].text=': ';break;
+   case 'tail': runs.at(-1).text='!';break;
+   case 'whitespace-tail': runs.at(-1).text=' \t';break;
+   default: assert.fail('unknown invented quote mutation');
    }
   }
   if(i===3&&opts.locator)incoming[2].paragraph[6].children[1].locator='/us/usc/t9/s2';
@@ -320,4 +346,23 @@ test('matches exact styled Effective Date Notes with one or two dates',()=>{
   for(const styledFault of ['date','locator','order','tail','role','classless','extra-attribute'])
    assert.equal(run(...make({styled,styledFault})).rows[1].lanes.notes,'held',styledFault);
  }
+});
+
+test('matches only the exact classless quoted Effective Date profile',()=>{
+ const r=run(...make({quoteProfile:true}));
+ assert.equal(r.rows[1].notesProfile,'ordinary');
+ assert.equal(r.rows[1].lanes.notes,'matched');
+ assert.equal(r.rows[7].lanes.notes,'not-examined');
+ for(const quoteFault of ['origin','locator','order','boundary','punctuation','tail']){
+  assert.equal(run(...make({quoteProfile:true,quoteFault})).rows[1].lanes.notes,'held',quoteFault);
+ }
+});
+
+test('matches the inline reference and date classless quote without an outside date',()=>{
+ const r=run(...make({quoteProfile:'inline-only'}));
+ assert.equal(r.rows[1].notesProfile,'ordinary');
+ assert.equal(r.rows[1].lanes.notes,'matched');
+ assert.equal(r.rows[7].lanes.notes,'not-examined');
+ for(const quoteFault of ['locator','whitespace-tail','tail'])
+  assert.equal(run(...make({quoteProfile:'inline-only',quoteFault})).rows[1].lanes.notes,'held',quoteFault);
 });
