@@ -145,3 +145,29 @@ it('checks one-use restored-member registry transactions without opening source'
     expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
   }
 }, 25_000);
+
+it('checks invented restored-member batch packets and independent exit receipts', () => {
+  // Portable Linux CI tests use an invented in-memory ZIP. The isolated local
+  // --namespace fixture is a separate required gate before any real rollout.
+  for (const mode of ['-B', '-BO']) {
+    for (const pattern of ['test_private_restored_batch_runner.py', 'test_private_restored_batch_outer.py']) {
+      const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+        resolve('scripts/python'), '-p', pattern],
+      { encoding: 'utf8', timeout: 8_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+      expect(result.error, result.stdout + result.stderr).toBeUndefined();
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+    }
+  }
+}, 35_000);
+
+it('checks independently reviewed restored-member controls without source access', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_restored_batch_control_composer.py'],
+    { encoding: 'utf8', timeout: 8_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toMatch(/\bRan [1-9]\d* tests?\b/);
+  }
+}, 20_000);
