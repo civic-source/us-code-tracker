@@ -1,7 +1,8 @@
 import { renderReviewedNotesTables, type LiteralCandidateTableProfile } from '../../apps/web/src/lib/audit-notes-table-renderer.js';
 import type { NotesTableBody, NotesTablePlan } from './source-audit-notes-tables.js';
 import { auditFootnoteProof, type AuditFootnote } from './source-audit-footnote-plan.js';
-import { withSubsectionAnchors, withSourceFootnoteLinks } from '../../apps/web/src/lib/anchored-entry.js';
+import { LITERAL_AUDIT_PROFILE, renderLiteralAuditCandidate } from '../../apps/web/src/lib/private-audit-literal-punctuation.js';
+import { LITERAL_CURRENT_PROFILE, withSubsectionAnchors, withSourceFootnoteLinks } from '../../apps/web/src/lib/anchored-entry.js';
 import { auditClock, auditSha, type AuditWriter, type AuditPhaseMetrics } from './source-audit-io.js';
 
 export function auditBody(bytes: Buffer): string {
@@ -23,7 +24,9 @@ export function auditDifference(old: Buffer | null, current: Buffer): string {
 
 export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer,
   footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }, tables?: {scope:NotesTablePlan;raw:Buffer;typography?:LiteralCandidateTableProfile},
-  timing?: { metrics: AuditPhaseMetrics; section: string; lane: 'candidate' | 'stored' }): Promise<string> {
+  timing?: { metrics: AuditPhaseMetrics; section: string; lane: 'candidate' | 'stored' },
+  ordinaryTypography?: typeof LITERAL_CURRENT_PROFILE): Promise<string> {
+  if(ordinaryTypography!==undefined&&(ordinaryTypography!==LITERAL_CURRENT_PROFILE||timing?.lane!=='candidate'||footnote||tables))throw new Error('Literal ordinary typography outside exclusive candidate renderer branch');
   const decodedAt = auditClock();
   const body = auditBody(bytes);
   timing?.metrics.mark('body-decode', decodedAt, timing, bytes.length, Buffer.byteLength(body));
@@ -46,6 +49,13 @@ export async function auditRendered(writer: AuditWriter, name: string, bytes: Bu
     const html=await renderReviewedNotesTables({body,tables:value as NotesTableBody['tables']},tables.scope,tables.typography);
     timing?.metrics.mark('render', renderAt, timing, Buffer.byteLength(body), Buffer.byteLength(html));
     return writeHtml(html);
+  }
+  if(ordinaryTypography===LITERAL_CURRENT_PROFILE){
+    const renderAt=auditClock();
+    const literal=await renderLiteralAuditCandidate({profile:LITERAL_AUDIT_PROFILE,lane:'candidate',body});
+    if(literal.profile!==LITERAL_AUDIT_PROFILE||literal.candidateOnly!==true||literal.actualPublicRendererMatched!==false||literal.releaseAuthority!==false)throw new Error('Literal ordinary candidate scope held');
+    timing?.metrics.mark('render',renderAt,timing,Buffer.byteLength(body),Buffer.byteLength(literal.html));
+    return writeHtml(literal.html);
   }
   const entry = { body, rendered: { html: '' } };
   const pin = footnote ? auditFootnoteProof(footnote.scope, body, footnote.edition, footnote.sourceSha) : undefined;

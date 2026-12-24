@@ -207,17 +207,18 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
   const tableBytes=entry.tablesSha256?await readAuditInput(join(writer.root,`${context.name}-candidate`,path+'.tables.json'),256*1024):undefined;
   if(Boolean(tableBytes)!==Boolean(sourceRecord.notesTables)||(tableBytes&&auditSha(tableBytes)!==entry.tablesSha256))throw new Error('Candidate table sidecar mismatch');
   if (tableBytes) metrics.mark('sidecar-read-hash', sidecarAt, timing, undefined, tableBytes.length);
+  const ordinaryTypography=!sourceRecord.footnote&&!sourceRecord.notesTables ? context.recipe.candidateOrdinaryTypography : undefined;
   const checks: AuditCheck[] = [{ id: `${section}-candidate`, identity: sourceRecord.identifier!,
     html: `records/${section}-candidate.html`, htmlSha256: await auditRendered(writer, `records/${section}-candidate.html`, current,
       sourceRecord.footnote ? { scope: sourceRecord.footnote, edition: context.source.releaseLabel, sourceSha: context.source.member.sha256 } : undefined,
-      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes,...(context.recipe.candidateTableTypography ? {typography:context.recipe.candidateTableTypography} : {})}:undefined, timing) }];
+      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes,...(context.recipe.candidateTableTypography ? {typography:context.recipe.candidateTableTypography} : {})}:undefined, timing, ordinaryTypography) }];
   if (old !== null) checks.push({ id: `${section}-stored`, identity: sourceRecord.identifier!,
     html: `records/${section}-stored.html`, htmlSha256: await auditRendered(writer, `records/${section}-stored.html`, old, undefined, undefined, {metrics,section,lane:'stored'}) });
   const label = old?.toString('utf8').match(/^current_through: (.+)$/m)?.[1];
   const acceptedReleaseMatches = old === null || label === context.source.releaseLabel || label === JSON.stringify(context.source.releaseLabel);
   const identityPaths = context.acceptedPaths.filter(path => path.endsWith(`/section-${section}.md`));
   const acceptedPathMatches = identityPaths.length <= 1 && identityPaths.every(item => item === path);
-  return { record: { ...sourceRecord, ...(sourceRecord.notesTables&&context.recipe.candidateTableTypography ? {candidateTableTypography:context.recipe.candidateTableTypography} : {}), stagingKey, difference: auditDifference(old, current), acceptedReleaseMatches, acceptedPathMatches,
+  return { record: { ...sourceRecord, ...(ordinaryTypography ? {candidateOrdinaryTypography:ordinaryTypography} : {}), ...(sourceRecord.notesTables&&context.recipe.candidateTableTypography ? {candidateTableTypography:context.recipe.candidateTableTypography} : {}), stagingKey, difference: auditDifference(old, current), acceptedReleaseMatches, acceptedPathMatches,
     storedSha256: old === null ? null : auditSha(old), candidateSha256: auditSha(current),
     candidatePath: `${context.name}-candidate/${path}`, bodySha256: auditSha(auditBody(current)) }, checks };
 }
