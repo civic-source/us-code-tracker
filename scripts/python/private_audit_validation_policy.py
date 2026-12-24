@@ -10,10 +10,14 @@ from private_restored_member_registry import wire,digest,hexpin,need,MEMBER,STOP
 
 PURPOSE="private-whole-title-fragment-audit-validation/v2"
 PROFILE="sharded-title-report/v2"
+COMPACT_PROFILE="sharded-title-compact-html/v3"
+PROFILES=(PROFILE,COMPACT_PROFILE)
+COMPACT_REPORT="usct.private-audit-compact-report-evidence/v1"
 SCHEMA="usct.private-audit-validation-job/v1"
 REVIEW="usct.private-audit-validation-review/v1"
 HISTORY="usct.private-audit-validation-history/v1"
 MATERIAL="usct.private-audit-validation-material-evidence/v1"
+COMPACT_MATERIAL="usct.private-audit-validation-material-evidence/v2"
 RESTRICTION="usct.private-fresh-generation-measurement-restrictions/v1"
 CAP=128*1024
 BUDGET={"wallSeconds":240,"sampledRssKiB":1280*1024,"startFreeBytes":2560*1024**2,
@@ -62,7 +66,7 @@ def family_key(f):
     return digest(wire(f))
 
 def job_key(family,recipe,profile):
-    need(hexpin(family) and hexpin(recipe) and profile==PROFILE)
+    need(hexpin(family) and hexpin(recipe) and enum(profile,PROFILES))
     return digest(wire({"familyKey":family,"profile":profile,"recipeSha256":recipe}))
 
 def checked_restriction(raw,pin,f):
@@ -78,13 +82,41 @@ def checked_restriction(raw,pin,f):
     need(type(stops) is list and len(stops)<=64 and all(type(x) is str and (MEMBER.fullmatch(x) or x in appendix) for x in stops)
          and stops==sorted(set(stops)) and len({x.lower() for x in stops})==len(stops) and f["member"]["name"].lower() not in {x.lower() for x in stops})
 
+def successor_profile(old,new):
+    # Opt-in compact progression only; never downgrade or reinterpret V2.
+    return old==new or (old==PROFILE and new==COMPACT_PROFILE)
+
+def compact_report(r,seen):
+    q=r["compactReport"]
+    exact(q,"schema reportSchema profile indexBytes indexSha256 resultBytes resultSha256 outerReturnSha256 postflightSha256 relationshipReviewSha256 counts extraAcceptedPaths selectedFragmentQualified finalReportHeld operationalFailures candidateOnly publisherAcquisitionVerified dataAccepted buildCompleted deploymentVerified releaseAuthority")
+    need(q["schema"]==COMPACT_REPORT and q["reportSchema"]=="usct.private-sharded-source-audit/v3" and q["profile"]==COMPACT_PROFILE and
+         integer(q["indexBytes"],1,1024**2) and integer(q["resultBytes"],1,2*1024**2) and
+         q["outerReturnSha256"]==r["outerReturnSha256"] and q["postflightSha256"]==r["postflightSha256"] and
+         type(q["selectedFragmentQualified"]) is bool and q["selectedFragmentQualified"]==(r["status"]=="complete-positive") and
+         q["candidateOnly"] is True and all(q[k] is False for k in ("finalReportHeld","operationalFailures","publisherAcquisitionVerified","dataAccepted","buildCompleted","deploymentVerified","releaseAuthority")))
+    counts=q["counts"];exact(counts,"canonical identityHeld producerHeld witnessPass witnessHeld qualified qualificationHeld")
+    need(all(integer(v,0,25600) for v in counts.values()) and integer(q["extraAcceptedPaths"],0,25600) and
+         0<counts["canonical"]+counts["identityHeld"]<=25600 and counts["canonical"]==counts["producerHeld"]+counts["witnessPass"]+counts["witnessHeld"] and
+         counts["witnessPass"]==counts["qualified"]+counts["qualificationHeld"] and
+         q["selectedFragmentQualified"]==(counts["qualified"]==counts["canonical"]+counts["identityHeld"] and q["extraAcceptedPaths"]==0))
+    for k in ("indexSha256","resultSha256","relationshipReviewSha256"):
+        need(hexpin(q[k]) and q[k] not in seen);seen.add(q[k])
+    # External independent reviewer must verify actual exact V3 index,
+    # stdout receipt, true outer/postflight and this semantic relation.
+    # These pins and flags never authenticate the underlying bytes by themselves.
+
 def history_rows(raw,pin,fkey):
     h=pinned(raw,pin);exact(h,"schema familyKey records")
     need(h["schema"]==HISTORY and h["familyKey"]==fkey and type(h["records"]) is list and len(h["records"])<=64)
-    seen=set();ordinals={};result=[];versioned_seen=False
+    seen=set();ordinals={};recipe_profiles={};result=[];versioned_seen=False;compact_seen=False
     for seq,r in enumerate(h["records"],1):
-        exact(r,"sequence jobKey recipeSha256 profile ordinal lineage transitionEvidenceSha256 claimSha256 attemptSha256 waitSha256 terminalSha256 outerReturnSha256 postflightSha256 status directExit outerExit postflightExit drained reason failureClass")
+        need(type(r) is dict and enum(r.get("profile"),PROFILES))
+        need(not compact_seen or r["profile"]==COMPACT_PROFILE)
+        if r["profile"]==COMPACT_PROFILE:compact_seen=True
+        exact(r,"sequence jobKey recipeSha256 profile ordinal lineage transitionEvidenceSha256 claimSha256 attemptSha256 waitSha256 terminalSha256 outerReturnSha256 postflightSha256 status directExit outerExit postflightExit drained reason failureClass"+(" compactReport" if r["profile"]==COMPACT_PROFILE else ""))
         need(integer(r["sequence"],seq,seq) and hexpin(r["recipeSha256"]) and r["jobKey"]==job_key(fkey,r["recipeSha256"],r["profile"]))
+        need(recipe_profiles.get(r["recipeSha256"],r["profile"])==r["profile"])
+        recipe_profiles[r["recipeSha256"]]=r["profile"]
         expected=ordinals.get(r["jobKey"],0)+1
         need(integer(r["ordinal"],expected,expected) and expected<=2 and enum(r["status"],STATES))
         ordinals[r["jobKey"]]=expected
@@ -109,11 +141,15 @@ def history_rows(raw,pin,fkey):
         need(hexpin(r["waitSha256"]) and hexpin(r["outerReturnSha256"]) and
              integer(r["directExit"],-255,255) and integer(r["outerExit"],0,255) and r["drained"] is True)
         if r["status"].startswith("complete-"):
-            expected_exit=0 if r["status"]=="complete-positive" else 1
+            positive=r["status"]=="complete-positive"
+            compact=r["profile"]==COMPACT_PROFILE
+            expected_exit=1 if compact or not positive else 0
             need(r["directExit"]==expected_exit and r["outerExit"]==0 and integer(r["postflightExit"],0,0) and
                  hexpin(r["terminalSha256"]) and hexpin(r["postflightSha256"]) and r["reason"] is None and
-                 (r["failureClass"] is None if expected_exit==0 else enum(r["failureClass"],FAILURES)))
+                 (r["failureClass"] is None if positive else (enum(r["failureClass"],FAILURES) or compact and r["failureClass"] is None)))
+            if compact:compact_report(r,seen)
         else:
+            need(r["profile"]!=COMPACT_PROFILE or r["compactReport"] is None)
             need(r["outerExit"]!=0 and r["postflightExit"] is r["terminalSha256"] is r["postflightSha256"] is None and
                  ((enum(r["reason"],TRANSIENT) and r["failureClass"] is None) or
                   (r["reason"]=="documented-deterministic-hold" and enum(r["failureClass"],FAILURES))))
@@ -121,7 +157,7 @@ def history_rows(raw,pin,fkey):
         # infer new policy approval. Every versioned transition is checked.
         if r["lineage"]=="versioned" and expected==1 and result:
             prev=result[-1]
-            need(prev["jobKey"]!=r["jobKey"] and prev["profile"]==r["profile"] and
+            need(prev["jobKey"]!=r["jobKey"] and successor_profile(prev["profile"],r["profile"]) and
                  prev["status"] in ("complete-negative","operational-held") and enum(prev["failureClass"],FAILURES))
         # Validate every prior retry, not merely the requested successor.
         if expected==2:
@@ -130,10 +166,15 @@ def history_rows(raw,pin,fkey):
         result.append(r)
     return result
 
-def material_evidence(raw,pin,review,previous,fkey,current_recipe):
+def material_evidence(raw,pin,review,previous,fkey,current_recipe,current_profile):
     m=pinned(raw,pin)
-    exact(m,"schema familyKey priorJobKey priorAttemptSha256 priorWaitSha256 priorOuterReturnSha256 priorTerminalSha256 priorPostflightSha256 affectedPriorScopeSha256 oldRecipeSha256 newRecipeSha256 oldExecutableClosureSha256 newExecutableClosureSha256 changedCodeSha256 regressionReceiptSha256 failureClass independentlyReviewed candidateOnly releaseAuthority")
-    need(m["schema"]==MATERIAL and m["familyKey"]==fkey and m["priorJobKey"]==previous["jobKey"] and
+    compact=current_profile==COMPACT_PROFILE
+    exact(m,"schema familyKey priorJobKey priorAttemptSha256 priorWaitSha256 priorOuterReturnSha256 priorTerminalSha256 priorPostflightSha256 affectedPriorScopeSha256 oldRecipeSha256 newRecipeSha256 oldExecutableClosureSha256 newExecutableClosureSha256 changedCodeSha256 regressionReceiptSha256 failureClass independentlyReviewed candidateOnly releaseAuthority"+(" oldProfile newProfile priorCompactReportSha256" if compact else ""))
+    if compact:
+        expected=previous.get("compactReport")
+        need(m["oldProfile"]==previous["profile"] and m["newProfile"]==current_profile and
+             m["priorCompactReportSha256"]==(None if expected is None else digest(wire(expected))))
+    need(m["schema"]==(COMPACT_MATERIAL if compact else MATERIAL) and m["familyKey"]==fkey and m["priorJobKey"]==previous["jobKey"] and
          m["priorAttemptSha256"]==previous["attemptSha256"] and m["priorWaitSha256"]==previous["waitSha256"] and
          m["priorOuterReturnSha256"]==previous["outerReturnSha256"] and m["priorTerminalSha256"]==previous["terminalSha256"] and
          m["priorPostflightSha256"]==previous["postflightSha256"] and
@@ -182,12 +223,12 @@ def propose_next(*,control_raw,control_sha,review_raw,review_sha,history_raw,his
              r["oldRecipeSha256"]==previous["recipeSha256"])
         if disposition=="material-remediation":
             need(jkey!=previous["jobKey"] and all(row["jobKey"]!=jkey for row in history) and
-                 previous["profile"]==c["profile"] and previous["status"] in ("complete-negative","operational-held") and
+                 successor_profile(previous["profile"],c["profile"]) and all(row["recipeSha256"]!=c["recipeSha256"] for row in history) and previous["status"] in ("complete-negative","operational-held") and
                  enum(previous["failureClass"],FAILURES) and r["failureClass"]==previous["failureClass"] and
                  hexpin(r["changedCodeSha256"]) and hexpin(r["regressionReceiptSha256"]) and
                  r["changedCodeSha256"]!=r["regressionReceiptSha256"] and r["transientEvidenceSha256"] is None and
                  r["materialEvidenceSha256"]==material_sha and hexpin(material_sha))
-            material_evidence(material_raw,material_sha,r,previous,fkey,c["recipeSha256"])
+            material_evidence(material_raw,material_sha,r,previous,fkey,c["recipeSha256"],c["profile"])
         elif disposition=="reviewed-operational-retry":
             need(jkey==previous["jobKey"] and previous["ordinal"]==1 and previous["status"]=="operational-held" and
                  enum(previous["reason"],TRANSIENT) and r["failureClass"] is r["changedCodeSha256"] is r["regressionReceiptSha256"] is None and
