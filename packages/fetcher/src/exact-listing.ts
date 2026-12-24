@@ -338,3 +338,222 @@ export function diagnoseExactOlrcListing(
   return { phase: 'selected', selection: { schema: 'usct.olrc-exact-listing-selection/v1', edition: requestedEdition, sourceUrl,
     listingSha256: createHash('sha256').update(raw).digest('hex'), dateET: parsedDate, aggregateUrl, titleLinks, corpusAuthority: false } };
 }
+
+/** Opt-in metadata evidence only: publisher designates the current Downloads
+ * page separately from the advertised prior index. Not a roster/corpus grant.
+ * Supports the observed native modern index layout; unfamiliar layouts hold.
+ */
+const CURRENT_INDEX_URL = 'https://uscode.house.gov/download.html';
+const PRIOR_INDEX_URL = 'https://uscode.house.gov/priorreleasepoints.html';
+const PRIOR_DIRECTIVE = 'Each update of the United States Code is a release point. Downloadable files for the current release point are available on the main Download page.';
+const CURRENT_RECIPROCAL = 'Information about the currency of United States Code titles is available on the Currency page. Files for prior release points are available on the Prior Release Points page.';
+const PRIOR_LINK = /^\/download\/([1-9][0-9]{1,2}-[1-9][0-9]{0,4}(?:not[1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4}){0,7})?)\.html$/;
+const PRIOR_LABEL = new RegExp('^Public Law (' + BASE_LAW + '(?:not[1-9][0-9]{0,4}(?:and[1-9][0-9]{0,4}){0,7})?) \\(([^()]{4,40})\\)(.*)$');
+const PRIOR_TAIL = new RegExp('^(?:, except for ((?:Public Law|PL) ' + BASE_LAW +
+  '(?: and (?:Public Law|PL) ' + BASE_LAW + '){0,7}))?(?:, except (' + BASE_LAW +
+  '(?: and ' + BASE_LAW + '){0,7}))?, affecting (title|titles) ([1-9][0-9]{0,2}(?:, [1-9][0-9]{0,2}){0,63})\\.$');
+
+export interface PublisherCurrentOnlyEvidence {
+  schema: 'usct.olrc-publisher-current-only/v1';
+  state: 'publisher-current-only';
+  edition: string;
+  dateET: string;
+  currentSourceUrl: string;
+  currentListingSha256: string;
+  priorSourceUrl: string;
+  priorListingSha256: string;
+  advertisedPrior: { edition: string; dateET: string; url: string }[];
+  corpusAuthority: false;
+  releaseAuthority: false;
+}
+export type PublisherCurrentOnlyDiagnostic =
+  | { phase: 'selected'; evidence: PublisherCurrentOnlyEvidence }
+  | { phase: 'held'; reason: 'request-source' | 'current-listing-held' | 'prior-input-held' |
+    'current-reciprocal-held' | 'prior-geometry-held' | 'prior-directive-held' |
+    'prior-entry-held' | 'prior-current-advertised' | 'prior-order-held' };
+
+function currentOnlyHeld(reason: Extract<PublisherCurrentOnlyDiagnostic, { phase: 'held' }>['reason']): PublisherCurrentOnlyDiagnostic {
+  return { phase: 'held', reason };
+}
+
+// Same bounded parse5/DOM eligibility rules as the existing exact selector.
+// This extra parse only inspects the reciprocal metadata links; it does not
+// change the current selection API, fetch anything, or examine XML.
+function nativeIndex(raw: Uint8Array): { all: Element[]; visible: Set<Element> } | undefined {
+  if (raw.byteLength === 0 || raw.byteLength > MAX_LISTING) return;
+  let source: string;
+  try { source = new TextDecoder('utf-8', { fatal: true }).decode(raw); } catch { return; }
+  if (source.includes('\0')) return;
+  let invalid = false;
+  const doc = parse(source, { onParseError(e) { if (e.code !== 'missing-doctype') invalid = true; } });
+  if (invalid) return;
+  const all: Element[] = [];
+  const visible = new Set<Element>();
+  const queue: [Html.Node, number, boolean][] = [[doc, 0, true]];
+  let budget = 30_000;
+  while (queue.length) {
+    const item = queue.pop();
+    if (!item || item[1] > 48 || --budget < 0) return;
+    const [node, depth, ancestor] = item;
+    let eligible = ancestor;
+    if (element(node)) {
+      if (node.namespaceURI === HTML_NS && node.tagName === 'base' && attr(node, 'href') !== undefined) return;
+      eligible = ancestor && eligibleElement(node);
+      all.push(node);
+      if (eligible) visible.add(node);
+    }
+    if ('childNodes' in node) for (const child of node.childNodes) queue.push([child, depth + 1, eligible]);
+  }
+  return { all, visible };
+}
+
+function nativeSection(index: NonNullable<ReturnType<typeof nativeIndex>>, title: string): { parent: Element; entries: Html.Node[] } | undefined {
+  const heads = index.all.filter(n => index.visible.has(n) && /^h[1-6]$/.test(n.tagName) && inlineText(n) === title);
+  const head = heads[0];
+  const parent = head?.parentNode;
+  if (heads.length !== 1 || !head || head.tagName !== 'h2' || !parent || !element(parent)) return;
+  const after = parent.childNodes.slice(parent.childNodes.indexOf(head) + 1);
+  const end = after.findIndex(n => element(n) && sectionBoundary(n) && index.visible.has(n));
+  return { parent, entries: end === -1 ? after : after.slice(0, end) };
+}
+
+function nativeDescendants(entries: Html.Node[]): Element[] {
+  const out: Element[] = [];
+  const stack = [...entries];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || !element(n)) continue;
+    out.push(n);
+    stack.push(...n.childNodes);
+  }
+  return out;
+}
+
+function exactIndexHref(node: Element, source: string, target: string): boolean {
+  const path = new URL(target).pathname;
+  const href = attr(node, 'href');
+  if (href !== target && href !== path && href !== path.slice(1)) return false;
+  return new URL(href, source).href === target;
+}
+
+function reciprocalCurrent(raw: Uint8Array): boolean {
+  const index = nativeIndex(raw);
+  if (!index) return false;
+  const section = nativeSection(index, 'Current Release Point');
+  if (!section) return false;
+  const descriptions = section.entries.filter(element).filter(n => classHas(n, 'releasepointdescription'));
+  const matches = descriptions.filter(n => n.tagName === 'p' && index.visible.has(n) && inlineText(n, 0, true) === CURRENT_RECIPROCAL);
+  const p = matches[0];
+  if (matches.length !== 1 || !p) return false;
+  const links = nativeDescendants(p.childNodes).filter(n => n.tagName === 'a');
+  return links.length === 2 && links.every(n => index.visible.has(n)) &&
+    links.filter(n => inlineText(n) === 'Currency' && exactIndexHref(n, CURRENT_INDEX_URL, 'https://uscode.house.gov/currency.html')).length === 1 &&
+    links.filter(n => inlineText(n) === 'Prior Release Points' && exactIndexHref(n, CURRENT_INDEX_URL, PRIOR_INDEX_URL)).length === 1;
+}
+
+// Detection only: aliases that resolve to prior paths must hold outside
+// the native roster, but never become accepted native entry URLs.
+function possiblyPriorHref(href: string | undefined): boolean {
+  if (!href) return false;
+  if (/(?:^|\/)download\/\d{2,3}-|releasepoints\/us\/pl\//.test(href)) return true;
+  try {
+    const url = new URL(href, PRIOR_INDEX_URL);
+    return url.origin === 'https://uscode.house.gov' && PRIOR_LINK.test(url.pathname);
+  } catch { return false; }
+}
+
+function priorEntry(node: Element): PublisherCurrentOnlyEvidence['advertisedPrior'][number] | undefined {
+  const href = attr(node, 'href');
+  if (!href) return;
+  let url: URL;
+  try { url = new URL(href, PRIOR_INDEX_URL); } catch { return; }
+  const path = PRIOR_LINK.exec(url.pathname);
+  const edition = path?.[1];
+  const key = edition && releaseKey(edition);
+  if (!edition || !key || url.origin !== 'https://uscode.house.gov' ||
+      !exactIndexHref(node, PRIOR_INDEX_URL, 'https://uscode.house.gov/download/' + edition + '.html')) return;
+  const label = PRIOR_LABEL.exec(inlineText(node) ?? '');
+  const labelKey = label?.[1];
+  const prose = labelKey && releaseKey(labelKey);
+  const dateET = label?.[2] && parseOlrcDateToIso(label[2]);
+  const tail = label?.[3] && PRIOR_TAIL.exec(label[3]);
+  if (!labelKey || !prose || prose.base !== key.base || !dateET || !tail?.[3] || !tail[4]) return;
+  const titles = tail[4].split(', ');
+  if (new Set(titles).size !== titles.length || (tail[3] === 'title') !== (titles.length === 1)) return;
+  // Historical publisher prose can redundantly repeat the same exception in
+  // two explicit forms. Accept only exact agreement, never discard a conflict.
+  const declared = [];
+  if (labelKey !== prose.base) declared.push(labelKey);
+  if (tail[1]) declared.push(keyFromProse(prose.base, tail[1]));
+  if (tail[2]) declared.push(keyFromProse(prose.base, tail[2].split(' and ').map(x => 'Public Law ' + x).join(' and ')));
+  if (declared.length ? declared.some(x => x !== edition) : edition !== prose.base) return;
+  return { edition, dateET, url: url.href };
+}
+
+export function diagnosePublisherCurrentOnly(
+  currentRaw: Uint8Array, currentSourceUrl: string,
+  priorRaw: Uint8Array, priorSourceUrl: string, requestedEdition: string,
+): PublisherCurrentOnlyDiagnostic {
+  if (currentSourceUrl !== CURRENT_INDEX_URL || priorSourceUrl !== PRIOR_INDEX_URL) return currentOnlyHeld('request-source');
+  const current = diagnoseExactOlrcListing(currentRaw, currentSourceUrl, requestedEdition);
+  if (current.phase !== 'selected') return currentOnlyHeld('current-listing-held');
+  if (!reciprocalCurrent(currentRaw)) return currentOnlyHeld('current-reciprocal-held');
+  const index = nativeIndex(priorRaw);
+  if (!index) return currentOnlyHeld('prior-input-held');
+  const section = nativeSection(index, 'Prior Release Points');
+  const parent = section?.parent;
+  const wrapper = parent?.parentNode;
+  if (!section || !parent || parent.tagName !== 'div' || attr(parent, 'id') !== 'content-width' ||
+      !wrapper || !element(wrapper) || wrapper.tagName !== 'div' || !classHas(wrapper, 'page_content_internal')) return currentOnlyHeld('prior-geometry-held');
+  const native = nativeDescendants(section.entries);
+  if (native.some(n => sectionBoundary(n))) return currentOnlyHeld('prior-geometry-held');
+  const descriptions = native.filter(n => classHas(n, 'releasepointdescription'));
+  const directive = descriptions[0];
+  if (descriptions.length !== 1 || !directive || directive.tagName !== 'p' || directive.parentNode !== parent ||
+      !index.visible.has(directive) || inlineText(directive, 0, true) !== PRIOR_DIRECTIVE) return currentOnlyHeld('prior-directive-held');
+  const directiveLinks = nativeDescendants(directive.childNodes).filter(n => n.tagName === 'a');
+  const download = directiveLinks[0];
+  if (directiveLinks.length !== 1 || !download || !index.visible.has(download) ||
+      inlineText(download) !== 'Download' || !exactIndexHref(download, PRIOR_INDEX_URL, CURRENT_INDEX_URL)) return currentOnlyHeld('prior-directive-held');
+  const lists = native.filter(n => classHas(n, 'releasepoints'));
+  const list = lists[0];
+  if (lists.length !== 1 || !list || list.tagName !== 'ul' || list.parentNode !== parent || !index.visible.has(list) ||
+      section.entries.indexOf(list) <= section.entries.indexOf(directive)) return currentOnlyHeld('prior-geometry-held');
+  const rows = list.childNodes.filter(element);
+  if (rows.length === 0 || rows.length > 256 || list.childNodes.some(n => 'value' in n && !!n.value.trim())) return currentOnlyHeld('prior-entry-held');
+  const accepted = new Set<Element>();
+  const advertisedPrior: PublisherCurrentOnlyEvidence['advertisedPrior'] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.tagName !== 'li' || !classHas(row, 'releasepoint') || !index.visible.has(row)) return currentOnlyHeld('prior-entry-held');
+    const kids = row.childNodes.filter(element);
+    const link = kids[0];
+    if (kids.length !== 1 || !link || link.tagName !== 'a' || !classHas(link, 'releasepoint') ||
+        !index.visible.has(link) || row.childNodes.some(n => 'value' in n && !!n.value.trim())) return currentOnlyHeld('prior-entry-held');
+    const entry = priorEntry(link);
+    if (!entry || seen.has(entry.edition)) return currentOnlyHeld('prior-entry-held');
+    if (entry.edition === requestedEdition) return currentOnlyHeld('prior-current-advertised');
+    const last = advertisedPrior[advertisedPrior.length - 1];
+    // This observed profile is strictly newest-first by day. Equal-day
+    // editions require a separately reviewed ordering profile, not inference.
+    const priorKey = releaseKey(entry.edition);
+    const previousKey = releaseKey(last?.edition ?? requestedEdition);
+    if (!priorKey || !previousKey || entry.dateET >= current.selection.dateET || (last && entry.dateET >= last.dateET) ||
+        Number(priorKey.congress) > Number(previousKey.congress) || (priorKey.congress === previousKey.congress &&
+          Number(priorKey.base.split('-')[1]) >= Number(previousKey.base.split('-')[1]))) return currentOnlyHeld('prior-order-held');
+    seen.add(entry.edition);
+    accepted.add(row);accepted.add(link);
+    advertisedPrior.push(entry);
+  }
+  // A hidden, misplaced or unclassified competing native release link is
+  // ambiguous for this applicability profile; never use it as absence proof.
+  if (index.all.some(n => !accepted.has(n) && (classHas(n, 'releasepoint') ||
+      n.tagName === 'a' && (possiblyPriorHref(attr(n, 'href')) ||
+        /^Public Law [1-9]/.test(inlineText(n) ?? ''))))) return currentOnlyHeld('prior-entry-held');
+  return { phase: 'selected', evidence: {
+    schema: 'usct.olrc-publisher-current-only/v1', state: 'publisher-current-only', edition: requestedEdition,
+    dateET: current.selection.dateET, currentSourceUrl, currentListingSha256: current.selection.listingSha256,
+    priorSourceUrl, priorListingSha256: createHash('sha256').update(priorRaw).digest('hex'), advertisedPrior,
+    corpusAuthority: false, releaseAuthority: false,
+  } };
+}

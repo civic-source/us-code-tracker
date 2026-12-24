@@ -216,3 +216,25 @@ python scripts/browser/historical-source-health.py --base http://127.0.0.1:4327/
 ```
 
 The browser check exercises the immutable collection route and its export at mobile and desktop sizes. These local checks establish what the built files contain. A deployed reader needs its own verification.
+
+## Candidate acquisition and publisher applicability
+
+The opt-in exact current-only index analyzer checks the publisher's current
+Downloads page and its reciprocal prior-release index. A publisher-current-only
+observation means the current edition is not advertised in that prior index;
+it does not assert that an undiscovered historical endpoint cannot exist.
+The applicability report must bind the same raw current-listing capture already
+approved for the current-listing method, the independent current/prior citations,
+and the exact required member roster. Prior-listing remains held in the original
+report. Only the separate applicable-roster field can reconcile the two applicable
+methods, and its denominator still requires complete qualified acquisition and
+owner census. No default reducer or release gate is changed by this report.
+
+Verified acquisition reuse requires exact retained source, custody, terminal,
+exit, capture and member EOF evidence. Documentary lost lineage is a distinct
+planning state, never a fabricated old receipt. The recovery proposal's stable
+key is based on executable identities, not review or registry changes; an
+unproven prior method remains held. The compatibility scanner only reads
+independently reviewed replacement records under the existing registry lock.
+It does not issue claims, start actors, authorize retries or grant release
+qualification. Ordinary registry callers continue to refuse unfamiliar records.

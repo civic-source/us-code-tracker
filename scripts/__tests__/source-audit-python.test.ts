@@ -297,3 +297,59 @@ it('classifies independently reviewed singleton tranche exits without admission'
     expect(result.stderr).toMatch(/\bRan 4 tests\b/);
   }
 }, 25_000);
+
+it('plans independently reviewed acquisition replacement without claims or execution', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_replacement_planner.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 9 tests\b/);
+  }
+}, 25_000);
+
+it('checks private documentary lost-lineage planning without source or claims', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_documentary_recovery.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 11 tests\b/);
+  }
+}, 25_000);
+
+it('checks opt-in publisher current-only method applicability without publication', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_release_coverage_applicability.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 12 tests\b/);
+  }
+}, 25_000);
+
+it('checks compatible private replacement registry reads without claims', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_replacement_scan.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 5 tests\b/);
+  }
+}, 25_000);
