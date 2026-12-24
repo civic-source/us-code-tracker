@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { requireHistoricalQualification, requireHistoricalCollections } from './historical-qualification.js';
+import { withHistoricalRegistry } from './historical-qualification.js';
 import { containHistoricalSources, historicalSourceGaps } from './historical-withdrawal.js';
 
 import {
@@ -859,12 +859,14 @@ COMMIT;
       for (const p of partial.provisions ?? []) {
         upsert(next.provisions, ProvisionSchema.parse(p), (x) => x.provisionId);
       }
+      const incomingVersions: ProvisionVersion[] = [];
       for (const pv of partial.provisionVersions ?? []) {
-        requireHistoricalQualification(ProvisionVersionSchema.parse(pv));
+        const parsed = ProvisionVersionSchema.parse(pv);
+        incomingVersions.push(parsed);
         insertImmutable(
           'ProvisionVersion',
           next.provisionVersions,
-          ProvisionVersionSchema.parse(pv),
+          parsed,
           (x) => x.provisionVersionId,
           (e, i) =>
             e.normalizedContentHash === i.normalizedContentHash &&
@@ -924,7 +926,12 @@ COMMIT;
         upsert(next.derivedArtifacts, da, (x) => x.artifactKey);
       }
 
-      requireHistoricalCollections(next);
+      // Read and validate the exact registry once for this atomic admission.
+      // No prospective record becomes state until every original gate passes.
+      withHistoricalRegistry(review => {
+        for (const version of incomingVersions) review.requireQualification(version);
+        review.requireCollections(next);
+      });
       this.state = containHistoricalSources(next);
       return ok(undefined);
     } catch (e: unknown) {

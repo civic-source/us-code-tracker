@@ -383,6 +383,11 @@ it.each([
   ['test_private_audit_input_roster.py', 4],
   ['test_private_native_table_grid.py', 8],
   ['test_private_hosted_title_audit_seed.py', 10],
+  ['test_private_native_xhtml_grid.py', 5],
+  ['test_private_nested_notes_reference.py', 5],
+  ['test_private_native_nested_notes_extractor.py', 7],
+  ['test_private_native_en_dash_identity.py', 5],
+  ['test_private_multiple_adjacent_footnotes.py', 6],
 ] as const)('checks bounded source-free qualification fixtures in %s', (pattern, count) => {
   const root = resolve('scripts/python');
   const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/"+sys.argv[2]; ' +

@@ -151,36 +151,94 @@ export function reviewedHistoricalVersions(): ProvisionVersion[] {
   return readHistoricalGenerations().generations.flatMap(item => item.versions);
 }
 
+/** Keep one fresh, fully validated registry private for a synchronous operation.
+ * No global cache, caller-supplied registry, or reusable authorization. The
+ * callback receives new copies of records, never references into the registry.
+ * Any escaped method is held after the callback returns or throws.
+ */
+export function withHistoricalRegistry<T>(consume: (review: HistoricalRegistryView) => T): T {
+  const registry = readHistoricalGenerations();
+  let live = true;
+  const requireLive = () => { if (!live) throw new Error('Historical registry operation ended'); };
+  const reviewed: HistoricalRegistryView = Object.freeze({
+    versions() { requireLive(); return structuredClone(registry.generations.flatMap(item => item.versions)); },
+    active() { requireLive(); return { ...registry.active }; },
+    collectionIdentity(publisher: string, recipe?: string) {
+      requireLive(); return { ...collectionFromRegistry(registry, publisher, recipe) };
+    },
+    membership(version: ProvisionVersion) {
+      requireLive(); return membershipFromRegistry(registry, version);
+    },
+    requireQualification(version: ProvisionVersion) {
+      requireLive(); verifyHistoricalQualification(version, registry);
+    },
+    requireCollections(snapshot: CatalogStateSnapshot) {
+      requireLive(); verifyHistoricalCollections(snapshot, registry);
+    },
+  });
+  try { return consume(reviewed); }
+  finally { live = false; }
+}
+
+interface HistoricalRegistryView {
+  versions(): ProvisionVersion[];
+  active(): Record<string, string>;
+  collectionIdentity(publisher: string, recipe?: string): Collection;
+  membership(version: ProvisionVersion): ReturnType<typeof membershipFromRegistry>;
+  requireQualification(version: ProvisionVersion): void;
+  requireCollections(snapshot: CatalogStateSnapshot): void;
+}
+
+function isHistorical(version: ProvisionVersion): boolean {
+  return Boolean(version.sourceQualification || version.provisionVersionId.startsWith('pv-olrc-pilot-'));
+}
+
 /** Source claims require a reviewed materialization, not caller-controlled verification flags. */
 export function requireHistoricalQualification(version: ProvisionVersion): void {
-  if (!version.sourceQualification && !version.provisionVersionId.startsWith('pv-olrc-pilot-')) return;
-  const approved = reviewedHistoricalVersions().find(item => item.provisionVersionId === version.provisionVersionId);
+  if (!isHistorical(version)) return;
+  withHistoricalRegistry(review => review.requireQualification(version));
+}
+
+function verifyHistoricalQualification(version: ProvisionVersion, registry: Registry): void {
+  if (!isHistorical(version)) return;
+  const approved = registry.generations.flatMap(item => item.versions).find(item => item.provisionVersionId === version.provisionVersionId);
   if (!approved || historicalRecordDigest(version) !== historicalRecordDigest(approved)) {
     throw new Error('Historical source materialization has no matching reviewed source/body/rendering identity');
   }
 }
 
-export function historicalCollectionIdentity(publisher: string, recipe?: string): Collection {
-  const registry = readHistoricalGenerations();
+function collectionFromRegistry(registry: Registry, publisher: string, recipe?: string): Collection {
   const selected = registry.generations.find(item => item.recipeSha256 === (recipe ?? registry.active[publisher]));
   const result = selected?.collections.find(item => item.publisherReleaseId === publisher);
   if (!result) throw new Error('Unknown historical generation or publisher');
   return result;
 }
 
-export function historicalMembership(version: ProvisionVersion) {
+export function historicalCollectionIdentity(publisher: string, recipe?: string): Collection {
+  return withHistoricalRegistry(review => review.collectionIdentity(publisher, recipe));
+}
+
+function membershipFromRegistry(registry: Registry, version: ProvisionVersion) {
   const proof = version.sourceQualification!;
   return SnapshotMembershipSchema.parse({ membershipId: `mem-${version.provisionVersionId}`,
-    sourceReleaseId: historicalCollectionIdentity(proof.releaseId, proof.recipeSha256).releaseId,
+    sourceReleaseId: collectionFromRegistry(registry, proof.releaseId, proof.recipeSha256).releaseId,
     provisionVersionId: version.provisionVersionId, provisionId: version.provisionId,
     sourceOrder: Number(version.uscSection), hierarchyPath: `title-18/chapter-${version.uscChapter}/section-${version.uscSection}`,
     sourceLocator: `zip:sha256:${proof.archiveSha256}!/usc18.xml#${proof.sectionIdentifier}` });
 }
 
+export function historicalMembership(version: ProvisionVersion) {
+  return withHistoricalRegistry(review => review.membership(version));
+}
+
 /** Qualified membership cannot reassign an approved body to another collection or hierarchy. */
 export function requireHistoricalCollections(snapshot: CatalogStateSnapshot): void {
-  for (const member of snapshot.memberships) requireQualifiedMember(snapshot, member);
-  const known = readHistoricalGenerations().generations.flatMap(item => item.collections);
+  withHistoricalRegistry(review => review.requireCollections(snapshot));
+}
+
+function verifyHistoricalCollections(snapshot: CatalogStateSnapshot, registry: Registry): void {
+  for (const member of snapshot.memberships) requireQualifiedMember(snapshot, member, registry);
+  const known = registry.generations.flatMap(item => item.collections);
   for (const release of snapshot.releases.filter(item => item.releaseId.startsWith('olrc-pilot-'))) {
     const expected = known.find(item => item.releaseId === release.releaseId);
     const members = snapshot.memberships.filter(item => item.sourceReleaseId === release.releaseId);
@@ -190,7 +248,7 @@ export function requireHistoricalCollections(snapshot: CatalogStateSnapshot): vo
   }
 }
 
-function requireQualifiedMember(snapshot: CatalogStateSnapshot, member: CatalogStateSnapshot['memberships'][number]): void {
+function requireQualifiedMember(snapshot: CatalogStateSnapshot, member: CatalogStateSnapshot['memberships'][number], registry: Registry): void {
   const version = snapshot.provisionVersions.find(item => item.provisionVersionId === member.provisionVersionId);
   if (!version?.sourceQualification) {
     if (member.sourceReleaseId.startsWith('olrc-pilot-')) throw new Error('Historical source collection member is missing its qualified version');
@@ -198,7 +256,7 @@ function requireQualifiedMember(snapshot: CatalogStateSnapshot, member: CatalogS
   }
   const release = snapshot.releases.find(item => item.releaseId === member.sourceReleaseId);
   if (!release || release.publisherReleaseId !== version.sourceQualification.releaseId ||
-    JSON.stringify(member) !== JSON.stringify(historicalMembership(version))) {
+    JSON.stringify(member) !== JSON.stringify(membershipFromRegistry(registry, version))) {
     throw new Error('Qualified historical membership differs from its reviewed source collection');
   }
 }

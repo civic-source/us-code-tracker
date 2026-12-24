@@ -1,10 +1,12 @@
 /** Invented actual compact top-level probe vs original loose witness. */
 import {createHash} from 'node:crypto';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdtemp,mkdir,readFile,lstat,readdir,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,lstat,readdir,rm,writeFile,rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {expect,it} from 'vitest';
+import {verifyCompactOuterResult,type CompactExternalCapture} from '../lib/source-audit-compact-outer-postflight.js';
+import {sourceAuditRecipe} from '../lib/source-audit-recipe.js';
 import {withCompactLogicalTransport,type CompactLogicalSpec} from '../lib/source-audit-compact-logical-transport.mjs';
 const H=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
 it('runs explicit invented compact final V3 with actual loose witness parity and independent physical postflight',async()=>{
@@ -50,6 +52,14 @@ it('runs explicit invented compact final V3 with actual loose witness parity and
       runtime:{executable,executablePin:{byteLength:rawExe.length,sha256:H(rawExe)},pythonFiles},candidateOnly:true,releaseAuthority:false,finalReportHeld:false};
     const controlRaw=Buffer.from(JSON.stringify(control)),controlPath=join(root,'compact-control.json');
     await writeFile(controlPath,controlRaw,{mode:0o400,flag:'wx'});
+    // Independently frozen fixture expectations before the compact child:
+    // source inventory bytes and environment versions from the separate old
+    // loose lane; candidate recipe from exact source-only runtime dependency
+    // closure; accepted paths from the two authored fixture files.
+    const expectedSourceMeta=H(await readFile(join(root,'loose/audit-source-inventory.json')));
+    const expectedInventory=JSON.parse(await readFile(join(root,'loose/inventory.stdout.json'),'utf8'));
+    const expectedRecipe=await sourceAuditRecipe(expectedInventory,undefined,undefined,true,'selected-stream-file/v1','prepared-source-compact-title/v1','sharded-title-compact-html/v3');
+    const expectedAcceptedPaths=H(JSON.stringify(['statutes/title-18/chapter-1/section-1.md','statutes/title-18/chapter-1/section-101.md']));
     const probe=spawnSync(process.execPath,['--import','tsx',resolve('scripts/audit-compact-title-probe.ts'),controlPath,H(controlRaw)],{encoding:'utf8',timeout:120000,maxBuffer:65536,killSignal:'SIGKILL'});
     expect(probe.error,probe.stdout+probe.stderr).toBeUndefined();expect(probe.signal).toBeNull();expect(probe.status,probe.stdout+probe.stderr).toBe(1);expect(probe.stderr).toBe('');
     const result=JSON.parse(probe.stdout);
@@ -94,6 +104,35 @@ it('runs explicit invented compact final V3 with actual loose witness parity and
       expect(await readdir(join(outputDirectory,'compact-evidence/scratch-'+suffix))).toEqual([]);
       expect(await readdir(join(outputDirectory,'compact-witness-scratch/witness-window-'+suffix+'/records'))).toEqual([]);
     }
+    // Synthetic outer transport records are explicit invented fixture
+    // simulations, not a claim that spawnSync owned/reaped a process group.
+    // The physical evidence below is the actual new invented child output.
+    // Real adoption still requires the existing owned supervisor to persist
+    // true direct wait, terminal and separately observed outer return.
+    const makeRaw=(raw:Buffer)=>({raw,pin:{byteLength:raw.length,sha256:H(raw)}});
+    const wire=(v:unknown)=>makeRaw(Buffer.from(JSON.stringify(v)));
+    const outStat=await lstat(outputDirectory,{bigint:true});
+    const outputRootIdentity=[outStat.dev,outStat.ino,outStat.mode,outStat.uid,outStat.gid].map(String).join(':');
+    const scope=wire({schema:'usct.private-compact-outer-scope/v1',purpose:'private-compact-report-only/v1',cohortSha256:H('invented cohort'),scopeKey:H('invented scope'),reviewSha256:H('invented review'),recipeSha256:expectedRecipe.sha256,sourceInventorySha256:expectedSourceMeta,archiveStamp:stamp,sourceSha256:H(xml),memberBytes:Buffer.byteLength(xml),title:'18',edition:'PL 120-1',acceptedRef:ref,acceptedPathsSha256:expectedAcceptedPaths,generatedAt:control.options.generatedAt,outputRoot:outputDirectory,outputRootIdentity,argv:[process.execPath,'--import','tsx',resolve('scripts/audit-compact-title-probe.ts'),controlPath,H(controlRaw)],cwd:process.cwd(),candidateOnly:true,releaseAuthority:false});
+    const sc=JSON.parse(scope.raw.toString('utf8'));
+    const attempt=wire({schema:'usct.private-compact-audit-attempt/v1',scopeKey:sc.scopeKey,cohortSha256:sc.cohortSha256,title:sc.title,argv:sc.argv,cwd:sc.cwd,recipeSha256:sc.recipeSha256,reviewSha256:sc.reviewSha256,candidateOnly:true,releaseAuthority:false});
+    const stdout=makeRaw(Buffer.from(probe.stdout)),stderr=makeRaw(Buffer.from(probe.stderr));
+    const wait=wire({schema:'usct.private-compact-audit-direct-wait/v1',attemptSha256:attempt.pin.sha256,returncode:probe.status,elapsedMs:1,peakSampledGroupRssKiB:1,reason:null,observedGroupDrained:true,cleanup:'not-required'});
+    const terminal=wire({schema:'usct.private-compact-audit-supervisor-terminal/v1',attemptSha256:attempt.pin.sha256,waitSha256:wait.pin.sha256,manifestSha256:H(indexRaw),manifestBytes:indexRaw.length,stdoutSha256:stdout.pin.sha256,stdoutBytes:stdout.pin.byteLength,stderrBytes:0,candidateOnly:true,independentPostflightRequired:true,releaseAuthority:false});
+    const outer=wire({schema:'usct.private-compact-audit-outer-return/v1',cohortSha256:sc.cohortSha256,scopeKey:sc.scopeKey,trueSupervisorExit:0,terminalSha256:terminal.pin.sha256,directWaitSha256:wait.pin.sha256});
+    const capture:CompactExternalCapture={scope,attempt,wait,terminal,outer,stdout,stderr};
+    expect(await verifyCompactOuterResult(capture)).toMatchObject({schema:'usct.private-compact-outer-postflight/v1',canonical:101,identityHeld:1,releaseAuthority:false});
+    // Coherently repinned independent expected accepted path roster differs,
+    // while all child manifests/result and outer waits are left unchanged.
+    await expect(verifyCompactOuterResult({...capture,scope:wire({...sc,acceptedPathsSha256:H('wrong accepted paths')})})).rejects.toThrow();
+    const extra=join(outputDirectory,'invented-extra');await writeFile(extra,'extra',{flag:'wx'});
+    try{await expect(verifyCompactOuterResult(capture)).rejects.toThrow();}finally{await rm(extra);}
+    // Match bytes and mode after replacing only the retained input inode.
+    // No report, digest, control or other output leaf is repinned.
+    const retainedInput=join(outputDirectory,'input.xml'),retainedRaw=await readFile(retainedInput);
+    await rename(retainedInput,join(root,'invented-original-retained-input.xml'));
+    await writeFile(retainedInput,retainedRaw,{flag:'wx',mode:0o400});
+    await expect(verifyCompactOuterResult(capture)).rejects.toThrow();
     console.log(JSON.stringify({inventedLooseTrueExit:old.status,inventedCompactTrueExit:probe.status,workerExit:witness.exitCode,canonical:101,finalReportHeld:false}));
   }finally{await rm(root,{recursive:true,force:true});}
 },180000);
