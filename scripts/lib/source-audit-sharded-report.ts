@@ -2,10 +2,10 @@
  * source reader, producer, renderer, or release decision. Existing v1 manifest
  * and resume are untouched. Parent must independently validate source inventory,
  * exact check/receipt rosters, runtime and transport before using this seam. */
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { AuditSourceRecord } from './source-audit-oracle.js';
 import type { AuditPayload } from './source-audit-transport.js';
 import { auditJson, auditSha } from './source-audit-io.js';
@@ -472,22 +472,60 @@ export async function verifyShardedIndex(raw:Buffer,expectedSha:string,h:Sharded
 /** Fixed local held root and exact leaf bytes. Not a hostile same-UID boundary.
  * Parent independently compares complete directory roster and total output quota
  * (including operational leaves), and requires true process teardown before use. */
-export async function readShardedReportLeaf(root:string,path:string,expected:Pin):Promise<Buffer>{
-  need((file(path)||['inventory.stdout.json','audit-source-inventory.json','audit-recipe.json','accepted-audit-inventory.json','input-materialization.json','title-witness-operation.json','title-witness-plan.json','title-witness-result/receipt.json'].includes(path)||/^batch-[0-9]{4}\.stdout\.json$/.exec(path)?.[0]===path)&&checkPin(expected,path==='audit-report-v2-index.json'?MAX_INDEX:MAX_SHARD)&&await realpath(root)===root);
-  const dir=await lstat(root,{bigint:true});
-  need(dir.isDirectory()&&!dir.isSymbolicLink()&&dir.uid===BigInt(process.getuid?.()??-1)&&(dir.mode&0o777n)===0o700n);
-  const target=join(root,path);need(await realpath(target)===target);const fd=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  const stamp=(s:typeof dir)=>[s.dev,s.ino,s.mode,s.uid,s.gid,s.nlink,s.size,s.mtimeNs,s.ctimeNs].map(String);
-  const rootIdentity=(s:typeof dir)=>[s.dev,s.ino,s.mode,s.uid,s.gid].map(String);
+type HeldLeafRead = {raw:Buffer;stamp:string[]} | {byteLength:number;sha256:string;stamp:string[]};
+const fileStamp=(s:BigIntStats)=>[s.dev,s.ino,s.mode,s.uid,s.gid,s.nlink,s.size,s.mtimeNs,s.ctimeNs].map(String);
+const directoryIdentity=(s:BigIntStats)=>[s.dev,s.ino,s.mode,s.uid,s.gid].map(String);
+type HeldLeafSelector='report'|'metric'|'hosted-roster';
+function heldLeafPath(path:string,selector:HeldLeafSelector):boolean{
+  if(selector==='report')return file(path)||['inventory.stdout.json','audit-source-inventory.json','audit-recipe.json','accepted-audit-inventory.json','input-materialization.json','title-witness-operation.json','title-witness-plan.json','title-witness-result/receipt.json'].includes(path)||/^batch-[0-9]{4}\.stdout\.json$/.exec(path)?.[0]===path;
+  if(selector==='metric')return /^batch-[0-9]{4}-phase-metrics\.json$/.exec(path)?.[0]===path;
+  return selector==='hosted-roster'&&path.length<=1024&&(file(path)||transportPath(path));
+}
+/** Shared descriptor-first read of a selected existing leaf. The caller owns
+ * the private root and has reaped the producer. Never create/open writable
+ * files, follow a symlink, or rely on leaf metadata obtained before open. */
+async function readHeldLeaf(root:string,path:string,selector:HeldLeafSelector,cap:number,asHash:boolean,expected?:Pin):Promise<HeldLeafRead>{
+  need(heldLeafPath(path,selector)&&integer(cap,MAX_TOTAL)&&isAbsolute(root)&&resolve(root)===root&&await realpath(root)===root);
+  const uid=BigInt(process.getuid?.()??-1),parents=[root],parts=path.split('/');
+  for(let i=1;i<parts.length;i++)parents.push(join(root,...parts.slice(0,i)));
+  const identities:string[][]=[];
+  for(const [i,parent] of parents.entries()){
+    const d=await lstat(parent,{bigint:true});
+    need(d.isDirectory()&&!d.isSymbolicLink()&&d.uid===uid&&(d.mode&0o022n)===0n&&(!i&&(d.mode&0o777n)===0o700n||i>0)&&await realpath(parent)===parent);
+    identities.push(directoryIdentity(d));
+  }
+  const target=join(root,path);
+  // The descriptor is the authoritative object. An explicit restrictive mode
+  // documents the noncreating read intent; O_NOFOLLOW remains mandatory.
+  const fd=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o400);
   try{
-    const s=await fd.stat({bigint:true});
-    need(s.isFile()&&s.uid===dir.uid&&s.nlink===1n&&(s.mode&0o022n)===0n&&s.size===BigInt(expected.byteLength)&&same(stamp(s),stamp(await lstat(target,{bigint:true}))));
-    const raw=Buffer.alloc(expected.byteLength+1);let got=0;
-    while(got<raw.length){const r=await fd.read(raw,got,raw.length-got,got);if(!r.bytesRead)break;got+=r.bytesRead;}
-    need(got===expected.byteLength&&auditSha(raw.subarray(0,got))===expected.sha256&&same(stamp(s),stamp(await fd.stat({bigint:true})))&&same(stamp(s),stamp(await lstat(target,{bigint:true})))
-      &&same(rootIdentity(dir),rootIdentity(await lstat(root,{bigint:true})))&&await realpath(root)===root);
-    return raw.subarray(0,got);
+    const initial=await fd.stat({bigint:true}),stamp=fileStamp(initial);
+    need(initial.isFile()&&initial.uid===uid&&initial.nlink===1n&&(initial.mode&0o022n)===0n&&initial.size>=0n&&initial.size<=BigInt(cap)
+      &&(!expected||initial.size===BigInt(expected.byteLength))&&same(stamp,fileStamp(await lstat(target,{bigint:true})))&&await realpath(target)===target);
+    for(const [i,parent] of parents.entries())need(same(identities[i],directoryIdentity(await lstat(parent,{bigint:true})))&&await realpath(parent)===parent);
+    const width=Number(initial.size),buffer=Buffer.alloc(asHash?65536:width+1),hash=createHash('sha256');let got=0;
+    while(true){
+      const n=(await fd.read(buffer,asHash?0:got,asHash?buffer.length:buffer.length-got,got)).bytesRead;
+      if(!n)break;got+=n;need(got<=width);
+      if(asHash)hash.update(buffer.subarray(0,n));
+    }
+    need(got===width&&same(stamp,fileStamp(await fd.stat({bigint:true})))&&same(stamp,fileStamp(await lstat(target,{bigint:true})))&&await realpath(target)===target);
+    for(const [i,parent] of parents.entries())need(same(identities[i],directoryIdentity(await lstat(parent,{bigint:true})))&&await realpath(parent)===parent);
+    if(asHash)return {byteLength:got,sha256:hash.digest('hex'),stamp};
+    const raw=buffer.subarray(0,got);need(!expected||auditSha(raw)===expected.sha256);
+    return {raw,stamp};
   }finally{await fd.close();}
+}
+export async function readShardedReportLeaf(root:string,path:string,expected:Pin):Promise<Buffer>{
+  need(checkPin(expected,path==='audit-report-v2-index.json'?MAX_INDEX:MAX_SHARD));
+  const read=await readHeldLeaf(root,path,'report',expected.byteLength,false,expected);
+  need('raw' in read);return read.raw;
+}
+/** Hosted readback hashes the independently enumerated complete roster without
+ * retaining large input/HTML. The caller checks its exact pinned roster. */
+export async function hashHostedShardedLeaf(root:string,path:string):Promise<{byteLength:number;sha256:string}>{
+  const read=await readHeldLeaf(root,path,'hosted-roster',MAX_TOTAL,true);
+  need('sha256' in read);return {byteLength:read.byteLength,sha256:read.sha256};
 }
 
 
@@ -618,17 +656,11 @@ export async function verifyShardedGitMetrics(root:string,inventoryRows:readonly
   const stamp=(s:typeof dir)=>[s.dev,s.ino,s.mode,s.uid,s.gid,s.nlink,s.size,s.mtimeNs,s.ctimeNs].map(String);
   const observations:{path:string;stamp:string[]}[]=[];
   for(let i=0;i<canon.length;i+=WINDOW){
-    const name='batch-'+String(i/WINDOW).padStart(4,'0'),path=join(root,name+'-phase-metrics.json');
-    need(await realpath(path)===path);
-    const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-    try{
-      const s=await fd.stat({bigint:true});need(s.isFile()&&s.uid===dir.uid&&s.nlink===1n&&(s.mode&0o022n)===0n&&s.size>0n&&s.size<=512n*1024n&&same(stamp(s),stamp(await lstat(path,{bigint:true}))));
-      const raw=Buffer.alloc(Number(s.size)+1);let got=0;
-      while(got<raw.length){const r=await fd.read(raw,got,raw.length-got,got);if(!r.bytesRead)break;got+=r.bytesRead;}
-      need(got===Number(s.size)&&same(stamp(s),stamp(await fd.stat({bigint:true})))&&same(stamp(s),stamp(await lstat(path,{bigint:true}))));
-      validateShardedGitWindowMetric(raw.subarray(0,got),name,canon.slice(i,i+WINDOW),accepted,profile);
-      observations.push({path,stamp:stamp(s)});
-    }finally{await fd.close();}
+    const name='batch-'+String(i/WINDOW).padStart(4,'0'),relative=name+'-phase-metrics.json';
+    const read=await readHeldLeaf(root,relative,'metric',512*1024,false);
+    need('raw' in read&&read.raw.length>0);
+    validateShardedGitWindowMetric(read.raw,name,canon.slice(i,i+WINDOW),accepted,profile);
+    observations.push({path:join(root,relative),stamp:read.stamp});
   }
   for(const o of observations)need(same(o.stamp,stamp(await lstat(o.path,{bigint:true}))));
   need(same(identity(dir),identity(await lstat(root,{bigint:true})))&&await realpath(root)===root);

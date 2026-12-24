@@ -1,5 +1,10 @@
 /** Deliberate pure preactivation root test; no actual output access. */
 import {expect,it} from 'vitest';
+import {mkdtemp,mkdir,writeFile,chmod,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {auditSha} from '../lib/source-audit-io.js';
+import {readShardedReportLeaf,hashHostedShardedLeaf} from '../lib/source-audit-sharded-report.js';
 import {isInventedHostedReadbackRoot,verifyHostedTitleDirectory,parseHostedReadbackControl,type HostedReadback} from '../lib/source-audit-hosted-readback.js';
 it('accepts only the invented hosted readback root and not T7',async()=>{
   expect(isInventedHostedReadbackRoot('/tmp/civic-hosted-title-invented-abcdef')).toBe(true);
@@ -27,4 +32,24 @@ it('joins the exact Python postflight control acceptedRef and refuses missing, a
     expect(()=>parseHostedReadbackControl(wire(bad),root)).toThrow('hosted report readback held');
   }
   expect(()=>parseHostedReadbackControl(Buffer.from(JSON.stringify(control)),root)).toThrow('hosted report readback held');
+});
+
+it('reads only a selected existing owned leaf and preserves exact byte pins',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'invented-held-read-'));
+  try{
+    const raw=Buffer.from('invented metadata'),expected={byteLength:raw.length,sha256:auditSha(raw)};
+    await mkdir(join(root,'title-witness-result'),{mode:0o700});
+    const path='title-witness-result/receipt.json';
+    await writeFile(join(root,path),raw,{mode:0o400,flag:'wx'});
+    expect(await readShardedReportLeaf(root,path,expected)).toEqual(raw);
+    expect(await hashHostedShardedLeaf(root,path)).toEqual(expected);
+    await expect(readShardedReportLeaf(root,path,{...expected,byteLength:raw.length+1})).rejects.toThrow();
+    await expect(readShardedReportLeaf(root,path,{...expected,sha256:auditSha('different')})).rejects.toThrow();
+    await expect(readShardedReportLeaf(root,'inventory.stdout.json',expected)).rejects.toThrow();
+    await expect(readShardedReportLeaf(root,'unselected.json',expected)).rejects.toThrow();
+    await expect(hashHostedShardedLeaf(root,'title-witness-result')).rejects.toThrow();
+    await expect(hashHostedShardedLeaf(root,'absent.json')).rejects.toThrow();
+    await chmod(join(root,path),0o622);
+    await expect(hashHostedShardedLeaf(root,path)).rejects.toThrow();
+  }finally{await rm(root,{recursive:true,force:true});}
 });

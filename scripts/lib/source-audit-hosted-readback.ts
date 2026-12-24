@@ -3,11 +3,10 @@
  * exact publisher/accepted/runtime custody. No source parser or body output.
  */
 import {createHash} from 'node:crypto';
-import {constants} from 'node:fs';
-import {open,lstat,realpath} from 'node:fs/promises';
+import {lstat} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {isDeepStrictEqual as eq} from 'node:util';
-import {observeShardedRootQuota,readShardedReportLeaf,verifyShardedReportDirectory,type ShardedHeader} from './source-audit-sharded-report.js';
+import {observeShardedRootQuota,readShardedReportLeaf,hashHostedShardedLeaf,verifyShardedReportDirectory,type ShardedHeader} from './source-audit-sharded-report.js';
 import type {AuditPayload} from './source-audit-transport.js';
 import type {AuditSourceRecord} from './source-audit-oracle.js';
 import {auditJson} from './source-audit-io.js';
@@ -79,14 +78,11 @@ export async function verifyHostedTitleDirectory(expected:HostedReadback){
       for(const p of shard.rows){need(safe(p.path)&&!advertised.has(p.path));advertised.set(p.path,p);}}
   }
   const ops=new Set<string>(index.operationalPaths);need(ops.size===index.operationalPaths.length&&before.paths.length===report.size+ops.size+advertised.size&&before.paths.every(p=>Number(report.has(p))+Number(ops.has(p))+Number(advertised.has(p))===1));
-  phase='transport-readback';const actual:AuditPayload[]=[],all:AuditPayload[]=[],operational:AuditPayload[]=[],buf=Buffer.alloc(65536);
+  phase='transport-readback';const actual:AuditPayload[]=[],all:AuditPayload[]=[],operational:AuditPayload[]=[];
   for(const p of before.paths){
-    need(safe(p));const target=join(root,p),s=await lstat(target,{bigint:true});
-    const stamp=(q:typeof s)=>[q.dev,q.ino,q.mode,q.uid,q.gid,q.nlink,q.size,q.mtimeNs,q.ctimeNs].map(String);
-    need(s.isFile()&&s.nlink===1n&&s.uid===BigInt(process.getuid?.()??-1)&&(s.mode&0o022n)===0n&&await realpath(target)===target);
-    const f=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);let n=0;const hash=createHash('sha256');
-    try{need(eq(stamp(s),stamp(await f.stat({bigint:true}))));while(true){const v=await f.read(buf,0,buf.length,n);if(!v.bytesRead)break;n+=v.bytesRead;need(n<=Number(s.size));hash.update(buf.subarray(0,v.bytesRead));}need(n===Number(s.size)&&eq(stamp(s),stamp(await f.stat({bigint:true})))&&eq(stamp(s),stamp(await lstat(target,{bigint:true}))));}finally{await f.close();}
-    const value={path:p,byteLength:n,sha256:hash.digest('hex')};all.push(value);
+    need(safe(p));
+    const {byteLength:n,sha256}=await hashHostedShardedLeaf(root,p);
+    const value={path:p,byteLength:n,sha256};all.push(value);
     if(advertised.has(p)){const wire=p==='input.xml'?value:{path:p,sha256:value.sha256,byteLength:n};need(eq(wire,advertised.get(p))&&JSON.stringify(wire)===JSON.stringify(advertised.get(p)));actual.push(wire);}
     else if(ops.has(p))operational.push(value);
   }
