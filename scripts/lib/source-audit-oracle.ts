@@ -1,3 +1,4 @@
+import type {IssuedActualCompactAdmission} from './source-audit-compact-actual-admission.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditInventory } from './source-audit-input.js';
@@ -89,8 +90,10 @@ function sourceInventoryEnvelope(value: unknown, source: AuditInventory): assert
   if (!inventoryCountClosure(value)) throw new Error('Source inventory count closure mismatch');
 }
 
-export async function auditSourceInventory(writer: AuditWriter, source: AuditInventory,unqualifiedNotesFallback=false): Promise<AuditSourceInventory> {
-  const run = await auditCommand('python3', ['-B', helper, '--xml', join(writer.root, 'input.xml'),
+export async function auditSourceInventory(writer: AuditWriter, source: AuditInventory,unqualifiedNotesFallback=false,admission?:IssuedActualCompactAdmission): Promise<AuditSourceInventory> {
+  const python=admission?await (await import('./source-audit-compact-actual-admission.js')).actualPythonForIssuedAdmission(admission):'python3';
+  if(admission&&(admission.source!==source||admission.outputDirectory!==writer.root||unqualifiedNotesFallback))throw new Error('Private actual inventory scope held');
+  const run = await auditCommand(python, ['-B', helper, '--xml', join(writer.root, 'input.xml'),
     '--expected-source-sha256', source.member.sha256, '--inventory', '--title', source.title, '--release', source.releaseLabel,
     ...(source.schemaVersion === 'usct.retained-source-inventory/v2' ? ['--aggregate-footnotes', '--aggregate-notes-tables'] : []), ...(unqualifiedNotesFallback?['--unqualified-notes-fallback']:[])],
   { maxBuffer: 32 * 1024 ** 2 });
