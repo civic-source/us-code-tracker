@@ -353,4 +353,103 @@ syncBuiltinESMExports();
     expect(remainsMissing.status).not.toBe(0);
   }, 30_000);
 
+  it('keeps literal publisher identity and accounts for missing/ambiguous producer owners without killing the cohort', async () => {
+    const section = (id: string, label: string, heading: string, content = 'Invented text.') =>
+      `<section identifier="${id}"><num>${label}</num><heading>${heading}</heading><content>${content}</content></section>`;
+    const xml = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      + '<section identifier="/us/usc/t18/s1" status="repealed"><num>1.</num><heading>Genuine invented repealed heading</heading><notes><note><p>Invented repealed note.</p></note></notes></section>'
+      + section('/us/usc/t18/s50–1', '50–1.', 'En dash owner must never become s1')
+      + section('/us/usc/t18/s315g /us/usc/t18/s315g–1', '315g–1.', 'Grouped owner must never become s1')
+      + '<article>' + section('/us/usc/t18/s3', '3.', 'Unsupported container') + '</article>'
+      + section('/us/usc/t18/s4', '4.', 'Duplicate owner first')
+      + '<article>' + section('/us/usc/t18/s4', '4.', 'Duplicate literal owner under unsupported container') + '</article>'
+      + section('/us/usc/t18/s31', '31.', 'Ordinary independent owner') + '</chapter></title></main></uscDoc>';
+    await replaceSource(xml);
+    // Legacy strict producer must still refuse its ambiguous synthesized
+    // selection; the bounded audit opt-in uses the actual source ID.
+    const direct = (output: string, extra: string[]) => spawnSync(process.execPath,
+      ['--import', 'tsx', resolve('scripts/prepare-source-correction.ts'), '--xml', join(root, 'replacement.xml'),
+        '--sha256', digest(xml), '--title', '18', '--sections', '1,3,4,31', '--release', 'PL 119-142',
+        '--generated-at', generatedAt, '--output', join(root, output), ...extra], { encoding: 'utf8', timeout: 30_000 });
+    const strict = direct('strict-legacy', []);
+    expect(strict.status).not.toBe(0);
+    expect(strict.stderr).toContain('Selected section is absent or ambiguous: /us/usc/t18/s1');
+    const partial = direct('bounded-actual', ['--purpose', 'bounded-audit']);
+    expect(partial.status, partial.stdout + partial.stderr).toBe(0);
+    const manifest = JSON.parse(await readFile(join(root, 'bounded-actual/candidate-manifest.json'), 'utf8')) as {
+      files: Array<{ section: string; path: string }>; heldSections: Array<{ section: string; reason: string }>;
+    };
+    expect(manifest.files).toEqual([expect.objectContaining({ section: '1', path: 'statutes/title-18/chapter-2/section-1.md' }),
+      expect.objectContaining({ section: '31', path: 'statutes/title-18/chapter-2/section-31.md' })]);
+    expect(manifest.heldSections).toEqual([{ section: '3', reason: 'owner-not-emitted' }, { section: '4', reason: 'owner-ambiguous' }]);
+    const genuine = await readFile(join(root, 'bounded-actual/statutes/title-18/chapter-2/section-1.md'), 'utf8');
+    expect(genuine).toContain('Genuine invented repealed heading');
+    expect(genuine).not.toContain('En dash owner must never become s1');
+
+    const result = run('literal-cohort', ['--all']);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    const report = JSON.parse(await readFile(join(root, 'literal-cohort/audit-manifest.json'), 'utf8')) as {
+      selectedFragmentQualified: boolean; operationalFailures: boolean; records: Array<Record<string, unknown>>;
+    };
+    expect(report.selectedFragmentQualified).toBe(false);
+    expect(report.operationalFailures).toBe(false);
+    expect(report.records).toHaveLength(7);
+    expect(report.records.find(row => row.section === '1')).toMatchObject({
+      candidatePath: 'batch-0000-candidate/statutes/title-18/chapter-2/section-1.md',
+      candidateSha256: expect.any(String), candidateWitness: expect.any(Object),
+    });
+    expect(report.records.find(row => row.section === '3')).toMatchObject({
+      classification: 'producer_held', producerHoldReason: 'owner-not-emitted', candidatePass: false,
+      candidatePath: null, candidateWitness: null, storedComparison: 'not-examined-producer-held',
+    });
+    expect(report.records.filter(row => row.identityState === 'noncanonical_group_or_range')).toHaveLength(2);
+    expect(report.records.filter(row => row.identityState === 'duplicate_identity')).toHaveLength(2);
+    expect(report.records.find(row => row.section === '31')).toMatchObject({ candidateWitness: expect.any(Object) });
+    // Same exact prior report can be read for resume; held rows never seed
+    // the staging cache, and no partial accepted scope may become eligible.
+    const previous = await readFile(join(root, 'literal-cohort/audit-manifest.json'));
+    const resumed = run('literal-cohort-resumed', ['--all', '--resume-from', join(root, 'literal-cohort'), '--resume-sha256', digest(previous)]);
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(1);
+    expect(await readFile(join(root, 'literal-cohort-resumed/audit-manifest.json'), 'utf8')).toBe(previous.toString('utf8'));
+
+    const priorPath = join(root, 'literal-cohort/audit-manifest.json');
+    for (const [name, mutate, error] of [
+      ['duplicate-held', (rows: Array<Record<string, unknown>>) => {
+        const success = rows.find(row => row.section === '1')!;
+        const held = rows.find(row => row.section === '3')!;
+        rows.unshift({ ...held, identifier: success.identifier, section: success.section,
+          chapter: success.chapter, path: success.path, stagingKey: success.stagingKey });
+      }, 'Ambiguous resume staging record'],
+      ['malformed-held', (rows: Array<Record<string, unknown>>) => {
+        rows.find(row => row.section === '3')!.stagingKey = 'not-a-digest';
+      }, 'Invalid canonical resume identity'],
+    ] as const) {
+      const forged = JSON.parse(previous.toString('utf8')) as { records: Array<Record<string, unknown>> };
+      mutate(forged.records);
+      const bytes = JSON.stringify(forged, null, 2) + '\n';
+      await writeFile(priorPath, bytes);
+      const rejected = run(name, ['--all', '--resume-from', join(root, 'literal-cohort'), '--resume-sha256', digest(bytes)]);
+      expect(rejected.status, rejected.stdout + rejected.stderr).toBe(2);
+      expect(rejected.stderr).toContain(error);
+    }
+    // Coherently repin the producer receipt and transport, but remove the
+    // section binding. A same-recipe staging key must not revive legacy bytes.
+    const forged = JSON.parse(previous.toString('utf8')) as {
+      batches: Array<{ name: string; candidate: { files: Array<{ section?: string }> } }>;
+      transport: Array<{ path: string; sha256: string; byteLength: number }>;
+    };
+    const batch = forged.batches[0]!;
+    delete batch.candidate.files[0]!.section;
+    const manifestPath = `${batch.name}-candidate-manifest.json`;
+    const manifestBytes = JSON.stringify(batch.candidate, null, 2) + '\n';
+    await writeFile(join(root, 'literal-cohort', manifestPath), manifestBytes);
+    const transport = forged.transport.find(item => item.path === manifestPath)!;
+    transport.sha256 = digest(manifestBytes); transport.byteLength = Buffer.byteLength(manifestBytes);
+    const bytes = JSON.stringify(forged, null, 2) + '\n';
+    await writeFile(priorPath, bytes);
+    const rejected = run('missing-section-pin', ['--all', '--resume-from', join(root, 'literal-cohort'), '--resume-sha256', digest(bytes)]);
+    expect(rejected.status, rejected.stdout + rejected.stderr).toBe(2);
+    expect(rejected.stderr).toContain('Resume staging section differs from its producer manifest');
+  }, 120_000);
+
 });

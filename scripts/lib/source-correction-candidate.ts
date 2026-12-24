@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, open, lstat, readdir, readFile, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes } from '@civic-source/transformer';
+import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
 import { normalizeUscTitle } from '@civic-source/shared';
 import { err, ok, type Result } from '@civic-source/types';
 
@@ -20,6 +20,9 @@ export interface SourceCorrectionOptions {
   purpose?: 'bounded-audit';
 }
 
+export type AuditProducerHoldReason = 'owner-not-emitted' | 'owner-ambiguous' | 'unsafe-candidate-path' |
+  'candidate-timestamp-missing' | 'candidate-markdown-too-wide' | 'candidate-path-collision' | 'independent-path-mismatch';
+export interface AuditProducerHold { section: string; reason: AuditProducerHoldReason }
 export interface SourceCorrectionCandidate {
   schemaVersion: 'usct.source-correction-candidate/v1';
   state: 'candidate';
@@ -31,7 +34,8 @@ export interface SourceCorrectionCandidate {
   compilerDistributions: Record<string, string>;
   dependencyLockSha256: string;
   candidateProducerSha256: string;
-  files: Array<{ path: string; sha256: string }>;
+  files: Array<{ path: string; sha256: string; section?: string }>;
+  heldSections?: AuditProducerHold[];
 }
 
 function sha256(bytes: string | Buffer): string {
@@ -100,24 +104,108 @@ async function requireFreshOutput(output: string): Promise<void> {
   throw new Error('Output already exists; choose a fresh candidate directory');
 }
 
-function selectedFiles(xml: string, options: SourceCorrectionOptions): Array<{ path: string; content: string }> {
+type AuditOwner = { chapter: string; children: unknown[]; supported: boolean };
+const AUDIT_CONTAINERS = new Set<string>([
+  USLM_ELEMENTS.subtitle, USLM_ELEMENTS.part, USLM_ELEMENTS.subpart,
+  USLM_ELEMENTS.chapter, USLM_ELEMENTS.subchapter, USLM_ELEMENTS.division,
+]);
+
+// Audit-only literal selection: retain the legacy structural/container and
+// chapter rules, but never derive a section identity from a suffix or label.
+// Only the selected unique native owners reach the existing renderer.
+function literalAuditOwners(xml: string, options: SourceCorrectionOptions): Map<string, AuditOwner[]> {
+  const parsed = parseUslmXml(xml);
+  if (!parsed.ok) throw parsed.error;
+  const root = parsed.value.root;
+  const doc = findElements(root, USLM_ELEMENTS.lawDoc)[0] ?? findElements(root, USLM_ELEMENTS.uscDoc)[0];
+  const docChildren = doc ? doc.children : root;
+  const main = findElements(docChildren, USLM_ELEMENTS.main)[0];
+  const titles = findElements(main ? main.children : docChildren, USLM_ELEMENTS.title);
+  if (titles.length !== 1 || titles[0]!.attrs['@_identifier'] !== `/us/usc/t${options.title}`) {
+    throw new Error('Audit publisher title identity is missing or ambiguous');
+  }
+  const selected = new Map(options.sections.map(section => [`/us/usc/t${options.title}/s${section}`, [] as AuditOwner[]]));
+  function walk(nodes: unknown[], chapter: string, supported: boolean): void {
+    for (const node of nodes) {
+      const tag = getElementName(node);
+      if (!tag) continue;
+      const element = findElements([node], tag)[0];
+      if (!element) continue;
+      if (tag === USLM_ELEMENTS.section) {
+        selected.get(element.attrs['@_identifier'] ?? '')?.push({ chapter, children: element.children, supported });
+      } else {
+        const number = tag === USLM_ELEMENTS.chapter
+          ? /(\d+[\w-]*)$/.exec(element.attrs['@_identifier'] ?? '')?.[1]
+            ?? extractTextFromNodes(findElements(element.children, USLM_ELEMENTS.num)[0]?.children ?? []).replace(/[^0-9a-zA-Z-]/g, '') : chapter;
+        // Count all top-level literal owners, even under unsupported containers.
+        // Do not descend into a section; nested section markup is not an owner.
+        walk(element.children, number || chapter, supported && AUDIT_CONTAINERS.has(tag));
+      }
+    }
+  }
+  walk(titles[0]!.children, '0', true);
+  return selected;
+}
+
+function selectedFiles(xml: string, options: SourceCorrectionOptions): {
+  files: Array<{ path: string; content: string; section?: string }>; heldSections: AuditProducerHold[];
+} {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   requireSourceRelease(xml, options.releaseLabel);
-  const result = new XmlToMarkdownAdapter(options.releaseLabel).transformToFiles(xml);
-  if (!result.ok) throw result.error;
-  return [...options.sections].sort().map((section) => {
+  const bounded = options.purpose === 'bounded-audit';
+  const owners = bounded ? literalAuditOwners(xml, options) : undefined;
+  const legacy = bounded ? undefined : new XmlToMarkdownAdapter(options.releaseLabel).transformToFiles(xml);
+  if (legacy && !legacy.ok) throw legacy.error;
+  const files: Array<{ path: string; content: string; section?: string }> = [];
+  const heldSections: AuditProducerHold[] = [];
+  function hold(section: string, reason: AuditProducerHoldReason, message: string) {
+    if (!bounded) throw new Error(message);
+    heldSections.push({ section, reason });
+  }
+  for (const section of [...options.sections].sort()) {
     const identity = `/us/usc/t${options.title}/s${section}`;
-    const matches = result.value.filter((file) => file.uslmIdentifier === identity);
-    if (matches.length !== 1) throw new Error(`Selected section is absent or ambiguous: ${identity}`);
+    const native = owners?.get(identity);
+    const matches: MarkdownFile[] = [];
+    if (native) {
+      if (native.length > 1) { hold(section, 'owner-ambiguous', 'Selected section is ambiguous'); continue; }
+      if (native.length === 1 && native[0]!.supported) {
+        const owner = native[0]!;
+        try {
+          matches.push(generateMarkdownForSection(owner.children, options.title, owner.chapter, section, options.releaseLabel));
+        } catch {
+          hold(section, 'owner-not-emitted', 'Selected section was not emitted'); continue;
+        }
+      }
+    } else if (legacy?.ok) matches.push(...legacy.value.filter(file => file.uslmIdentifier === identity));
+    if (matches.length !== 1) {
+      hold(section, matches.length ? 'owner-ambiguous' : 'owner-not-emitted', `Selected section is absent or ambiguous: ${identity}`);
+      continue;
+    }
     const file = matches[0]!;
     if (!/^statutes\/title-[\da-z]+\/chapter-[A-Za-z0-9-]+\/section-[A-Za-z0-9-]+\.md$/.test(file.path)) {
-      throw new Error('Compiler returned an unsafe candidate path');
+      hold(section, 'unsafe-candidate-path', 'Compiler returned an unsafe candidate path');
+      continue;
     }
-    if (!/^generated_at: .+$/m.test(file.content)) throw new Error('Compiler generation timestamp field is missing');
+    if (!/^generated_at: .+$/m.test(file.content)) {
+      hold(section, 'candidate-timestamp-missing', 'Compiler generation timestamp field is missing');
+      continue;
+    }
     const content = file.content.replace(/^generated_at: .+$/m, `generated_at: "${options.generatedAt}"`);
-    if (options.purpose === 'bounded-audit' && Buffer.byteLength(content) > 2 * 1024 ** 2) throw new Error('Audit candidate Markdown exceeds 2 MiB');
-    return { path: file.path, content };
-  }).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+    if (bounded && Buffer.byteLength(content) > 2 * 1024 ** 2) {
+      hold(section, 'candidate-markdown-too-wide', 'Audit candidate Markdown exceeds 2 MiB');
+      continue;
+    }
+    files.push({ path: file.path, content, ...(bounded ? { section } : {}) });
+  }
+  const counts = new Map<string, number>();
+  for (const file of files) counts.set(file.path, (counts.get(file.path) ?? 0) + 1);
+  const unique = bounded ? files.filter(file => {
+    if (counts.get(file.path) === 1) return true;
+    hold(file.section!, 'candidate-path-collision', 'Audit candidate paths collide');
+    return false;
+  }) : files;
+  return { files: unique.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    heldSections: heldSections.sort((a, b) => a.section < b.section ? -1 : a.section > b.section ? 1 : 0) };
 }
 
 function requireSourceRelease(xml: string, release: string): void {
@@ -141,7 +229,7 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
     await requireFreshOutput(output);
     const bytes = await readPinnedXml(options);
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    const files = selectedFiles(xml, options);
+    const { files, heldSections } = selectedFiles(xml, options);
     const candidate: SourceCorrectionCandidate = {
       schemaVersion: 'usct.source-correction-candidate/v1', state: 'candidate',
       source: { sha256: sha256(bytes), byteLength: bytes.byteLength },
@@ -149,7 +237,8 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
       generatedAt: options.generatedAt, compilerDistributions: await compilerDistributions(),
       dependencyLockSha256: sha256(await readFile(new URL('../../pnpm-lock.yaml', import.meta.url))),
       candidateProducerSha256: sha256(await readFile(fileURLToPath(import.meta.url))),
-      files: files.map((file) => ({ path: file.path, sha256: sha256(file.content) })),
+      files: files.map((file) => ({ path: file.path, sha256: sha256(file.content), ...(file.section === undefined ? {} : { section: file.section }) })),
+      ...(options.purpose === 'bounded-audit' ? { heldSections } : {}),
     };
     const manifest = `${JSON.stringify(candidate, null, 2)}\n`;
     if (options.purpose === 'bounded-audit' && Buffer.byteLength(manifest) > 2 * 1024 ** 2) throw new Error('Audit candidate manifest exceeds 2 MiB');
