@@ -121,4 +121,12 @@ class HostedInventoryWireTests(unittest.TestCase):
                 else:
                     self.assertEqual(stderr,b"");self.assertEqual(json.loads(stdout),source)
                     self.assertEqual(raw,stdout)
+class HostedPostflightFailureTests(unittest.TestCase):
+    def test_exact_finite_postflight_code_only(self):
+        raw=b"hosted-readback-held:control-schema\n"
+        self.assertEqual(hosted.postflight_child_failure(31,raw),"postflight-control-schema-held")
+        self.assertEqual(hosted.postflight_child_failure(31,b"hosted-readback-held:transport-readback\n"),"postflight-transport-readback-held")
+        for rc,err in ((2,raw),(31,raw+b"extra"),(31,b"hosted-readback-held:invented/private"),(31,b"")):
+            self.assertEqual(hosted.postflight_child_failure(rc,err),"child-result-held")
+        self.assertEqual(failure_receipt(Held("postflight-control-schema-held",31,0,len(raw)))["reason"],"postflight-control-schema-held")
 if __name__=="__main__":unittest.main()

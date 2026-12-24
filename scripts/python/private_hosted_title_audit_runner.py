@@ -9,7 +9,8 @@ from private_hosted_title_custody import checked_stream
 P=pathlib.Path
 OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
 PHASES=frozenset(("entry","policy","scope","fixture-root","fixture-xml-zip","fixture-archive","fixture-listing","fixture-git-init","fixture-git-write","fixture-git-commit","fixture-git-ref","recipe","capacity","inventory","audit-owned","audit-child-result","audit-summary","index-readback","postflight-control","postflight-owned","postflight-child-result","postflight-proof","fixture-counts","fixture-cleanup","receipt"))
-REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held","audit-inventory-wire-held","audit-inventory-schema-held","audit-source-inventory-held"))
+POSTFLIGHT_PHASES=frozenset(("control-file","control-digest","control-schema","directory-verify","control-readback","directory-gate","directory-index","source-recipe","source-inventory","accepted-inventory","materialization","worker-receipt","header","transport-roster","transport-readback","signed-directory","final-join"))
+REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held","audit-inventory-wire-held","audit-inventory-schema-held","audit-source-inventory-held")) | frozenset("postflight-"+p+"-held" for p in POSTFLIGHT_PHASES)
 _phase="entry"
 def phase(name):
     global _phase
@@ -55,6 +56,12 @@ def audit_child_failure(rc,stderr):
             b"Invalid selected regular audit member\n",b"Invalid aggregate current-listing pin\n",
             b"Invalid aggregate member selection pins\n"):return "audit-inventory-schema-held"
         if stderr==b"Full-source inventory failed; retained its diagnostics\n":return "audit-source-inventory-held"
+    return "child-result-held"
+def postflight_child_failure(rc,stderr):
+    # No decoding or substring propagation from unknown captured bytes.
+    if rc==31:
+        for p in POSTFLIGHT_PHASES:
+            if stderr==("hosted-readback-held:"+p+"\n").encode("ascii"):return "postflight-"+p+"-held"
     return "child-result-held"
 def stamp(s):return [str(x) for x in (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)]
 def emit(path,raw):
@@ -226,7 +233,7 @@ def run_scope(root,source,archive,repo,ref,paths_pin,policy,recipe,env):
     phase("postflight-control");control=wire(expected);emit(root/"postflight-control.json",control)
     phase("postflight-owned");rc2,out2,err2,elapsed2,peak2=owned_capture(["node","--import","tsx","scripts/verify-hosted-title-audit.ts",str(root),sha(control)],root,env,limits)
     phase("postflight-child-result")
-    if rc2!=0 or err2:raise Held("child-result-held",rc2,len(out2),len(err2))
+    if rc2!=0 or err2:raise Held(postflight_child_failure(rc2,err2),rc2,len(out2),len(err2))
     need(stamp(archive.lstat())==astamp)
     phase("postflight-proof");proof=json.loads(out2)
     need(proof["schema"]=="usct.private-hosted-title-diagnostic-readback/v1" and proof["indexPin"]==expected["indexPin"] and proof["directExit"]==rc and proof["ownedGroupDrained"] is True and proof["outerExitObserved"] is False and proof["candidateOnly"] is True and proof["releaseAuthority"] is False)
