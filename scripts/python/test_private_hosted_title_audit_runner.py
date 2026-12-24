@@ -1,5 +1,7 @@
 """Source-free fake publisher transport tests; no network or real actor."""
-import hashlib,json,pathlib,subprocess,tempfile,unittest
+import hashlib,json,pathlib,subprocess,sys,tempfile,unittest
+from unittest.mock import patch
+import private_hosted_title_audit_runner as hosted
 from private_hosted_title_audit_runner import acquire_pinned,NoRedirect,InventedOpener,Held,phase,failure_receipt
 from private_hosted_title_audit_seed import REPO,clean_env,hard_file_limit
 URL="https://uscode.house.gov/download.html"
@@ -61,4 +63,33 @@ class HostedFailureTests(unittest.TestCase):
         result=failure_receipt(Held("wall-cap",-9,2*1024**2+1,-1))
         self.assertEqual(result["phase"],"postflight-owned");self.assertEqual(result["directExit"],-9)
         self.assertNotIn("stdoutBytes",result);self.assertNotIn("stderrBytes",result)
+class HostedOwnershipTests(unittest.TestCase):
+    def test_unrelated_zero_group_and_exact_positive_owner(self):
+        snapshot=b"2 0 0\n17 17 40\n18 17 60\n"
+        self.assertEqual(hosted.parse_groups(snapshot),{0:{2:0},17:{17:40,18:60}})
+    def test_malformed_and_duplicate_sampling_rows_refused(self):
+        for raw in (b"",b"0 0 0",b"2 -1 0",b"17 17 -1",b"17 17",b"17 17 1\n17 0 0",b"17 17 1\n17 17 2"):
+            with self.assertRaisesRegex(Held,"hosted private title held") as caught:hosted.parse_groups(raw)
+            self.assertEqual(caught.exception.reason,"sampling-row-held")
+    def test_sampling_command_and_stderr_finite_reasons(self):
+        with patch.object(hosted,"fixed_capture",side_effect=ValueError("invented hidden")):
+            with self.assertRaises(Held) as caught:hosted.groups({})
+            self.assertEqual(caught.exception.reason,"sampling-command-held")
+        with patch.object(hosted,"fixed_capture",return_value=(b"2 0 0",b"invented hidden")):
+            with self.assertRaises(Held) as caught:hosted.groups({})
+            self.assertEqual(caught.exception.reason,"sampling-stderr-held")
+    def test_real_owned_child_with_unrelated_zero_group(self):
+        original=hosted.fixed_capture
+        def sample(argv,env,cap,timeout):
+            raw,err=original(argv,env,cap,timeout)
+            # A synthetic unrelated PID outside Linux's positive pid_max,
+            # solely to avoid colliding with any real sampled process.
+            return raw+b"2147483647 0 0\n",err
+        limits=dict(stdoutBytes=4096,stderrBytes=4096,wallSeconds=5,sampledRssKiB=1280*1024,reserveBytes=0)
+        with patch.object(hosted,"fixed_capture",side_effect=sample):
+            rc,out,err,elapsed,peak=hosted.owned_capture(
+                [sys.executable,"-ISB","-c","import time;time.sleep(.15);print('invented')"],
+                pathlib.Path("/tmp"),clean_env(),limits)
+        self.assertEqual(rc,0);self.assertEqual(out,b"invented\n");self.assertEqual(err,b"")
+        self.assertGreater(peak,0);self.assertLessEqual(peak,limits["sampledRssKiB"])
 if __name__=="__main__":unittest.main()

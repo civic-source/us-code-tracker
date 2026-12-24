@@ -9,7 +9,7 @@ from private_hosted_title_custody import checked_stream
 P=pathlib.Path
 OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
 PHASES=frozenset(("entry","policy","scope","fixture-root","fixture-xml-zip","fixture-archive","fixture-listing","fixture-git-init","fixture-git-write","fixture-git-commit","fixture-git-ref","recipe","capacity","inventory","audit-owned","audit-child-result","audit-summary","index-readback","postflight-control","postflight-owned","postflight-child-result","postflight-proof","fixture-counts","fixture-cleanup","receipt"))
-REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held"))
+REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held"))
 _phase="entry"
 def phase(name):
     global _phase
@@ -111,31 +111,49 @@ def acquire_pinned(root,name,pin,opener=None):
         except FileNotFoundError:pass
         raise
     finally:os.close(fd)
-def groups(env):
-    raw,err=fixed_capture(["ps","-o","pid=,pgid=,rss=","-e"],env,2*1024**2,3);need(not err)
-    result={}
-    for line in raw.decode("ascii").splitlines():
-        pid,pgid,rss=map(int,line.split());need(pid>0 and pgid>0 and rss>=0)
-        result.setdefault(pgid,{})[pid]=rss
+def parse_groups(raw):
+    # ps can report PGID 0 for processes outside a userspace owned session
+    # (e.g. kernel tasks). Retain that numeric group, never treat it as owned:
+    # our session leader has a strictly positive PID and exact PGID/SID.
+    result={};seen=set()
+    try:
+        for line in raw.decode("ascii").splitlines():
+            fields=line.split()
+            if len(fields)!=3 or any(re.fullmatch("[0-9]+",v) is None for v in fields):raise Held("sampling-row-held")
+            pid,pgid,rss=map(int,fields)
+            if pid<=0 or pid in seen:raise Held("sampling-row-held")
+            seen.add(pid);result.setdefault(pgid,{})[pid]=rss
+        if not seen:raise Held("sampling-row-held")
+    except (UnicodeError,ValueError) as error:
+        raise Held("sampling-row-held") from error
     return result
+def groups(env):
+    try:raw,err=fixed_capture(["ps","-o","pid=,pgid=,rss=","-e"],env,2*1024**2,3)
+    except Exception as error:raise Held("sampling-command-held") from error
+    if err:raise Held("sampling-stderr-held")
+    return parse_groups(raw)
 def owned_capture(argv,root,env,limits):
     """Fixed caller commands only. Parent reads bounded pipes, never spills
     unbounded raw logs or uses RLIMIT_FSIZE on large legal artifacts."""
-    p=subprocess.Popen(argv,cwd=REPO,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    try:p=subprocess.Popen(argv,cwd=REPO,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    except Exception as error:raise Held("process-spawn-held") from error
     sel=selectors.DefaultSelector();buffers={"stdout":bytearray(),"stderr":bytearray()}
     caps={"stdout":limits["stdoutBytes"],"stderr":limits["stderrBytes"]}
-    start=time.monotonic();peak=0;reason=None;drained=False
+    start=time.monotonic();peak=0;reason=None;drained=False;check="pipe-registration-held"
     try:
         need(p.stdout is not None and p.stderr is not None)
         for name,stream in (("stdout",p.stdout),("stderr",p.stderr)):
             os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,name)
         while True:
             if time.monotonic()-start>limits["wallSeconds"]:reason="wall-cap";break
-            need(os.getpgid(p.pid)==p.pid and os.getsid(p.pid)==p.pid)
-            members=groups(env).get(p.pid,{});need(p.pid in members)
+            check="owner-pgid-held";need(p.pid>0 and os.getpgid(p.pid)==p.pid)
+            check="owner-sid-held";need(os.getsid(p.pid)==p.pid)
+            check="sampling-owner-missing";members=groups(env).get(p.pid,{});need(p.pid in members)
             peak=max(peak,sum(members.values()))
             if peak>limits["sampledRssKiB"]:reason="rss-cap";break
+            check="disk-sampling-held"
             if shutil.disk_usage(root).free<limits["reserveBytes"]:reason="disk-reserve";break
+            check="pipe-read-held"
             for key,_ in sel.select(.05):
                 try:b=os.read(key.fileobj.fileno(),65536)
                 except BlockingIOError:continue
@@ -144,13 +162,14 @@ def owned_capture(argv,root,env,limits):
                 if len(buffers[name])+len(b)>caps[name]:reason="stream-cap";break
                 buffers[name].extend(b)
             if reason:break
-            done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+            check="wait-observation-held";done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
             if done is not None and done.si_pid==p.pid and not sel.get_map():
-                final=groups(env).get(p.pid,{});peak=max(peak,sum(final.values()))
+                check="sampling-final-owner-missing";final=groups(env).get(p.pid,{});need(p.pid in final);peak=max(peak,sum(final.values()))
                 if set(final)!={p.pid}:reason="residual-group";break
                 if peak>limits["sampledRssKiB"] or time.monotonic()-start>limits["wallSeconds"]:reason="final-resource-cap";break
                 drained=True;break
-    except Exception:reason="ownership-or-sampling-held"
+    except Held as error:reason=error.reason if error.reason in REASONS else "ownership-or-sampling-held"
+    except Exception:reason=check
     finally:
         if not drained:
             try:
@@ -160,7 +179,8 @@ def owned_capture(argv,root,env,limits):
         sel.close()
         if p.stdout:p.stdout.close()
         if p.stderr:p.stderr.close()
-    rc=p.wait(timeout=5)
+    try:rc=p.wait(timeout=5)
+    except Exception as error:raise Held("direct-wait-held",None,len(buffers["stdout"]),len(buffers["stderr"])) from error
     # No receipt on failure; external hosted job teardown remains separate.
     if not drained or reason is not None:
         raise Held(reason or "ownership-or-sampling-held",rc,len(buffers["stdout"]),len(buffers["stderr"]))
