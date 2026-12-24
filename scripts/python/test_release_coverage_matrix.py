@@ -38,12 +38,13 @@ def fixture():
     mb,mh=pin(m);wb,wh=pin(w)
     return c,reduce(cb,ch,mb,mh,wb,wh)
 
-def bundle(c,r):
+def bundle(c,r,terminal_lf=False):
     cb,ch=pin(c);rb,rh=pin(r)
     t=dict(schema='usct.private-release-coverage-member-report-terminal/v1',phase='exact-report-only',
            stdoutAccepted=True,stdoutSha256=rh,stderrSha256=H(b''),exitSha256='e'*64,priorReportSha256='f'*64,
            releaseAuthority=False,nationalOwnerDenominator=r['nationalOwnerDenominator'],rosterReconciled=r['rosterReconciled'])
     tb,th=pin(t)
+    if terminal_lf:tb+=b'\n';th=H(tb)
     x=dict(schema='usct.release-coverage-exception-review/v1',contractSha256=ch,generationSha256=c['generationSha256'],
            reportSha256=rh,terminalSha256=th,historyGateSha256=None)
     xb,xh=pin(x)
@@ -92,6 +93,25 @@ class MatrixTests(unittest.TestCase):
                             ('publisherStatuses',{'active':5}),('rosterBytes',768),('maintainedTree','a'*64)):
             c,d=self.digest_fixture();d['members'][1]['digestCensus'][field]=value
             with self.assertRaises(ValueError):summarize(*bundle(c,d))
+    def test_terminal_original_lf_pin_is_valid_only_for_terminal(self):
+        c,r=fixture();args=bundle(c,r,terminal_lf=True)
+        out=json.loads(summarize(*args))
+        self.assertEqual(out['terminalSha256'],H(args[4]))
+        self.assertEqual(out['members'],json.loads(summarize(*bundle(c,r)))['members'])
+        # Stripping LF without changing the original terminal pin must hold.
+        wrong=args.copy();wrong[4]=wrong[4][:-1]
+        with self.assertRaises(ValueError):summarize(*wrong)
+        # Changing the terminal raw pin alone crosses the external context.
+        wrong=args.copy();wrong[4]=wrong[4][:-1];wrong[5]=H(wrong[4])
+        with self.assertRaises(ValueError):summarize(*wrong)
+        for raw in (args[4]+b'\n',args[4][:-1]+b' \n',b' '+args[4]):
+            wrong=args.copy();wrong[4]=raw;wrong[5]=H(raw)
+            ctx=json.loads(wrong[6]);ctx['terminalSha256']=wrong[5];wrong[6],wrong[7]=pin(ctx)
+            with self.assertRaises(ValueError):summarize(*wrong)
+        # LF remains invalid for all other exact canonical input formats.
+        for index in (0,2,6):
+            wrong=args.copy();wrong[index]+=b'\n';wrong[index+1]=H(wrong[index])
+            with self.assertRaises(ValueError):summarize(*wrong)
     def test_pins_terminal_context_and_counts_fail(self):
         c,r=fixture();args=bundle(c,r)
         wrong=args.copy();wrong[3]='0'*64

@@ -282,6 +282,6 @@ it('groups exact private release coverage exceptions without admission', () => {
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toBe('');
-    expect(result.stderr).toMatch(/\bRan 4 tests\b/);
+    expect(result.stderr).toMatch(/\bRan 5 tests\b/);
   }
 }, 25_000);
