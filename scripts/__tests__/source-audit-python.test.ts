@@ -370,6 +370,7 @@ it('checks invented-only serial tranche orchestration and stop/quarantine isolat
 
 it.each([
   ['test_private_restored_replacement_measurement.py', 3],
+  ['test_uslm_fidelity_footnotes.py', 7],
   ['test_private_owned_namespace_teardown.py', 10],
   ['test_regular_grouped_census.py', 8],
   ['test_release_coverage_renumbered_association.py', 7],
@@ -378,6 +379,7 @@ it.each([
   ['test_private_pages_change_classifier.py', 4],
   ['test_pages_build_identity.py', 5],
   ['test_private_restored_replacement_runner.py', 3],
+  ['test_private_audit_input_roster.py', 4],
 ] as const)('checks bounded source-free qualification fixtures in %s', (pattern, count) => {
   const root = resolve('scripts/python');
   const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/"+sys.argv[2]; ' +

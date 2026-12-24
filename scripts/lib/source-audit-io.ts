@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { open, mkdir, lstat, statfs, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
 export const auditSha = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
 export const auditJson = (value: unknown): string => JSON.stringify(value, null, 2) + '\n';
@@ -32,7 +33,8 @@ async function capacity(path: string, additional: number): Promise<void> {
 
 export interface AuditWriter {
   root: string; write: (path: string, bytes: string | Buffer) => Promise<void>;
-  reserve: (bytes: number) => Promise<void>; adopt: (path: string) => Promise<void>;
+  reserve: (bytes: number) => Promise<void>; adopt: (path: string) => Promise<void | number>;
+  remaining?: () => number;
 }
 
 async function childUsage(path: string): Promise<number> {
@@ -58,13 +60,13 @@ export async function freshAuditWriter(root: string): Promise<AuditWriter> {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || written + bytes > quota) throw new Error('Audit output exceeds 16 GiB quota');
     await capacity(root, bytes);
   };
-  return { root, reserve: reserveBytes, async adopt(path) {
+  return { root, reserve: reserveBytes, remaining: () => quota - written, async adopt(path) {
     if (!/^[A-Za-z0-9_-]+$/.test(path) || adopted.has(path)) throw new Error('Invalid or duplicate audit worker adoption');
     try { await lstat(join(root, path)); }
     catch (error: unknown) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return; throw error; }
     const bytes = await childUsage(join(root, path));
     if (written + bytes > quota) throw new Error('Audit worker exceeded the 16 GiB quota');
-    written += bytes; adopted.add(path);
+    written += bytes; adopted.add(path); return bytes;
   }, async write(path, bytes) {
     if (!/^[A-Za-z0-9_./-]+$/.test(path) || path.startsWith('/') || path.split('/').includes('..')) throw new Error('Unsafe audit output path');
     const size = Buffer.byteLength(bytes);
@@ -75,4 +77,67 @@ export async function freshAuditWriter(root: string): Promise<AuditWriter> {
     try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
     written += size;
   } };
+}
+
+type AuditPhase = 'accepted-git' | 'stage' | 'candidate-read' | 'candidate-hash' | 'sidecar-read-hash' |
+  'body-decode' | 'render' | 'html-write' | 'html-hash' | 'witness';
+type AuditPhaseScope = { section: string; lane: 'candidate' | 'stored' };
+interface AuditPhaseRow { phase: AuditPhase; section: string | null; lane: 'candidate' | 'stored' | null;
+  elapsedMs: number; inputBytes: number | null; outputBytes: number | null }
+export interface AuditPhaseMetrics {
+  mark(phase: AuditPhase, started: number, scope?: AuditPhaseScope, inputBytes?: number, outputBytes?: number): void;
+  write(writer: AuditWriter, completed: boolean): Promise<void>;
+}
+export const auditClock = (): number => performance.now();
+
+const PHASES = new Set<AuditPhase>(['accepted-git','stage','candidate-read','candidate-hash','sidecar-read-hash',
+  'body-decode','render','html-write','html-hash','witness']);
+const MAX_MARKDOWN = 2 * 1024 ** 2;
+const MAX_HTML = 16 * 1024 ** 2;
+const boundedWidth = (n: unknown, cap: number): boolean =>
+  typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= cap;
+
+function phaseShape(phase: AuditPhase, scope: AuditPhaseScope | undefined, input: number | undefined,
+  output: number | undefined): boolean {
+  if (!PHASES.has(phase)) return false;
+  if (phase === 'stage' || phase === 'witness') return scope === undefined && input === undefined && output === undefined;
+  if (!scope || typeof scope.section !== 'string' || scope.section.length > 64 ||
+      !/^[0-9]+[A-Za-z]*$/.test(scope.section) || !['candidate','stored'].includes(scope.lane)) return false;
+  switch (phase) {
+    case 'accepted-git': return scope.lane === 'stored' && input === undefined &&
+      (output === undefined || boundedWidth(output, MAX_MARKDOWN));
+    case 'candidate-read': return scope.lane === 'candidate' && input === undefined && boundedWidth(output, MAX_MARKDOWN);
+    case 'candidate-hash': return scope.lane === 'candidate' && boundedWidth(input, MAX_MARKDOWN) && output === undefined;
+    case 'sidecar-read-hash': return scope.lane === 'candidate' && input === undefined && boundedWidth(output, 256 * 1024);
+    case 'body-decode': return boundedWidth(input, MAX_MARKDOWN) && boundedWidth(output, MAX_MARKDOWN);
+    case 'render': return boundedWidth(input, MAX_MARKDOWN) && boundedWidth(output, MAX_HTML);
+    case 'html-write': case 'html-hash': return boundedWidth(input, MAX_HTML) && output === undefined;
+    default: return false;
+  }
+}
+
+/** Required diagnostic operation telemetry; not source fidelity or release evidence.
+ * Quota/IO failure on an otherwise successful batch is an operational hold.
+ * Timing bytes never participate in canonical transport.
+ */
+export function auditPhaseMetrics(batch: string): AuditPhaseMetrics {
+  if (!/^batch-\d{4}$/.test(batch)) throw new Error('Invalid audit metrics batch');
+  const rows: AuditPhaseRow[] = [];
+  return {
+    mark(phase, started, scope, inputBytes, outputBytes) {
+      if (rows.length >= 1300 || typeof started !== 'number' || !Number.isFinite(started) || started < 0 ||
+          !phaseShape(phase, scope, inputBytes, outputBytes)) throw new Error('Audit phase metrics bound exceeded');
+      const elapsedMs = Math.round((auditClock() - started) * 1000) / 1000;
+      if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new Error('Audit phase metrics bound exceeded');
+      rows.push({ phase, section: scope?.section ?? null, lane: scope?.lane ?? null, elapsedMs,
+        inputBytes: inputBytes ?? null, outputBytes: outputBytes ?? null });
+    },
+    async write(writer, completed) {
+      if (typeof completed !== 'boolean') throw new Error('Invalid audit metrics completion');
+      const value = auditJson({ schema: 'usct.private-source-audit-phase-metrics/v1', batch, completed,
+        rows, releaseAuthority: false });
+      if (Buffer.byteLength(value) > 512 * 1024) throw new Error('Audit phase metrics byte cap');
+      await writer.write(`${batch}-phase-metrics.json`, value);
+    },
+  };
 }

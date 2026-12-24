@@ -7,10 +7,12 @@ import { auditBatch } from './source-audit-batch.js';
 import { sourceAuditRecipe } from './source-audit-recipe.js';
 import { loadAuditResume } from './source-audit-resume.js';
 import { auditTransport } from './source-audit-transport.js';
+import { auditTitleProducer } from './source-audit-title-producer.js';
 
 export interface SourceAuditOptions {
   inventory: string; archive: string; dataRepository: string; acceptedRef: string;
   generatedAt: string; outputDirectory: string; sections?: string[]; all?: boolean; resumeFrom?: string; resumeSha256?: string;
+  titleProducer?: boolean;
 }
 type AuditRow = Record<string, unknown> & { candidatePass: boolean; index: number };
 interface AuditSummary { selectedFragmentQualified: boolean; operationalFailures: boolean; manifestSha256: string }
@@ -25,6 +27,7 @@ function selectedRecords(options: SourceAuditOptions, source: AuditSourceInvento
 }
 
 function validateScope(options: SourceAuditOptions): void {
+  if (options.titleProducer && (!options.all || options.sections || options.resumeFrom || options.resumeSha256)) throw new Error('Title producer requires a cold all-owner audit');
   if (Boolean(options.all) === Boolean(options.sections)) throw new Error('Choose exactly one of explicit sections or all inventory');
   if (options.sections && (!options.sections.length || new Set(options.sections).size !== options.sections.length
     || options.sections.some(section => !/^\d+[A-Za-z0-9-]*$/.test(section)))) throw new Error('Select distinct canonical section identifiers');
@@ -35,6 +38,7 @@ function validateScope(options: SourceAuditOptions): void {
 async function initialize(options: SourceAuditOptions) {
   validateScope(options);
   const source = await auditInventory(options.inventory);
+  if (options.titleProducer && source.schemaVersion !== 'usct.retained-source-inventory/v2') throw new Error('Title producer requires aggregate audit inventory');
   await requireAuditCommit(options.dataRepository, options.acceptedRef);
   const xml = await auditSource(options.archive, source);
   const resume = await loadAuditResume({ ...(options.resumeFrom ? { directory: options.resumeFrom } : {}),
@@ -72,11 +76,15 @@ export async function auditSourceCorrection(options: SourceAuditOptions): Promis
   try {
     const run = await initialize(options);
     const canonical = run.selected.filter(record => record.identityState === 'canonical_single');
+    const titleManifests = options.titleProducer && canonical.length ? await auditTitleProducer(run.writer, run.source, options.generatedAt, canonical) : undefined;
     const records: AuditRow[] = [];
     const batches = [];
     for (let index = 0; index < canonical.length; index += 100) {
+      const name = `batch-${String(index / 100).padStart(4, '0')}`;
+      const titleProducerManifestSha = titleManifests?.get(name);
+      if (titleManifests && !titleProducerManifestSha) throw new Error('Missing completed title producer window');
       const batch = await auditBatch(run.writer, { ...run, acceptedPaths: run.acceptedInventory.paths,
-        records: canonical.slice(index, index + 100), name: `batch-${String(index / 100).padStart(4, '0')}` });
+        records: canonical.slice(index, index + 100), name, ...(titleProducerManifestSha ? { titleProducerManifestSha } : {}) });
       records.push(...batch.records); batches.push(batch.manifest);
     }
     for (const record of run.selected.filter(record => record.identityState !== 'canonical_single')) {
