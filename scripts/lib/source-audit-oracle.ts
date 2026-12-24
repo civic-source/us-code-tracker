@@ -9,7 +9,7 @@ import { auditJson, auditSha, type AuditWriter } from './source-audit-io.js';
 
 export interface AuditSourceRecord {
   index: number; identifier: string | null; section: string | null; chapter: string | null;
-  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan;
+  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan; nativeSubdivision?: true;
 }
 export interface AuditSourceInventory {
   schemaVersion: string; source_xml_sha256: string; title: string; releaseLabel: string;
@@ -36,6 +36,10 @@ function sourceRecord(value: unknown, index: number, title: string, aggregate: b
     throw new Error('Malformed source inventory identity fields');
   }
   if (value.identityState === 'canonical_single' && !canonicalSourceMapping(value, title)) throw new Error('Canonical source inventory path or identity mismatch');
+  if (Object.hasOwn(value, 'nativeSubdivision') && (!aggregate || value.nativeSubdivision !== true ||
+      value.identityState !== 'canonical_single' || !value.locator.includes('/subdivision['))) {
+    throw new Error('Invalid independent native subdivision scope');
+  }
   if (Object.hasOwn(value, 'footnote')) {
     if (!aggregate || value.identityState !== 'canonical_single' || typeof value.identifier !== 'string') throw new Error('Footnote scope outside canonical aggregate owner');
     auditFootnote(value.footnote, value.identifier);

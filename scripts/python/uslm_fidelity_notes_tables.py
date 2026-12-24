@@ -108,7 +108,7 @@ def html_model(element,depth=0,budget=None):
             paragraphs=tags(cell)
             need(paragraphs==[X+"p"] or (len(element)==2 and column==0 and paragraphs==[X+"p"]*2))
     elif tag=="tbody":
-        need(1<=len(element)<=3 and roles==[X+"tr"]*len(element)
+        need(1<=len(element)<=12 and roles==[X+"tr"]*len(element)
              and all(tags(row)==[X+"td"]*3 for row in element))
     elif tag=="tr":
         need(roles in ([X+"th"],[X+"th"]*3,[X+"td"]*3) and element.get("class") in (None,"title","header"))

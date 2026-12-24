@@ -36,17 +36,15 @@ def transport_html(directory: Path, relative: str) -> Path:
     return path
 
 
-def qualify_aggregate_editorial_signature(source, section_id: str, result: dict) -> dict:
-    """Recognize only this native plain editorial-name shape in the existing
-    text/list witness. Do not revise any text, placement or other issue."""
+def editorial_signature_unknown(source,section):
+    """Independent native signature role observation, no rendering authority."""
     ns = "{http://xml.house.gov/schemas/uslm/1.0}"
-    section = source.section(section_id)
     if section.tag != ns + "section":
-        return result
+        return None
     parents = {child: parent for parent in section.iter() for child in parent}
     signatures = [node for node in section.iter() if local(node) == "signature"]
     if len(signatures) != 1 or signatures[0].tag != ns + "signature":
-        return result
+        return None
     signature = signatures[0]
     note = parents.get(signature)
     wrapper = parents.get(note) if note is not None else None
@@ -55,29 +53,36 @@ def qualify_aggregate_editorial_signature(source, section_id: str, result: dict)
             or len([node for node in section if local(node) == "notes"]) != 1
             or set(note.attrib) != {"id", "style", "topic"}
             or note.get("style") != "-uslm-lc:I86" or note.get("topic") != "executiveOrder"):
-        return result
+        return None
     identity = note.get("id", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", identity):
-        return result
+        return None
     matches = sum(1 for element in source.document.iter() for key, value in element.attrib.items()
                   if key.rsplit("}", 1)[-1].casefold() == "id"
                   and value.strip(" \t\r\n").casefold() == identity.casefold())
     if matches != 1 or signature.attrib or len(signature) != 1:
-        return result
+        return None
     name = signature[0]
     if (name.tag != ns + "name" or name.attrib or len(name)
             or any((text or "").strip(" \t\r\n") for text in (signature.text, signature.tail, name.tail))
             or not normalized(name.text or "") or re.search(r"[<>\[\]*_`\\]", name.text or "")):
-        return result
-    # The base oracle already compared the complete original source and actual
-    # DOM lanes. Require the exact unknown inventory for only these two nodes;
-    # never remove a text/placement/footnote issue or accept another unknown.
+        return None
+    # Observe the exact unknown inventory for these two nodes. Only the later
+    # original-source/DOM witness can remove its corresponding issue; this
+    # inventory helper does not confer acceptance.
     unknown_nodes = [node for node in section.iter()
                      if local(node) not in SOURCE_KNOWN and normalized(source_text(node))]
     if unknown_nodes != [signature, name]:
-        return result
+        return None
     expected_unknown = [{"element": local(node), "locator": source_locator(node, parents),
                          "text": normalized(source_text(node))[:100]} for node in unknown_nodes]
+    return expected_unknown
+
+
+def qualify_aggregate_editorial_signature(source, section_id: str, result: dict) -> dict:
+    """Remove only the exact independently observed signature unknown role."""
+    expected_unknown=editorial_signature_unknown(source,source.section(section_id))
+    if expected_unknown is None:return result
     if result["unknown_elements"] != expected_unknown:
         return result
     target = {"reason": "unclassified_source_elements", "count": 2}
@@ -124,8 +129,12 @@ def inventory_notes_tables(source,result):
         if row["identityState"]!="canonical_single" or "footnote" in row:continue
         try:section=source.section(row["identifier"])
         except ValueError:continue
-        if any(local(node)=="signature" or node.get("class")=="footnoteRef" for node in section.iter()):continue
-        if any(local(node)=="table" for node in section.iter()):selected.append((row,section))
+        if any(node.get("class")=="footnoteRef" for node in section.iter()):continue
+        if not any(local(node)=="table" for node in section.iter()):continue
+        # A mixed table/signature plan is eligible only for the already reviewed
+        # native signature shape; the original signature witness remains separate.
+        if any(local(node)=="signature" for node in section.iter()) and editorial_signature_unknown(source,section) is None:continue
+        selected.append((row,section))
     aliases=table_alias_counts(source.document,(section for _,section in selected))
     for row,section in selected:
         try:row["notesTables"]=observe_notes_tables(source.document,section,aliases)
@@ -193,12 +202,16 @@ def check_page(source, item: dict, directory: Path, aggregate_editorial: bool = 
     try:
         path = transport_html(directory, item["html"])
         result = verify_prepared(source, item["section"], path, item["fragment"])
+        signature_qualified=False
+        if aggregate_editorial:
+            original_unknowns=result["unknown_elements"]
+            result = qualify_aggregate_editorial_signature(source, item["section"], result)
+            signature_qualified=bool(original_unknowns) and not result["unknown_elements"]
         if aggregate_notes_tables and not result['unknown_elements'] and any(issue.get('reason')=='table_or_footnote_structure_not_qualified' for issue in result['issues']):
             section=source.section(item['section'])
-            if not any(local(node)=='signature' or node.get('class')=='footnoteRef' for node in section.iter()):
+            signature_present=any(local(node)=='signature' for node in section.iter())
+            if (not signature_present or signature_qualified) and not any(node.get('class')=='footnoteRef' for node in section.iter()):
                 result=qualify_reviewed_notes_tables(source,item['section'],read_bounded(path,16*1024*1024),item['fragment'],result,table_aliases)
-        if aggregate_editorial:
-            result = qualify_aggregate_editorial_signature(source, item["section"], result)
         if aggregate_footnotes and any(issue.get("reason") == "table_or_footnote_structure_not_qualified" for issue in result["issues"]):
             result = qualify_aggregate_footnote(source, item["section"], path, item["fragment"], result, aliases)
         if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 2 * 1024 ** 2:
@@ -229,7 +242,8 @@ def main() -> int:
         if args.inventory:
             if args.aggregate_editorial or not args.title or not args.release:
                 raise ValueError("Inventory requires explicit title and release")
-            result = source_inventory(source, args.title, args.release)
+            result = source_inventory(source, args.title, args.release,
+                                      aggregate_subdivisions=args.aggregate_footnotes and args.aggregate_notes_tables)
             if args.aggregate_footnotes:
                 inventory_footnotes(source, result)
             if args.aggregate_notes_tables:

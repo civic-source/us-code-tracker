@@ -84,10 +84,12 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
     const tableSha=await writeAuditBatchTables(writer, context.source, inputs.map(input=>input.sourceRecord), context.name);
     const tableArgs=tableSha?['--tables',join(writer.root,`${context.name}-tables.json`),'--tables-sha256',tableSha]:[];
     const footnoteArgs = footnoteSha ? ['--footnotes', join(writer.root, `${context.name}-footnotes.json`), '--footnotes-sha256', footnoteSha] : [];
+    const subdivisions = inputs.filter(input => input.sourceRecord.nativeSubdivision === true).map(input => input.sourceRecord.section!);
+    const subdivisionArgs = subdivisions.length ? ['--native-subdivision-sections',subdivisions.join(',')] : [];
     const result = await auditCommand(process.execPath, ['--max-old-space-size=2048', '--import', 'tsx', script,
       '--xml', join(writer.root, 'input.xml'), '--sha256', context.source.member.sha256, '--title', context.source.title,
       '--sections', sections.join(','), '--release', context.source.releaseLabel, '--generated-at', context.options.generatedAt,
-      '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit', ...footnoteArgs, ...tableArgs]);
+      '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit', ...footnoteArgs, ...tableArgs, ...subdivisionArgs]);
     await writer.adopt(`${context.name}-candidate`);
     await writer.write(`${context.name}-producer.stdout.txt`, result.stdout);
     await writer.write(`${context.name}-producer.stderr.txt`, result.stderr);

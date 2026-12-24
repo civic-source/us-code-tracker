@@ -96,7 +96,7 @@ function model(raw:unknown,tag:string,state:{nodes:number;bytes:number},depth=0)
         }
       }
     }
-  }else if(tag==='tbody')need(roles.length>=1&&roles.length<=3&&roles.every(r=>r==='tr')&&elementNodes(e.children).every(n=>roleRoster(element(n,'tr').children).join()==='td,td,td'));
+  }else if(tag==='tbody')need(roles.length>=1&&roles.length<=12&&roles.every(r=>r==='tr')&&elementNodes(e.children).every(n=>roleRoster(element(n,'tr').children).join()==='td,td,td'));
   else if(tag==='tr'){need(['th','th,th,th','td,td,td'].includes(roles.join()));need(a.class===undefined||['title','header'].includes(a.class));}
   else if(tag==='th')need((roles.join()==='p'&&(a.colspan===undefined||a.colspan==='3'))||(roles.join()==='p,p'&&a.colspan===undefined));
   else if(tag==='td')need(roles.length<=16&&roles.every(r=>r==='p'));
@@ -143,7 +143,8 @@ function counts(children:unknown[],depth=0):number {
   for(const node of children){const tag=getElementName(node);if(!tag)continue;n+=Number(tag==='table')+counts(element(node,tag).children,depth+1);}
   return n;
 }
-export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePlan):NotesTableBody {
+export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePlan,
+  projectBody: (children:unknown[])=>string = generateSectionBody):NotesTableBody {
   need(exact(plan as unknown as Record<string,unknown>,['ownerIdentifier','publisherId','tables'])&&
     /^\/us\/usc\/t[1-9][0-9]?\/s[1-9][0-9]*[a-z]?$/.test(plan.ownerIdentifier)&&id.test(plan.publisherId)&&
     owner.attrs['@_identifier']===plan.ownerIdentifier&&owner.attrs['@_id']===plan.publisherId&&
@@ -171,7 +172,7 @@ export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePla
     const marker=markerPrefix+scope.tableId+'-TOKEN';
     updated=replaceAt(updated,scope.path,{'#text':marker});output.push({marker,node});
   }
-  let body=generateSectionBody(updated);
+  let body=projectBody(updated);
   const notes=body.indexOf('\n## Notes\n');need(notes>=0&&body.lastIndexOf('\n## Notes\n')===notes);
   for(const {marker} of output){
     const pos=body.indexOf(marker);

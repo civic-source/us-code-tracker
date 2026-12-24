@@ -13,7 +13,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const { values } = parseArgs({ args, strict: true, options: {
     xml: { type: 'string' }, sha256: { type: 'string' }, title: { type: 'string' },
     sections: { type: 'string' }, release: { type: 'string' },
-    'generated-at': { type: 'string' }, output: { type: 'string' }, purpose: { type: 'string' }, footnotes: { type: 'string' }, 'footnotes-sha256': { type: 'string' }, tables: {type:'string'}, 'tables-sha256':{type:'string'}, help: { type: 'boolean' },
+    'generated-at': { type: 'string' }, output: { type: 'string' }, purpose: { type: 'string' }, footnotes: { type: 'string' }, 'footnotes-sha256': { type: 'string' }, tables: {type:'string'}, 'tables-sha256':{type:'string'}, 'native-subdivision-sections': {type:'string'}, help: { type: 'boolean' },
   } });
   if (values.help) {
     console.log('Usage: tsx scripts/prepare-source-correction.ts --xml <retained.xml> --sha256 <digest> --title <18> --sections <19,111,1001> --release "PL 119-142" --generated-at <canonical ISO timestamp> --output <new directory>');
@@ -28,6 +28,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     sections: required(values, 'sections').split(','), releaseLabel: required(values, 'release'),
     generatedAt: required(values, 'generated-at'), outputDirectory: required(values, 'output'),
     ...(values.purpose ? { purpose: values.purpose } : {}),
+    ...(values['native-subdivision-sections'] === undefined ? {} : { nativeSubdivisionSections: required(values,'native-subdivision-sections').split(',') }),
     ...(values.footnotes !== undefined ? { footnotePlan: { path: required(values, 'footnotes'), sha256: required(values, 'footnotes-sha256') } } : {}),
     ...(values.tables!==undefined?{tablePlan:{path:required(values,'tables'),sha256:required(values,'tables-sha256')}}:{}) });
   if (!result.ok) {

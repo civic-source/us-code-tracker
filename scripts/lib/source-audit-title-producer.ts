@@ -25,7 +25,9 @@ export async function auditTitleProducer(writer: AuditWriter, source: AuditInven
     const records = canonical.slice(i,i+100);
     const footnotesSha256 = await writeAuditBatchFootnotes(writer, source, records, name);
     const tablesSha256=await writeAuditBatchTables(writer,source,records,name);
-    windows.push({ name, sections: records.map(row=>row.section!), ...(footnotesSha256 ? { footnotesSha256 } : {}), ...(tablesSha256 ? {tablesSha256}: {}) });
+    const nativeSubdivisionSections = records.filter(row=>row.nativeSubdivision === true).map(row=>row.section!);
+    windows.push({ name, sections: records.map(row=>row.section!), ...(footnotesSha256 ? { footnotesSha256 } : {}), ...(tablesSha256 ? {tablesSha256}: {}),
+      ...(nativeSubdivisionSections.length ? {nativeSubdivisionSections} : {}) });
   }
   const maxCandidateBytes = writer.remaining() - 2*PLAN_CAP - 2*LOG_CAP;
   if (maxCandidateBytes < 1) throw new Error('Title producer quota unavailable');

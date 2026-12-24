@@ -146,3 +146,43 @@ it('admits only the second-row first-cell two-paragraph HNR header with authored
   expect(()=>generateReviewedNotesTableBody(parsedOwner(xml),plan)).toThrow();
   expect(()=>generateReviewedNotesTableBody(parsedOwner(reversed),plan)).toThrow();
 },30_000);
+
+it('admits bounded 4- and 12-row HNR bodies with exact ordered three-cell semantics', async()=>{
+  const row=(n:number)=>`<tr><td><p>Invented row ${n} first.</p></td><td><p>Invented row ${n} second.</p></td><td><p>Invented row ${n} third.</p></td></tr>`;
+  const sourceWithRows=(count:number)=>xml.replace(/<tbody>[\s\S]*?<\/tbody>/,
+    '<tbody>'+Array.from({length:count},(_,i)=>row(i+1)).join('')+'</tbody>');
+  for(const count of [4,12]){
+    const source=sourceWithRows(count);
+    expect(source).not.toBe(xml);
+    const plan=independent(undefined,'-ISB',source) as NotesTablePlan;
+    expect(independent(undefined,'-ISBO',source)).toEqual(plan);
+    expect(plan.tables).toHaveLength(2);
+    const candidate=generateReviewedNotesTableBody(parsedOwner(source),plan);
+    const html=await renderReviewedNotesTables(candidate,plan);
+    expect(html).toContain(row(count));
+    for(const mode of ['-ISB','-ISBO']){
+      expect(independent(html,mode,source)).toEqual({originalAccepted:false,reviewedAccepted:true,unchanged:false,issues:[]});
+      for(const mutated of [
+        html.replace(row(1)+row(2),row(2)+row(1)),
+        html.replace(row(count),''),
+        html.replace(row(count),row(count).replace('<td><p>Invented row '+count+' third.</p></td>','')),
+      ]){
+        expect(mutated).not.toBe(html);
+        expect(independent(mutated,mode,source)).toMatchObject({reviewedAccepted:false,unchanged:true});
+      }
+    }
+  }
+  const valid=sourceWithRows(12);
+  const plan=independent(undefined,'-ISB',valid) as NotesTablePlan;
+  for(const bad of [
+    sourceWithRows(13),
+    valid.replace(row(12),row(12).replace('<td><p>Invented row 12 third.</p></td>','')),
+    valid.replace(row(12),row(12).replace('<td><p>Invented row 12 third.</p></td>','<td><p>Invented row 12 third.</p></td><td/>')),
+    valid.replace(row(12),row(12).replace('<td><p>Invented row 12 third.</p></td>','<th><p>Invented row 12 third.</p></th>')),
+    valid.replace(row(12),row(12).replace('<td><p>Invented row 12 third.</p></td>','<td><p>Invented row 12 third.</p><div/></td>')),
+  ]){
+    expect(bad).not.toBe(valid);
+    for(const mode of ['-ISB','-ISBO'])expect(independent(undefined,mode,bad)).toEqual({held:true});
+    expect(()=>generateReviewedNotesTableBody(parsedOwner(bad),plan)).toThrow();
+  }
+},60_000);
