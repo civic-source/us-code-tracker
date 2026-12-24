@@ -386,6 +386,8 @@ it.each([
   ['test_private_hosted_title_audit_runner.py', 21],
   ['test_private_hosted_invented_ci_gate.py', 10],
   ['test_private_audit_validation_policy.py', 14],
+  ['test_private_audit_validation_registry.py', 16],
+  ['test_private_compact_local_owned_capture.py', 9],
   ['test_private_native_xhtml_grid.py', 5],
   ['test_private_nested_notes_reference.py', 5],
   ['test_private_native_nested_notes_extractor.py', 7],
