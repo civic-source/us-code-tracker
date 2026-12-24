@@ -22,6 +22,7 @@ export interface SourceAuditOptions {
   streamArchiveStamp?: string;
   parseOnceTitleWitness?: true;
   shardedReport?: true;
+  literalSourceBrackets?:true;
 }
 type AuditRow = Record<string, unknown> & { candidatePass: boolean; index: number };
 type AuditSummary = {selectedFragmentQualified:boolean;operationalFailures:boolean}&({manifestSha256:string}|{indexSha256:string;reportSchema:'usct.private-sharded-source-audit/v2'});
@@ -36,6 +37,7 @@ function selectedRecords(options: SourceAuditOptions, source: AuditSourceInvento
 }
 
 function validateScope(options: SourceAuditOptions): void {
+  if(options.literalSourceBrackets!==undefined&&(options.literalSourceBrackets!==true||options.literalCandidateOrdinary!==true||options.titleProducer!==true||options.all!==true||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined||options.shardedReport!==undefined))throw new Error('Literal source brackets require cold ordinary aggregate title producer; sharded profile held');
   if(options.acceptedGitBatch!==undefined&&(options.acceptedGitBatch!==true||options.titleProducer!==true||options.all!==true||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined))throw new Error('Accepted Git batch requires cold all-owner title producer');
   if(options.shardedReport!==undefined&&(options.shardedReport!==true||options.parseOnceTitleWitness!==true))throw new Error('Sharded report requires cold parse-once title witness');
   if(options.parseOnceTitleWitness!==undefined&&(options.parseOnceTitleWitness!==true||options.streamArchiveStamp===undefined))throw new Error('Parse-once witness requires cold streaming aggregate title audit');
@@ -66,7 +68,7 @@ async function initialize(options: SourceAuditOptions) {
   if (streaming) retained = await materializeAuditMember(writer, options.archive, source, options.streamArchiveStamp!);
   else await writer.write('input.xml', xml!);
   const sourceInventory = await auditSourceInventory(writer, source);
-  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,options.shardedReport ? SHARDED_REPORT_PROFILE : undefined);
+  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,options.shardedReport ? SHARDED_REPORT_PROFILE : undefined,options.literalSourceBrackets);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
   return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, retained, selected: selectedRecords(options, sourceInventory) };
@@ -80,7 +82,7 @@ async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): P
   const selectedFragmentQualified = records.length > 0 && records.every(item => item.candidatePass)
     && (!options.all || acceptedInventory.extraPaths.length === 0);
   const manifest = { schemaVersion: 'usct.source-correction-audit/v1', state: 'renderer-fragment-audit', source, sourceInventory, recipe, acceptedInventory,
-    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}), ...(recipe.acceptedGitReadProfile ? {acceptedGitReadProfile:recipe.acceptedGitReadProfile} : {}),
+    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}), ...(recipe.acceptedGitReadProfile ? {acceptedGitReadProfile:recipe.acceptedGitReadProfile} : {}), ...(recipe.literalBracketProjectionProfile?{literalBracketProjectionProfile:recipe.literalBracketProjectionProfile}:{}),
       ...(run.retained ? {sourceTransportProfile: STREAM_MEMBER_PROFILE, inputMaterializationReceiptSha256:run.retained.receiptSha256} : {}),
       ...(run.titleWitness?{titleWitnessProfile:TITLE_WITNESS_PROFILE,titleWitnessOperationSha256:run.titleWitness.operationSha256,titleWitnessReceiptSha256:run.titleWitness.receiptSha256}:{}) },
     acceptedRef: options.acceptedRef, generatedAt: options.generatedAt, selectedFragmentQualified, operationalFailures,
@@ -98,7 +100,7 @@ export async function auditSourceCorrection(options: SourceAuditOptions): Promis
   try {
     const run:AuditRun = await initialize(options);
     const canonical = run.selected.filter(record => record.identityState === 'canonical_single');
-    const titleManifests = options.titleProducer && canonical.length ? await auditTitleProducer(run.writer, run.source, options.generatedAt, canonical) : undefined;
+    const titleManifests = options.titleProducer && canonical.length ? await auditTitleProducer(run.writer, run.source, options.generatedAt, canonical,run.recipe.literalBracketProjectionProfile) : undefined;
     const records: AuditRow[] = [];
     const batches = [];
     const prepared:PreparedAuditBatch[]=[];

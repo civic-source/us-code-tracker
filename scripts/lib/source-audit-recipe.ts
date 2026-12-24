@@ -9,6 +9,7 @@ import type { AuditSourceInventory } from './source-audit-oracle.js';
 import { STREAM_MEMBER_PROFILE } from './source-audit-stream-member.js';
 import { TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
 import { SHARDED_REPORT_PROFILE } from './source-audit-sharded-parent.js';
+import { LITERAL_BRACKET_PROJECTION_PROFILE } from './source-audit-literal-brackets.js';
 
 export interface AuditRecipe {
   schemaVersion: 'usct.source-audit-recipe/v1'; nodeVersion: string; pythonVersion: string; unicodeVersion: string;
@@ -18,17 +19,19 @@ export interface AuditRecipe {
   sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE;
   titleWitnessProfile?: typeof TITLE_WITNESS_PROFILE;
   reportProfile?:typeof SHARDED_REPORT_PROFILE;
+  literalBracketProjectionProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE;
   files: Record<string, string>; compilerDistributions: Record<string, string>; sha256: string;
 }
 
 /** Pin every acceptance and staging dependency rather than trusting a cached acceptance flag. */
-export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?:true,sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE,titleWitnessProfile?:typeof TITLE_WITNESS_PROFILE,reportProfile?:typeof SHARDED_REPORT_PROFILE): Promise<AuditRecipe> {
+export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?:true,sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE,titleWitnessProfile?:typeof TITLE_WITNESS_PROFILE,reportProfile?:typeof SHARDED_REPORT_PROFILE,literalSourceBrackets?:true): Promise<AuditRecipe> {
   if(acceptedGitBatch!==undefined&&acceptedGitBatch!==true)throw new Error('Invalid accepted Git batch recipe profile');
   if(literalCandidateOrdinary!==undefined&&literalCandidateOrdinary!==true)throw new Error('Invalid literal ordinary candidate recipe profile');
   if(literalCandidateTables!==undefined&&literalCandidateTables!==true)throw new Error('Invalid literal candidate table recipe profile');
   if(sourceTransportProfile!==undefined && sourceTransportProfile!==STREAM_MEMBER_PROFILE)throw new Error('Invalid private selected member transport profile');
   if(titleWitnessProfile!==undefined&&(titleWitnessProfile!==TITLE_WITNESS_PROFILE||sourceTransportProfile!==STREAM_MEMBER_PROFILE))throw new Error('Invalid private title witness profile');
   if(reportProfile!==undefined&&(reportProfile!==SHARDED_REPORT_PROFILE||titleWitnessProfile!==TITLE_WITNESS_PROFILE))throw new Error('Invalid private sharded title report profile');
+  if(literalSourceBrackets!==undefined&&(literalSourceBrackets!==true||literalCandidateOrdinary!==true||reportProfile!==undefined))throw new Error('Invalid literal source bracket recipe profile');
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const paths = ['pnpm-lock.yaml', 'scripts/audit-source-correction.ts', 'scripts/prepare-source-correction.ts', 'scripts/prepare-source-correction-windows.ts',
     'scripts/lib/source-correction-candidate.ts', 'scripts/lib/olrc-archive-member.ts', 'scripts/python/olrc_archive_member.py',
@@ -38,7 +41,7 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalC
     ...['candidate-inline-content-footnote', 'direct-prose-run', 'xml-utils', 'constants'].map(name => `packages/transformer/src/${name}.ts`),
     ...['source-audit', 'source-audit-batch', 'source-audit-input', 'source-audit-io', 'source-audit-oracle',
       'source-audit-process', 'source-audit-record', 'source-audit-recipe', 'source-audit-resume',
-      'source-audit-transport', 'source-audit-signature', 'source-audit-footnote-plan', 'source-audit-footnote-body', 'source-audit-title-producer','source-audit-table-plan','source-audit-notes-tables','source-audit-operative-blanks','source-audit-deep-items'].map(name => `scripts/lib/${name}.ts`)];
+      'source-audit-transport', 'source-audit-signature', 'source-audit-footnote-plan', 'source-audit-footnote-body', 'source-audit-title-producer','source-audit-table-plan','source-audit-notes-tables','source-audit-operative-blanks','source-audit-deep-items','source-audit-literal-brackets'].map(name => `scripts/lib/${name}.ts`)];
   if(acceptedGitBatch)paths.push('scripts/lib/source-audit-accepted-batch.ts');
   paths.push('scripts/lib/source-audit-stream-member.ts','scripts/lib/source-audit-title-witness.ts','scripts/lib/source-audit-sharded-parent.ts','scripts/lib/source-audit-sharded-report.ts');
   if(titleWitnessProfile===TITLE_WITNESS_PROFILE)paths.push('scripts/python/private_audit_title_witness.py');
@@ -53,6 +56,7 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalC
     ...(sourceTransportProfile ? {sourceTransportProfile} : {}),
     ...(titleWitnessProfile ? {titleWitnessProfile} : {}),
     ...(reportProfile ? {reportProfile} : {}),
+    ...(literalSourceBrackets?{literalBracketProjectionProfile:LITERAL_BRACKET_PROJECTION_PROFILE}:{}),
     files, compilerDistributions: await compilerDistributions() };
   return { ...recipe, sha256: auditSha(JSON.stringify(recipe)) };
 }
