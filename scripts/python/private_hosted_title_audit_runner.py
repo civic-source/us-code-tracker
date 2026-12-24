@@ -10,19 +10,20 @@ P=pathlib.Path
 OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
 PHASES=frozenset(("entry","policy","scope","fixture-root","fixture-xml-zip","fixture-archive","fixture-listing","fixture-git-init","fixture-git-write","fixture-git-commit","fixture-git-ref","recipe","capacity","inventory","audit-owned","audit-child-result","audit-summary","index-readback","postflight-control","postflight-owned","postflight-child-result","postflight-proof","fixture-counts","fixture-cleanup","receipt"))
 POSTFLIGHT_PHASES=frozenset(("control-file","control-digest","control-schema","directory-verify","control-readback","directory-gate","directory-index","source-recipe","source-inventory","accepted-inventory","materialization","worker-receipt","header","transport-roster","transport-readback","signed-directory","final-join"))
-REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held","audit-inventory-wire-held","audit-inventory-schema-held","audit-source-inventory-held")) | frozenset("postflight-"+p+"-held" for p in POSTFLIGHT_PHASES)
+REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held","cleanup-drain-held","capture-interrupted-held","audit-inventory-wire-held","audit-inventory-schema-held","audit-source-inventory-held")) | frozenset("postflight-"+p+"-held" for p in POSTFLIGHT_PHASES)
 _phase="entry"
 def phase(name):
     global _phase
     if name not in PHASES:raise ValueError("hosted phase held")
     _phase=name
 class Held(ValueError):
-    def __init__(self,reason,rc=None,stdout_bytes=None,stderr_bytes=None):
+    def __init__(self,reason,rc=None,stdout_bytes=None,stderr_bytes=None,*,cleanup=None):
         super().__init__("hosted private title held")
         self.reason=reason
         self.rc=rc
         self.stdout_bytes=stdout_bytes
         self.stderr_bytes=stderr_bytes
+        self.cleanup=cleanup
 def failure_receipt(error):
     # No exception strings, argv, paths, raw streams, traceback, or credentials.
     reason="validation-held"
@@ -149,64 +150,109 @@ def parse_groups(raw):
     except (UnicodeError,ValueError) as error:
         raise Held("sampling-row-held") from error
     return result
-def groups(env):
-    try:raw,err=fixed_capture(["ps","-o","pid=,pgid=,rss=","-e"],env,2*1024**2,3)
+def groups(env,timeout=3):
+    need(type(timeout) in (int,float) and 0<timeout<=3)
+    try:raw,err=fixed_capture(["ps","-o","pid=,pgid=,rss=","-e"],env,2*1024**2,timeout)
     except Exception as error:raise Held("sampling-command-held") from error
     if err:raise Held("sampling-stderr-held")
     return parse_groups(raw)
+def cleanup_owned_before_reap(p,env):
+    """The unreaped, directly owned child keeps its PID stable. Never signal
+    a group after reaping, never infer descendant drain from direct wait.
+    Only the exact verified session/group is signaled as a group; uncertain
+    ownership is a hold even if the direct PID is killed.
+    """
+    try:
+        if p.pid<=0 or os.getpgid(p.pid)!=p.pid or os.getsid(p.pid)!=p.pid:
+            if p.pid>0:os.kill(p.pid,signal.SIGKILL)
+            return False
+        os.killpg(p.pid,signal.SIGKILL)
+    except OSError:
+        return False
+    deadline=time.monotonic()+5
+    try:
+        while True:
+            left=deadline-time.monotonic()
+            if left<=0:return False
+            done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+            if done is not None and done.si_pid==p.pid:
+                final=groups(env,min(3,left)).get(p.pid,{})
+                if set(final)=={p.pid} and time.monotonic()<=deadline:
+                    return True
+            time.sleep(min(.05,max(0,deadline-time.monotonic())))
+    except Exception:
+        return False
+
 def owned_capture(argv,root,env,limits):
     """Fixed caller commands only. Parent reads bounded pipes, never spills
     unbounded raw logs or uses RLIMIT_FSIZE on large legal artifacts."""
-    try:p=subprocess.Popen(argv,cwd=REPO,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
-    except Exception as error:raise Held("process-spawn-held") from error
-    sel=selectors.DefaultSelector();buffers={"stdout":bytearray(),"stderr":bytearray()}
+    # Prepare capture state before spawn: allocation/schema failure must not
+    # leave a child outside the owned cleanup try/finally.
+    buffers={"stdout":bytearray(),"stderr":bytearray()}
     caps={"stdout":limits["stdoutBytes"],"stderr":limits["stderrBytes"]}
-    start=time.monotonic();peak=0;reason=None;drained=False;check="pipe-registration-held"
+    sel=selectors.DefaultSelector();start=time.monotonic()
+    try:p=subprocess.Popen(argv,cwd=REPO,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    except Exception as error:
+        sel.close();raise Held("process-spawn-held") from error
+    peak=0;reason=None;drained=False;cleanup=None;check="pipe-registration-held"
     try:
-        need(p.stdout is not None and p.stderr is not None)
-        for name,stream in (("stdout",p.stdout),("stderr",p.stderr)):
-            os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,name)
-        while True:
-            if time.monotonic()-start>limits["wallSeconds"]:reason="wall-cap";break
-            check="owner-pgid-held";need(p.pid>0 and os.getpgid(p.pid)==p.pid)
-            check="owner-sid-held";need(os.getsid(p.pid)==p.pid)
-            check="sampling-owner-missing";members=groups(env).get(p.pid,{});need(p.pid in members)
-            peak=max(peak,sum(members.values()))
-            if peak>limits["sampledRssKiB"]:reason="rss-cap";break
-            check="disk-sampling-held"
-            if shutil.disk_usage(root).free<limits["reserveBytes"]:reason="disk-reserve";break
-            check="pipe-read-held"
-            for key,_ in sel.select(.05):
-                try:b=os.read(key.fileobj.fileno(),65536)
-                except BlockingIOError:continue
-                if not b:sel.unregister(key.fileobj);continue
-                name=key.data
-                if len(buffers[name])+len(b)>caps[name]:reason="stream-cap";break
-                buffers[name].extend(b)
-            if reason:break
-            check="wait-observation-held";done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
-            if done is not None and done.si_pid==p.pid and not sel.get_map():
-                check="sampling-final-owner-missing";final=groups(env).get(p.pid,{});need(p.pid in final);peak=max(peak,sum(final.values()))
-                if set(final)!={p.pid}:reason="residual-group";break
-                if peak>limits["sampledRssKiB"] or time.monotonic()-start>limits["wallSeconds"]:reason="final-resource-cap";break
-                drained=True;break
-    except Held as error:reason=error.reason if error.reason in REASONS else "ownership-or-sampling-held"
-    except Exception:reason=check
+        try:
+            need(p.stdout is not None and p.stderr is not None)
+            for name,stream in (("stdout",p.stdout),("stderr",p.stderr)):
+                os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,name)
+            while True:
+                if time.monotonic()-start>limits["wallSeconds"]:reason="wall-cap";break
+                check="owner-pgid-held";need(p.pid>0 and os.getpgid(p.pid)==p.pid)
+                check="owner-sid-held";need(os.getsid(p.pid)==p.pid)
+                check="sampling-owner-missing";members=groups(env).get(p.pid,{});need(p.pid in members)
+                peak=max(peak,sum(members.values()))
+                if peak>limits["sampledRssKiB"]:reason="rss-cap";break
+                check="disk-sampling-held"
+                if shutil.disk_usage(root).free<limits["reserveBytes"]:reason="disk-reserve";break
+                check="pipe-read-held"
+                for key,_ in sel.select(.05):
+                    try:b=os.read(key.fileobj.fileno(),65536)
+                    except BlockingIOError:continue
+                    if not b:sel.unregister(key.fileobj);continue
+                    name=key.data
+                    if len(buffers[name])+len(b)>caps[name]:reason="stream-cap";break
+                    buffers[name].extend(b)
+                if reason:break
+                check="wait-observation-held";done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+                if done is not None and done.si_pid==p.pid and not sel.get_map():
+                    check="sampling-final-owner-missing";final=groups(env).get(p.pid,{});need(p.pid in final);peak=max(peak,sum(final.values()))
+                    if set(final)!={p.pid}:reason="residual-group";break
+                    if peak>limits["sampledRssKiB"] or time.monotonic()-start>limits["wallSeconds"] or shutil.disk_usage(root).free<limits["reserveBytes"]:reason="final-resource-cap";break
+                    drained=True;break
+        except Held as error:reason=error.reason if error.reason in REASONS else "ownership-or-sampling-held"
+        except Exception:reason=check
+        except BaseException:reason="capture-interrupted-held"
+        finally:
+            if not drained:
+                try:cleanup="owned-group-drained" if cleanup_owned_before_reap(p,env) else "owned-group-drain-held"
+                except BaseException:
+                    cleanup="owned-group-drain-held";reason="capture-interrupted-held"
+            # Closing a pipe/selector must not prevent the sole direct wait.
+            for stream in (sel,p.stdout,p.stderr):
+                try:
+                    if stream is not None:stream.close()
+                except Exception:
+                    if reason is None:reason="pipe-read-held"
+                except BaseException:reason="capture-interrupted-held"
     finally:
-        if not drained:
-            try:
-                if os.getpgid(p.pid)==p.pid and os.getsid(p.pid)==p.pid:os.killpg(p.pid,signal.SIGKILL)
-                else:os.kill(p.pid,signal.SIGKILL)
-            except OSError:pass
-        sel.close()
-        if p.stdout:p.stdout.close()
-        if p.stderr:p.stderr.close()
-    try:rc=p.wait(timeout=5)
-    except Exception as error:raise Held("direct-wait-held",None,len(buffers["stdout"]),len(buffers["stderr"])) from error
+        # This is the sole direct reap attempt. Even a BaseException during
+        # sampling, teardown or pipe close must not skip it. No signal after.
+        try:rc=p.wait(timeout=5)
+        except BaseException as error:
+            raise Held("direct-wait-held",None,len(buffers["stdout"]),len(buffers["stderr"]),cleanup=cleanup) from error
     # No receipt on failure; external hosted job teardown remains separate.
-    if not drained or reason is not None:
-        raise Held(reason or "ownership-or-sampling-held",rc,len(buffers["stdout"]),len(buffers["stderr"]))
-    return rc,bytes(buffers["stdout"]),bytes(buffers["stderr"]),round((time.monotonic()-start)*1000),peak
+    if not drained:
+        outcome=reason if reason=="capture-interrupted-held" else ((reason or "ownership-or-sampling-held") if cleanup=="owned-group-drained" else "cleanup-drain-held")
+        raise Held(outcome,rc,len(buffers["stdout"]),len(buffers["stderr"]),cleanup=cleanup)
+    elapsed=round((time.monotonic()-start)*1000)
+    if reason is not None or elapsed>limits["wallSeconds"]*1000 or shutil.disk_usage(root).free<limits["reserveBytes"]:
+        raise Held(reason or "final-resource-cap",rc,len(buffers["stdout"]),len(buffers["stderr"]),cleanup="owned-group-drained")
+    return rc,bytes(buffers["stdout"]),bytes(buffers["stderr"]),elapsed,peak
 WHEN="2026-12-24T00:00:00.000Z"
 def current_recipe(env):
     js='import {sourceAuditRecipe} from "./scripts/lib/source-audit-recipe.ts";const i=JSON.parse(process.argv[1]);console.log(JSON.stringify(await sourceAuditRecipe(i,true,true,true,"selected-stream-file/v1","prepared-source-title/v1","sharded-title-report/v2")));'
