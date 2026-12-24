@@ -71,24 +71,30 @@ function bindingFrom(scope,pin,witnessRow,model,selection){
        ancestors[1]?.[1]===selection.chapterIdentifier);
   return {ancestors,scopeRaw:W(scope),scopeSha256:pin,model};
 }
-function modelPreimage(frame,scope,context){
+function modelPreimage(frame,scope,context,detail){
   // The slot is a candidate preimage of the independent ET model digest,
   // not separately issued geometry. The maintained projector checks it again.
+  detail(scope.ownerOrdinal,"decoder-held");
   const owner=decodeDetachedOwner(frame,{batchOrdinal:scope.ownerOrdinal,ancestors:context.ancestors});
+  detail(scope.ownerOrdinal,"direct-slot-held");
   const direct=owner.children.filter(x=>!Object.hasOwn(x,'#text'));
   const slots=direct.map((x,i)=>Object.hasOwn(x,'notes')?i:-1).filter(i=>i>=0);
   need(slots.length===1);
   const wrapperSlot=slots[0];
+  detail(scope.ownerOrdinal,"projector-held");
   const modelRaw=projectPrivateNeutralNotesAst(frame,{scopeRaw:context.scopeRaw,scopeSha256:context.scopeSha256,
     ancestors:context.ancestors,wrapperSlot});
-  need(width(modelRaw)===context.model.modelBytes&&H(modelRaw)===context.model.modelSha256);
+  detail(scope.ownerOrdinal,"model-width-held");
+  need(width(modelRaw)===context.model.modelBytes);
+  detail(scope.ownerOrdinal,"model-digest-held");
+  need(H(modelRaw)===context.model.modelSha256);
   const binding={member:scope.member,edition:scope.edition,memberSha256:scope.memberSha256,owner:scope.owner,
     identifier:scope.identifier,ownerOrdinal:scope.ownerOrdinal,frameSha256:scope.frameSha256,scopeSha256:context.scopeSha256,
     wrapperSlot,modelBytes:context.model.modelBytes,modelSha256:context.model.modelSha256};
   return {binding,modelRaw};
 }
 
-function join(input,progress=()=>{}){
+function join(input,progress=()=>{},detail=()=>{}){
   need(exact(input,['selection','roster','census','witness','scopes','inventory','expected','etReceipt','candidateReceipt','frames']));
   const selection=canonical(input.selection,8192),witness=canonical(input.witness,2<<20);
   const roster=rawPin(input.roster,1<<20),census=rawPin(input.census,4096),censusMeta=JSON.parse(census);
@@ -144,7 +150,8 @@ function join(input,progress=()=>{}){
     need(f.sha256===scope.frameSha256&&same(candidate.outputs[name],[width(raw),f.sha256]));
     const row=witness.rows[scope.ownerOrdinal],context=bindingFrom(scope,pin,row,model,selection);
     progress("derived-ast-preimage-held");
-    const preimage=modelPreimage(raw,scope,context);
+    const preimage=modelPreimage(raw,scope,context,detail);
+    detail(null,null);
     preimages.push(preimage);
     const shared={ordinal:scope.ownerOrdinal,owner:scope.owner,coordinateSha256:row.coordinateSha256,frameSha256:f.sha256};
     expectation.push({...shared,notesSlot:preimage.binding.wrapperSlot,lanes:{operative:null,credit:null,
@@ -178,4 +185,18 @@ export function diagnosePrivateRetainedNotesBatch(input){
   let phase="derived-input-held";
   try {return {ok:true,result:join(input,value=>{phase=value;})};}
   catch {return {ok:false,phase};}
+}
+
+/** Future diagnostic-only interface; existing phase-only and success ABI unchanged. */
+export function diagnosePrivateRetainedNotesBatchDetailed(input){
+  let phase="derived-input-held",ownerOrdinal=null,category=null;
+  try {
+    return {ok:true,result:join(input,value=>{phase=value;},(ordinal,code)=>{
+      ownerOrdinal=ordinal;category=code;
+    })};
+  } catch {
+    return phase==="derived-ast-preimage-held"&&ownerOrdinal!==null&&category!==null
+      ? {ok:false,phase,ownerOrdinal,category}
+      : {ok:false,phase};
+  }
 }
