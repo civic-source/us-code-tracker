@@ -14,7 +14,8 @@ import { auditTitleProducer } from './source-audit-title-producer.js';
 import { createCompactTitleBudget } from './source-audit-compact-budget.js';
 import { plannedCompactHtmlPaths,createObservedCompactHtmlWindow } from './source-audit-compact-window.mjs';
 import { verifyCompactHtmlCapture } from './source-audit-compact-verify.js';
-import { finishCompactTitleReport } from './source-audit-compact-final-parent.js';
+import { finishCompactTitleReport,finishActualCompactTitleReport } from './source-audit-compact-final-parent.js';
+import {requireIssuedActualCompactAdmission,assertIssuedActualCompactAdmission,verifyActualCompactPreOwner,type IssuedActualCompactAdmission} from './source-audit-compact-actual-admission.js';
 import { canonicalReportShard,identityReportShard,type Shard } from './source-audit-sharded-report.js';
 import { materializeAuditMember, STREAM_MEMBER_PROFILE, type RetainedAuditMember } from './source-audit-stream-member.js';
 
@@ -178,7 +179,9 @@ async function requireInventedCompactProbeRoot(options:SourceAuditOptions){
     if(x.uid!==st.uid||(x.mode&0o022)!==0|| (isDirectory?!x.isDirectory():!x.isFile()||x.nlink!==1))throw new Error('Private compact probe input custody held');
   }
   try{await lstat(options.outputDirectory);throw new Error('Private compact probe output already exists');}
-  catch(e:unknown){if(!(e&&typeof e==='object'&&'code' in e&&e.code==='ENOENT'))throw e;}
+  catch (e: unknown) {
+    if (!(e && (typeof e === 'object') && ('code' in e) && (e.code === 'ENOENT'))) throw e;
+  }
   return root;
 }
 /** Private explicit compact probe only. Produces complete independent witness
@@ -186,17 +189,34 @@ async function requireInventedCompactProbeRoot(options:SourceAuditOptions){
  * but deliberately does not publish a final report index or claim release.
  * Real source lane remains held until independently verified final V3 parent.
  */
-export async function auditCompactTitleProbe(options:SourceAuditOptions,runtime:CompactTitleRuntime,finalProof?:'invented-private-v3'){
-  if(finalProof!==undefined&&finalProof!=='invented-private-v3')throw new Error('Private compact final proof profile held');
+function requireCompactColdOptions(options:SourceAuditOptions){
   if(options.all!==true||options.titleProducer!==true||options.acceptedGitBatch!==true||options.parseOnceTitleWitness!==true||options.shardedReport!==true||
       !options.streamArchiveStamp||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined||options.unqualifiedNotesFallback!==undefined||options.literalSourceBrackets!==undefined)throw new Error('Private compact cold probe scope held');
-  // Same start floor as the reviewed owned large-title supervisor. Check
-  // before initialize can authenticate/materialize any archive. No override.
+}
+export async function auditCompactTitleProbe(options:SourceAuditOptions,runtime:CompactTitleRuntime,finalProof?:'invented-private-v3'){
+  if(finalProof!==undefined&&finalProof!=='invented-private-v3')throw new Error('Private compact final proof profile held');
+  requireCompactColdOptions(options);
   const root=await requireInventedCompactProbeRoot(options);
+  return runCompactTitle(options,runtime,root,finalProof!==undefined);
+}
+/** Separate direct actual boundary. The current signed integration is
+ * deliberately unissued; arbitrary controls fail before filesystem/source
+ * access. Do not use invented API/CLI for actual controls.
+ */
+export async function auditActualCompactTitle(control:unknown){
+  const admission=requireIssuedActualCompactAdmission(control);
+  requireCompactColdOptions(admission.options);
+  return runCompactTitle(admission.options,admission.runtime,admission.stageRoot,true,admission);
+}
+async function runCompactTitle(options:SourceAuditOptions,runtime:CompactTitleRuntime,root:string,finalProof:boolean,admission?:IssuedActualCompactAdmission){
+  if(admission){assertIssuedActualCompactAdmission(admission);if(options.outputDirectory!==admission.outputDirectory||root!==admission.stageRoot)throw new Error('Private actual compact root held');}
+  // The reviewed owned large-title start floor stays mandatory before
+  // initialize can open any input. No override and no inferred approval.
   const fs=await statfs(root,{bigint:true});
   const memory=/^MemAvailable:\s+(\d+)\s+kB$/m.exec(await readFile('/proc/meminfo','utf8'));
   if(!compactProbeStartCapacity(fs.bavail*fs.bsize,memory?Number(memory[1]):0))throw new Error('Private compact probe capacity held before source');
   const run=await initialize(options,true);
+  if(admission)verifyActualCompactPreOwner(admission,run.source,run.recipe,run.acceptedInventory.paths,options);
   if(!run.retained)throw new Error('Private compact probe requires retained source');
   const budget=createCompactTitleBudget(run.writer);run.writer=budget.writer;
   const parent=join(run.writer.root,'compact-evidence');await mkdir(parent,{mode:0o700});
@@ -250,8 +270,9 @@ export async function auditCompactTitleProbe(options:SourceAuditOptions,runtime:
   if(producerHeld+witnessPass+witnessHeld!==canonical.length)throw new Error('Private compact probe count conservation differs');
   if(finalProof){
     if(operationalFailures)throw new Error('Private compact final proof has operational holds');
-    const final=await finishCompactTitleReport(run.writer,{source:run.source,sourceInventory:run.sourceInventory,recipe:run.recipe,acceptedInventory:run.acceptedInventory,
-      acceptedRef:options.acceptedRef,generatedAt:options.generatedAt,retained:run.retained,verified,witness:{operationSha256,receiptSha256},shards});
+    const config={source:run.source,sourceInventory:run.sourceInventory,recipe:run.recipe,acceptedInventory:run.acceptedInventory,
+      acceptedRef:options.acceptedRef,generatedAt:options.generatedAt,retained:run.retained,verified,witness:{operationSha256,receiptSha256},shards};
+    const final=admission?await finishActualCompactTitleReport(run.writer,config,admission):await finishCompactTitleReport(run.writer,config);
     return {...final,finalReportHeld:false as const,operationalFailures:false as const,canonical:canonical.length,identityHeld:held.length,producerHeld,witnessPass,witnessHeld,operationSha256,receiptSha256,recipeSha256:run.recipe.sha256};
   }
   const summary={schema:'usct.private-compact-title-probe/v1',candidateOnly:true,releaseAuthority:false,finalReportHeld:true,reason:'compact-final-report-not-issued',

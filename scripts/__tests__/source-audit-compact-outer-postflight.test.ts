@@ -17,7 +17,7 @@ function fixture(){
  const terminal={schema:'usct.private-compact-audit-supervisor-terminal/v1',attemptSha256:SHA,waitSha256:SHA,manifestSha256:SHA,manifestBytes:123,stdoutSha256:SHA,stdoutBytes:123,stderrBytes:0,candidateOnly:true,independentPostflightRequired:true,releaseAuthority:false};
  const outer={schema:'usct.private-compact-audit-outer-return/v1',cohortSha256:SHA,scopeKey:SHA,trueSupervisorExit:0,terminalSha256:SHA,directWaitSha256:SHA};
  const pack=():CompactExternalCapture=>{
-  const a=wire(attempt),stdout=wire(summary);wait.attemptSha256=a.pin.sha256;const w=wire(wait);
+  const a=wire(attempt),stdout=raw(Buffer.from(JSON.stringify(summary)+'\n'));wait.attemptSha256=a.pin.sha256;const w=wire(wait);
   terminal.attemptSha256=a.pin.sha256;terminal.waitSha256=w.pin.sha256;terminal.stdoutSha256=stdout.pin.sha256;terminal.stdoutBytes=stdout.pin.byteLength;
   const t=wire(terminal);outer.terminalSha256=t.pin.sha256;outer.directWaitSha256=w.pin.sha256;
   return {scope:wire(scope),attempt:a,wait:w,terminal:t,outer:wire(outer),stdout,stderr:raw(Buffer.alloc(0))};
@@ -30,6 +30,17 @@ describe('private compact outer capture independent transport joins',()=>{
   for(const change of [(f:ReturnType<typeof fixture>)=>{f.wait.returncode=-9;},(f:ReturnType<typeof fixture>)=>{f.wait.returncode=0;},(f:ReturnType<typeof fixture>)=>{f.wait.reason='wall';},(f:ReturnType<typeof fixture>)=>{f.wait.observedGroupDrained=false;},(f:ReturnType<typeof fixture>)=>{f.wait.cleanup='killed';},(f:ReturnType<typeof fixture>)=>{f.outer.trueSupervisorExit=1;}]){const f=fixture();change(f);expect(()=>compactOuterCapture(f.pack())).toThrow();}});
  it('rejects coherent cross-scope argv/recipe, held, authority and count contradictions',()=>{
   for(const change of [(f:ReturnType<typeof fixture>)=>{f.attempt.argv=['other'];},(f:ReturnType<typeof fixture>)=>{f.attempt.recipeSha256=H('other');},(f:ReturnType<typeof fixture>)=>{f.outer.scopeKey=H('other');},(f:ReturnType<typeof fixture>)=>{f.scope.archiveStamp[0]='01';},(f:ReturnType<typeof fixture>)=>{f.summary.finalReportHeld=true;},(f:ReturnType<typeof fixture>)=>{f.summary.releaseAuthority=true;},(f:ReturnType<typeof fixture>)=>{f.summary.witnessHeld=0;}]){const f=fixture();change(f);expect(()=>compactOuterCapture(f.pack())).toThrow();}});
+ it('rejects coherently repinned ambiguous child and external captured wire',()=>{
+  const f=fixture(),c=f.pack(),v=c.stdout.raw.toString('utf8');
+  const mutate=(b:Buffer)=>{
+    const stdout=raw(b),terminal=wire({...JSON.parse(c.terminal.raw.toString()),stdoutSha256:stdout.pin.sha256,stdoutBytes:stdout.pin.byteLength});
+    const outer=wire({...JSON.parse(c.outer.raw.toString()),terminalSha256:terminal.pin.sha256});
+    return {...c,stdout,terminal,outer};
+  };
+  for(const b of [Buffer.from(v.replace('"releaseAuthority":false','"releaseAuthority":true,"releaseAuthority":false')),Buffer.from(v.replace('"canonical":3','"canonical":99,"canonical":3')),Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),c.stdout.raw]),Buffer.from(v,'utf16le'),Buffer.from(v.trimEnd())])expect(()=>compactOuterCapture(mutate(b))).toThrow();
+  const scope=raw(Buffer.from(c.scope.raw.toString().replace('"candidateOnly":true','"candidateOnly":false,"candidateOnly":true')));
+  expect(()=>compactOuterCapture({...c,scope})).toThrow();
+ });
  it('rejects actual pin mismatch, nonempty stderr, and incomplete raw records',()=>{
   const f=fixture(),c=f.pack();expect(()=>compactOuterCapture({...c,outer:{...c.outer,pin:{...c.outer.pin,sha256:H('wrong')}}})).toThrow();
   expect(()=>compactOuterCapture({...c,stderr:raw(Buffer.from('invented stderr'))})).toThrow();

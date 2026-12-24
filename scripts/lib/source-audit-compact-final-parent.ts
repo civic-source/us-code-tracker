@@ -7,6 +7,7 @@ import {open,lstat,realpath,unlink,statfs} from 'node:fs/promises';
 import {join,dirname,basename,isAbsolute,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {auditJson,auditSha,type AuditWriter} from './source-audit-io.js';
+import {assertIssuedActualCompactAdmission,verifyActualCompactPreOwner,type IssuedActualCompactAdmission} from './source-audit-compact-actual-admission.js';
 import type {AuditInventory} from './source-audit-input.js';
 import type {AuditSourceInventory} from './source-audit-oracle.js';
 import type {AuditRecipe} from './source-audit-recipe.js';
@@ -77,8 +78,21 @@ async function publishIndex<T>(writer:AuditWriter,raw:Buffer,verify:()=>Promise<
  * Python readback/retirement and external parent process ownership.
  */
 export async function finishCompactTitleReport(writer:AuditWriter,c:Config){
-  need(c.recipe.reportProfile===COMPACT_PROFILE&&c.recipe.titleWitnessProfile==='prepared-source-compact-title/v1'&&c.recipe.acceptedGitReadProfile==='git-object-batch/v1'&&c.source.schemaVersion==='usct.retained-source-inventory/v2');
+  // Preserve the existing independent invented root boundary.
   const root=writer.root;need(isAbsolute(root)&&resolve(root)===root&&/^invented-compact-title-probe-[A-Za-z0-9_-]+$/.test(basename(dirname(root)))&&await realpath(root)===root&&c.retained.path===join(root,'input.xml'));
+  return finishValidatedCompactTitleReport(writer,c);
+}
+export async function finishActualCompactTitleReport(writer:AuditWriter,c:Config,admission:IssuedActualCompactAdmission){
+  // Independent actual final gate, not a boolean or arbitrary path switch.
+  assertIssuedActualCompactAdmission(admission);
+  const root=writer.root;
+  need(root===admission.outputDirectory&&dirname(root)===admission.stageRoot&&isAbsolute(root)&&resolve(root)===root&&await realpath(root)===root&&c.retained.path===join(root,'input.xml'));
+  verifyActualCompactPreOwner(admission,c.source,c.recipe,c.acceptedInventory.paths,admission.options);
+  return finishValidatedCompactTitleReport(writer,c);
+}
+async function finishValidatedCompactTitleReport(writer:AuditWriter,c:Config){
+  need(c.recipe.reportProfile===COMPACT_PROFILE&&c.recipe.titleWitnessProfile==='prepared-source-compact-title/v1'&&c.recipe.acceptedGitReadProfile==='git-object-batch/v1'&&c.source.schemaVersion==='usct.retained-source-inventory/v2');
+  const root=writer.root;
   const canonical=c.sourceInventory.records.filter(r=>r.identityState==='canonical_single');
   need(c.verified.length===Math.ceil(canonical.length/100)&&c.verified.length>0&&c.verified.length<=256);
   const sourceRaw=Buffer.from(auditJson(c.source)),recipeRaw=Buffer.from(auditJson(c.recipe)),acceptedRaw=Buffer.from(auditJson(c.acceptedInventory));
