@@ -1,13 +1,17 @@
-import { extractArchiveMember } from './olrc-archive-member.js';
+import { extractArchiveMember, extractVerifiedSelectedArchiveMember } from './olrc-archive-member.js';
 import { auditCommand } from './source-audit-process.js';
 import { readAuditInput, auditSha } from './source-audit-io.js';
 import { normalizeUscTitle } from '@civic-source/shared';
 
-export interface AuditInventory {
-  schemaVersion: 'usct.retained-source-inventory/v1'; title: string; releaseLabel: string;
+interface AuditInventoryBase {
+  title: string; releaseLabel: string;
   archive: { url: string; sha256: string; byteLength: number };
   member: { name: string; sha256: string; byteLength: number };
 }
+export type AuditInventory = (AuditInventoryBase & { schemaVersion: 'usct.retained-source-inventory/v1' })
+  | (AuditInventoryBase & { schemaVersion: 'usct.retained-source-inventory/v2';
+    listing: { url: string; sha256: string; byteLength: number };
+    selection: { archiveEntries: number; memberCrc32: string } });
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function pin(value: unknown): value is Record<string, unknown> & { sha256: string; byteLength: number } {
@@ -38,9 +42,55 @@ function memberPin(value: unknown, title: string): AuditInventory['member'] {
   return { name: value.name, sha256: value.sha256, byteLength: value.byteLength };
 }
 
+function exactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+/** Explicit current-listing aggregate lane. Metadata pins are independently supplied;
+ * neither the URL nor the matching bytes prove publisher acquisition authority here. */
+function aggregateInventory(value: Record<string, unknown>): AuditInventory {
+  if (!exactKeys(value, ['schemaVersion', 'title', 'releaseLabel', 'archive', 'member', 'listing', 'selection'])
+    || typeof value.title !== 'string' || !/^(?:[1-9]|[1-4][0-9]|5[0-24])$/.test(value.title)
+    || typeof value.releaseLabel !== 'string') throw new Error('Invalid aggregate audit inventory');
+  const edition = /^PL ([1-9]\d{0,2})-([1-9]\d{0,4})((?:not[1-9]\d{0,4})*)$/.exec(value.releaseLabel);
+  if (!edition) throw new Error('Invalid aggregate audit edition');
+  const exclusions = edition[3]!.split('not').slice(1).map(Number);
+  if (exclusions.some((law, index) => law >= Number(edition[2]!) || (index > 0 && law <= exclusions[index - 1]!))) {
+    throw new Error('Invalid aggregate audit edition exclusions');
+  }
+  const { archive, member, listing, selection } = value;
+  if (!pin(archive) || !exactKeys(archive, ['url', 'sha256', 'byteLength']) ||
+      archive.url !== `https://uscode.house.gov/download/releasepoints/us/pl/${edition[1]}/${edition[2]}${edition[3]}/xml_uscAll@${edition[1]}-${edition[2]}${edition[3]}.zip`) {
+    throw new Error('Invalid aggregate audit archive pin or provenance URL');
+  }
+  if (!pin(member) || !exactKeys(member, ['name', 'sha256', 'byteLength']) ||
+      member.name !== `usc${value.title.padStart(2, '0')}.xml`) throw new Error('Invalid selected regular audit member');
+  if (!pin(listing) || !exactKeys(listing, ['url', 'sha256', 'byteLength']) ||
+      listing.url !== 'https://uscode.house.gov/download.html' || listing.byteLength > 1024 ** 2) {
+    throw new Error('Invalid aggregate current-listing pin');
+  }
+  if (!object(selection) || !exactKeys(selection, ['archiveEntries', 'memberCrc32']) ||
+      typeof selection.archiveEntries !== 'number' || !Number.isSafeInteger(selection.archiveEntries) ||
+      selection.archiveEntries < 2 || selection.archiveEntries > 64 ||
+      typeof selection.memberCrc32 !== 'string' || !/^[0-9a-f]{8}$/.test(selection.memberCrc32)) {
+    throw new Error('Invalid aggregate member selection pins');
+  }
+  return { schemaVersion: 'usct.retained-source-inventory/v2', title: value.title, releaseLabel: value.releaseLabel,
+    archive: { url: archive.url, sha256: archive.sha256, byteLength: archive.byteLength },
+    member: { name: member.name, sha256: member.sha256, byteLength: member.byteLength },
+    listing: { url: listing.url, sha256: listing.sha256, byteLength: listing.byteLength },
+    selection: { archiveEntries: selection.archiveEntries, memberCrc32: selection.memberCrc32 } };
+}
+
 export async function auditInventory(path: string): Promise<AuditInventory> {
-  const value: unknown = JSON.parse((await readAuditInput(path, 64 * 1024)).toString('utf8'));
+  const raw = (await readAuditInput(path, 64 * 1024)).toString('utf8');
+  const value: unknown = JSON.parse(raw);
   if (!object(value)) throw new Error('Invalid retained source inventory');
+  if (value.schemaVersion === 'usct.retained-source-inventory/v2') {
+    const compact = JSON.stringify(value);
+    if (raw !== compact && raw !== compact + '\n') throw new Error('Aggregate audit inventory must use compact unique JSON');
+    return aggregateInventory(value);
+  }
   const identity = coordinates(value);
   const member = memberPin(value.member, identity.title);
   return { schemaVersion: 'usct.retained-source-inventory/v1', ...identity,
@@ -48,6 +98,15 @@ export async function auditInventory(path: string): Promise<AuditInventory> {
 }
 
 export async function auditSource(archive: string, inventory: AuditInventory): Promise<Buffer> {
+  if (inventory.schemaVersion === 'usct.retained-source-inventory/v2') {
+    // First verify bounded supported compression and authenticate exact pins;
+    // then materialize the same independently rechecked ZIP/member. No
+    // repacked archive or duplicate full aggregate buffer in the parent.
+    const result = await extractVerifiedSelectedArchiveMember({ archivePath: archive, archivePin: inventory.archive,
+      memberPin: inventory.member, selection: inventory.selection });
+    if (!result.ok) throw result.error;
+    return result.value;
+  }
   const bytes = await readAuditInput(archive, 128 * 1024 ** 2);
   if (bytes.length !== inventory.archive.byteLength || auditSha(bytes) !== inventory.archive.sha256) throw new Error('Pinned archive identity mismatch');
   const result = await extractArchiveMember({ archivePath: archive, archivePin: inventory.archive, memberPin: inventory.member });

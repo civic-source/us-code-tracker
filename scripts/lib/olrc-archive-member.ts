@@ -42,3 +42,37 @@ export async function extractArchiveMember(options: ArchiveMemberOptions): Promi
     return ok(stdout);
   } catch (error: unknown) { return err(error instanceof Error ? error : new Error(String(error))); }
 }
+
+/** Opt-in safe selected materialization. Both passes authenticate the same
+ * immutable archive/member pins; the existing streaming verifier refuses
+ * compression methods whose expansion read bounds cannot be guaranteed.
+ * Legacy callers of extractArchiveMember remain byte-for-byte unchanged. */
+export async function extractVerifiedSelectedArchiveMember(options: ArchiveMemberPins & {
+  selection: { archiveEntries: number; memberCrc32: string };
+}): Promise<Result<Buffer>> {
+  try {
+    const snapshot = { archivePath: options.archivePath, archivePin: { ...options.archivePin },
+      memberPin: { ...options.memberPin }, selection: { ...options.selection } };
+    const { archivePath, archivePin, memberPin, selection } = snapshot;
+    if (!/^usc\d+[A-Za-z]?\.xml$/.test(memberPin.name) ||
+      ![archivePin, memberPin].every(pin => /^[a-f0-9]{64}$/.test(pin.sha256) &&
+        Number.isSafeInteger(pin.byteLength) && pin.byteLength > 0 && pin.byteLength <= 128 * 1024 ** 2) ||
+      !Number.isSafeInteger(selection.archiveEntries) || selection.archiveEntries < 2 || selection.archiveEntries > 64 ||
+      typeof selection.memberCrc32 !== 'string' || !/^[0-9a-f]{8}$/.test(selection.memberCrc32)) {
+      throw new Error('Invalid selected archive verification pins');
+    }
+    const { stdout } = await exec('python3', [helper, '--archive', archivePath,
+      '--archive-sha256', archivePin.sha256, '--archive-bytes', String(archivePin.byteLength),
+      '--member-sha256', memberPin.sha256, '--member-bytes', String(memberPin.byteLength),
+      '--member-name', memberPin.name, '--archive-entries', String(selection.archiveEntries),
+      '--member-crc32', selection.memberCrc32, '--verify-only'],
+    { encoding: 'buffer', maxBuffer: 8192, timeout: 30_000 });
+    // The signed verifier emits sorted compact JSON + LF; refuse any partial,
+    // mismatched or extended receipt before the materializing invocation.
+    const expected = { archive: { bytes: archivePin.byteLength, entries: selection.archiveEntries, sha256: archivePin.sha256 },
+      member: { bytes: memberPin.byteLength, crc32: selection.memberCrc32, name: memberPin.name, sha256: memberPin.sha256 },
+      releaseEligible: false, schema: 'usct.olrc-selected-member-transport/v1' };
+    if (!stdout.equals(Buffer.from(JSON.stringify(expected) + '\n', 'utf8'))) throw new Error('Selected archive verification receipt differs');
+    return await extractArchiveMember(snapshot);
+  } catch (error: unknown) { return err(error instanceof Error ? error : new Error(String(error))); }
+}

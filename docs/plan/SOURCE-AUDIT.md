@@ -26,6 +26,40 @@ Use the ORIGINAL independently acquired ZIP, not a derived test envelope. The in
 
 Archive/member digests establish byte identity, not acquisition authenticity by themselves. Keep the acquisition record and [durable archive recovery instructions](../../data/olrc-history-pilot/README.md) alongside the inventory. The output deliberately leaves `publisherAcquisitionVerified` false. Accepted reads disable replacement refs, optional Git locks and promisor lazy fetching; a missing local object fails offline. Git must support these [read controls](https://git-scm.com/docs/git#Documentation/git.txt---no-replace-objects). The extractor admits exactly the declared single safe XML member, verifies original compressed and member bytes, and rejects unexpected/duplicate names, encryption, linked/special transport and oversized input. The legacy extractor default remains `usc18.xml`; an explicitly pinned member name can represent another canonical title. Other titles are not qualified merely because this adapter can name their files.
 
+### Opt-in current aggregate input
+
+The same command also accepts `usct.retained-source-inventory/v2` for a
+separately reviewed **regular-title** member of the original current-listing
+aggregate ZIP. The existing V1 individual ZIP lane is unchanged. Use compact
+JSON (optionally one final LF), exact title/member name, and the independently
+measured original archive and member byte lengths and SHA-256 values. Add:
+
+- `listing`: exact publisher current listing URL
+  `https://uscode.house.gov/download.html`, byteLength and SHA-256.
+- `selection`: exact central-directory `archiveEntries` and
+  `memberCrc32` (eight lowercase hex characters).
+- `archive.url`: exact publisher aggregate release URL, for example
+  `https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip`
+  for release label `PL 119-162not155`.
+
+Before selected materialization, the signed streaming verifier checks exact
+outer ZIP and selected member width, hash, entry count, CRC and EOF, and
+rejects compression methods without bounded expansion. The selected
+materializer revalidates the same immutable pins. This costs one extra
+aggregate SHA-256 and selected-member decompression pass; no per-title
+repack or second full aggregate buffer in the parent is needed. Listing metadata is an external provenance pin,
+not an independently verified publisher acquisition in this audit; the report
+continues to say `publisherAcquisitionVerified: false`. Appendix and reserved
+title geometry are not admitted to this regular-title lane. Use the existing
+source policy and independently reviewed scope; a valid-looking V2 manifest
+does not authorize an acquisition, replay, data change or release.
+
+A newer source edition compared with older accepted data can produce an
+`accepted_release_mismatch` even when its independent renderer-fragment
+witness passes. Keep that distinction; it is not an accepted correction or
+claim of legislative effectivity. The separate current candidate witness
+remains useful for diagnostic baseline triage.
+
 Both archive and full member are capped at 128MiB. Inventory uncompressed member sizes before extending the cohort. A larger title needs separately specified streaming support; this command does not raise the cap or replace the full publisher member with partial XML. Unknown namespaces, publisher/title mismatches, DTD/entities and unsupported encodings refuse.
 
 ## Scoped run and full inventory
