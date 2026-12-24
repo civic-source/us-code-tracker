@@ -244,10 +244,13 @@ def main() -> int:
     parser.add_argument("--aggregate-editorial", action="store_true")
     parser.add_argument("--aggregate-footnotes", action="store_true")
     parser.add_argument("--aggregate-notes-tables",action="store_true")
+    parser.add_argument("--unqualified-notes-fallback",action="store_true")
     parser.add_argument("--title")
     parser.add_argument("--release")
     args = parser.parse_args()
     try:
+        if args.unqualified_notes_fallback and not (args.inventory and args.aggregate_footnotes and args.aggregate_notes_tables):
+            raise ValueError("Unqualified Notes fallback is inventory-only aggregate")
         require_regular(args.xml)
         source = prepare_source(args.xml, args.expected_source_sha256)
         if args.inventory:
@@ -262,6 +265,9 @@ def main() -> int:
             if args.aggregate_footnotes and args.aggregate_notes_tables:
                 inventory_operative_blanks(source,result)
                 inventory_deep_items(source,result)
+            if args.unqualified_notes_fallback:
+                from uslm_fidelity_unqualified_notes_table_role import inventory_unqualified_notes_roles
+                inventory_unqualified_notes_roles(source,result)
         else:
             result = batch_checks(source, args.manifest, args.aggregate_editorial, args.aggregate_footnotes,args.aggregate_notes_tables)
         raw = json.dumps(result, ensure_ascii=False, sort_keys=True)

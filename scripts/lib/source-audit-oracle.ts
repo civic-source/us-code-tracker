@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditInventory } from './source-audit-input.js';
+import { auditUnqualifiedNotesRole,type UnqualifiedNotesTableRole } from './source-audit-unqualified-notes-table-lane.js';
 import { validateDeepItemPlan, type DeepItemPlan } from './source-audit-deep-items.js';
 import { auditOperativeBlankScope, type OperativeBlankScope } from './source-audit-operative-blanks.js';
 import { auditNotesTable } from './source-audit-table-plan.js';
@@ -11,7 +12,7 @@ import { auditJson, auditSha, type AuditWriter } from './source-audit-io.js';
 
 export interface AuditSourceRecord {
   index: number; identifier: string | null; section: string | null; chapter: string | null;
-  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan; nativeSubdivision?: true; operativeBlank?: OperativeBlankScope; deepItems?: DeepItemPlan;
+  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan; nativeSubdivision?: true; operativeBlank?: OperativeBlankScope; deepItems?: DeepItemPlan; unqualifiedNotesTableRole?: UnqualifiedNotesTableRole;
 }
 export interface AuditSourceInventory {
   schemaVersion: string; source_xml_sha256: string; title: string; releaseLabel: string;
@@ -30,7 +31,7 @@ function canonicalSourceMapping(value: Record<string, unknown>, title: string): 
     && value.path === `statutes/title-${title}/chapter-${value.chapter}/section-${value.section}.md`;
 }
 
-function sourceRecord(value: unknown, index: number, title: string, aggregate: boolean): AuditSourceRecord {
+function sourceRecord(value: unknown, index: number, title: string, aggregate: boolean, unqualifiedNotesFallback=false): AuditSourceRecord {
   if (!object(value) || value.index !== index || typeof value.identityState !== 'string' || typeof value.locator !== 'string') {
     throw new Error('Malformed source inventory record');
   }
@@ -59,6 +60,10 @@ function sourceRecord(value: unknown, index: number, title: string, aggregate: b
         ['footnote','notesTables','nativeSubdivision'].some(key=>Object.hasOwn(value,key))) throw new Error('Operative blank outside exclusive canonical aggregate owner');
     auditOperativeBlankScope(value.operativeBlank, value.identifier);
   }
+  if(Object.hasOwn(value,'unqualifiedNotesTableRole')) {
+    if(!aggregate||!unqualifiedNotesFallback||value.identityState!=='canonical_single'||typeof value.identifier!=='string'||Object.keys(value).length!==8||!['index','identifier','section','identityState','chapter','path','locator','unqualifiedNotesTableRole'].every(k=>Object.hasOwn(value,k)))throw new Error('Unqualified Notes role outside exclusive native scope');
+    auditUnqualifiedNotesRole(value.unqualifiedNotesTableRole,value.identifier);
+  }
   return value as unknown as AuditSourceRecord;
 }
 
@@ -84,17 +89,17 @@ function sourceInventoryEnvelope(value: unknown, source: AuditInventory): assert
   if (!inventoryCountClosure(value)) throw new Error('Source inventory count closure mismatch');
 }
 
-export async function auditSourceInventory(writer: AuditWriter, source: AuditInventory): Promise<AuditSourceInventory> {
+export async function auditSourceInventory(writer: AuditWriter, source: AuditInventory,unqualifiedNotesFallback=false): Promise<AuditSourceInventory> {
   const run = await auditCommand('python3', ['-B', helper, '--xml', join(writer.root, 'input.xml'),
     '--expected-source-sha256', source.member.sha256, '--inventory', '--title', source.title, '--release', source.releaseLabel,
-    ...(source.schemaVersion === 'usct.retained-source-inventory/v2' ? ['--aggregate-footnotes', '--aggregate-notes-tables'] : [])],
+    ...(source.schemaVersion === 'usct.retained-source-inventory/v2' ? ['--aggregate-footnotes', '--aggregate-notes-tables'] : []), ...(unqualifiedNotesFallback?['--unqualified-notes-fallback']:[])],
   { maxBuffer: 32 * 1024 ** 2 });
   await writer.write('inventory.stdout.json', run.stdout);
   await writer.write('inventory.stderr.txt', run.stderr);
   if (run.code !== 0) throw new Error('Full-source inventory failed; retained its diagnostics');
   const value: unknown = JSON.parse(run.stdout.toString('utf8'));
   sourceInventoryEnvelope(value, source);
-  const records = value.records.map((item, index) => sourceRecord(item, index, source.title, source.schemaVersion === 'usct.retained-source-inventory/v2'));
+  const records = value.records.map((item, index) => sourceRecord(item, index, source.title, source.schemaVersion === 'usct.retained-source-inventory/v2',unqualifiedNotesFallback));
   return { ...value, records } as unknown as AuditSourceInventory;
 }
 
