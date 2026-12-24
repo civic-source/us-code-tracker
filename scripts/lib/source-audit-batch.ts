@@ -6,7 +6,7 @@ import type { AuditInventory } from './source-audit-input.js';
 import { acceptedAuditBytes } from './source-audit-input.js';
 import { auditCommand } from './source-audit-process.js';
 import { auditClock, auditJson, auditPhaseMetrics, auditSha, readAuditInput, type AuditPhaseMetrics, type AuditWriter } from './source-audit-io.js';
-import { auditBody, auditDifference, auditRendered } from './source-audit-record.js';
+import { auditBody, auditDifference, auditRendered, type ObservedAuditHtmlPin } from './source-audit-record.js';
 import { UNQUALIFIED_NOTES_FALLBACK_PROFILE } from './source-audit-unqualified-notes-table-lane.js';
 import { literalBracketOwnerEligible,LITERAL_BRACKET_PROJECTION_PROFILE } from './source-audit-literal-brackets.js';
 import { auditBatchWitnesses, compactAuditWitness, type AuditCheck, type AuditSourceRecord, type AuditWitness } from './source-audit-oracle.js';
@@ -225,7 +225,7 @@ async function stage(writer: AuditWriter, context: BatchContext, inputs: RecordI
   return candidate;
 }
 
-async function renderRecord(writer: AuditWriter, context: BatchContext, input: RecordInput, candidate: SourceCorrectionCandidate, metrics: AuditPhaseMetrics) {
+async function renderRecord(writer: AuditWriter, context: BatchContext, input: RecordInput, candidate: SourceCorrectionCandidate, metrics: AuditPhaseMetrics, observeHtml?: (pin:ObservedAuditHtmlPin)=>void) {
   const { sourceRecord, old, stagingKey } = input;
   const path = sourceRecord.path!;
   const section = sourceRecord.section!;
@@ -252,9 +252,9 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
   const checks: AuditCheck[] = [{ id: `${section}-candidate`, identity: sourceRecord.identifier!,
     html: `records/${section}-candidate.html`, htmlSha256: await auditRendered(writer, `records/${section}-candidate.html`, current,
       sourceRecord.footnote ? { scope: sourceRecord.footnote, edition: context.source.releaseLabel, sourceSha: context.source.member.sha256 } : undefined,
-      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes,...(context.recipe.candidateTableTypography ? {typography:context.recipe.candidateTableTypography} : {})}:undefined, timing, ordinaryTypography) }];
+      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes,...(context.recipe.candidateTableTypography ? {typography:context.recipe.candidateTableTypography} : {})}:undefined, timing, ordinaryTypography, observeHtml) }];
   if (old !== null) checks.push({ id: `${section}-stored`, identity: sourceRecord.identifier!,
-    html: `records/${section}-stored.html`, htmlSha256: await auditRendered(writer, `records/${section}-stored.html`, old, undefined, undefined, {metrics,section,lane:'stored'}) });
+    html: `records/${section}-stored.html`, htmlSha256: await auditRendered(writer, `records/${section}-stored.html`, old, undefined, undefined, {metrics,section,lane:'stored'}, undefined, observeHtml) });
   const label = old?.toString('utf8').match(/^current_through: (.+)$/m)?.[1];
   const acceptedReleaseMatches = old === null || label === context.source.releaseLabel || label === JSON.stringify(context.source.releaseLabel);
   const identityPaths = context.acceptedPaths.filter(path => path.endsWith(`/section-${section}.md`));
@@ -274,26 +274,81 @@ function classification(state: { operationallyComplete: boolean; acceptedPathMat
   return state.missingStored ? 'new_source_record_fragment_pass' : 'stored_failure_current_fragment_pass';
 }
 
-async function prepareAuditBatch(writer: AuditWriter, context: BatchContext, metrics: AuditPhaseMetrics) {
+export type CompactHtmlIntent = {section:string;candidateEmitted:boolean;acceptedPresent:boolean};
+export type CompactHtmlPack = {indexBytes:number;indexSha256:string;archiveBytes:number;rawBytes:number;entries:number;releaseAuthority:false;retirementAuthorized:false};
+/** Parent supplies the explicit observed-pin adapter in a separately reviewed
+ * private profile. This seam does not issue a receipt, perform independent
+ * transport verification or retire files. Loose default remains unchanged.
+ */
+export interface CompactHtmlWindow {
+  packedRoot:string;
+  write(path:string,raw:Buffer):Promise<ObservedAuditHtmlPin>;
+  pack(pins:ObservedAuditHtmlPin[]):Promise<CompactHtmlPack>;
+  retire(raw:Buffer,sha256:string):Promise<{retiredScratchLeaves:number;indexSha256:string;releaseAuthority:false}>;
+  close():Promise<void>;
+}
+export type CompactHtmlFactory=(rows:CompactHtmlIntent[])=>Promise<CompactHtmlWindow>;
+type CompactHtmlPrepared={window:CompactHtmlWindow;receipt:CompactHtmlPack;observedPins:ObservedAuditHtmlPin[]};
+const sameHtmlPin=(a:ObservedAuditHtmlPin,b:ObservedAuditHtmlPin)=>a.path===b.path&&a.byteLength===b.byteLength&&a.sha256===b.sha256;
+
+async function prepareAuditBatch(writer: AuditWriter, context: BatchContext, metrics: AuditPhaseMetrics, compactFactory?:CompactHtmlFactory) {
   const inputs = await recordInputs(context, metrics);
   const stageAt = auditClock();
   const candidate = await stage(writer, context, inputs);
   metrics.mark('stage', stageAt);
-  const rendered = [];
-  const producerHeld = [];
-  for (const input of inputs) {
-    const hold = candidate.heldSections?.find(item => item.section === input.sourceRecord.section);
-    if (hold) {
-      // A known absent/ambiguous producer owner is a complete, non-passing
-      // diagnostic accounting row. No candidate/stored witness is invented.
-      producerHeld.push({ ...input.sourceRecord, stagingKey: input.stagingKey, classification: 'producer_held',
-        producerHoldReason: hold.reason, operationallyComplete: true, candidatePass: false, storedPass: false,
-        candidatePath: null, candidateSha256: null, candidateWitness: null, storedWitness: null,
-        storedSha256: input.old === null ? null : auditSha(input.old), storedComparison: 'not-examined-producer-held' });
-    } else rendered.push(await renderRecord(writer, context, input, candidate, metrics));
-  }
-  const checks = rendered.flatMap(item => item.checks);
-  return { rendered, producerHeld, candidate, checks, context, metrics };
+  let compactWindow:CompactHtmlWindow|undefined;
+  const renderPins:ObservedAuditHtmlPin[]=[],capturedPins:ObservedAuditHtmlPin[]=[];
+  let renderWriter=writer;
+  try {
+    if(compactFactory){
+      if(inputs.some(input=>input.cached))throw new Error('Compact HTML excludes resumed candidate data');
+      const intent=inputs.map(({sourceRecord,old})=>{
+        const section=sourceRecord.section!;
+        const emitted=candidate.files.filter(f=>f.section===section&&f.path===sourceRecord.path);
+        const held=candidate.heldSections?.filter(f=>f.section===section)??[];
+        if(emitted.length+held.length!==1)throw new Error('Compact HTML intent differs from exact producer manifest');
+        return {section,candidateEmitted:emitted.length===1,acceptedPresent:old!==null};
+      });
+      if(intent.some(r=>r.candidateEmitted)){
+        compactWindow=await compactFactory(intent);
+        const capture=compactWindow;
+        // Only auditRendered receives this proxy; producer evidence and
+        // independent plans still use the exact existing writer and paths.
+        renderWriter={...writer,async write(path,bytes){
+          const raw=typeof bytes==='string'?Buffer.from(bytes):bytes;
+          if(!/^records\/[0-9]+[A-Za-z]*-(?:candidate|stored)\.html$/.test(path)||raw.length>16*1024**2)throw new Error('Compact HTML write outside planned lane');
+          await writer.reserve(raw.length);
+          const observed=await capture.write(path,raw);
+          if(!sameHtmlPin(observed,{path,byteLength:raw.length,sha256:auditSha(raw)}))throw new Error('Compact HTML capture differs from emitted bytes');
+          capturedPins.push(observed);
+        }};
+      }
+    }
+    const rendered = [];
+    const producerHeld = [];
+    for (const input of inputs) {
+      const hold = candidate.heldSections?.find(item => item.section === input.sourceRecord.section);
+      if (hold) {
+        // A known absent/ambiguous producer owner is a complete, non-passing
+        // diagnostic accounting row. No candidate/stored witness is invented.
+        producerHeld.push({ ...input.sourceRecord, stagingKey: input.stagingKey, classification: 'producer_held',
+          producerHoldReason: hold.reason, operationallyComplete: true, candidatePass: false, storedPass: false,
+          candidatePath: null, candidateSha256: null, candidateWitness: null, storedWitness: null,
+          storedSha256: input.old === null ? null : auditSha(input.old), storedComparison: 'not-examined-producer-held' });
+      } else rendered.push(await renderRecord(renderWriter, context, input, candidate, metrics, compactWindow?pin=>renderPins.push(pin):undefined));
+    }
+
+    const checks = rendered.flatMap(item => item.checks);
+    let compactHtml:CompactHtmlPrepared|undefined;
+    if(compactWindow){
+      if(checks.length!==capturedPins.length||checks.length!==renderPins.length||
+          checks.some((c,i)=>c.html!==renderPins[i]?.path||c.htmlSha256!==renderPins[i]?.sha256||!sameHtmlPin(renderPins[i]!,capturedPins[i]!)))throw new Error('Compact HTML render/check/transport pins differ');
+      const receipt=await compactWindow.pack(renderPins);
+      if(receipt.entries!==checks.length||receipt.rawBytes!==renderPins.reduce((n,p)=>n+p.byteLength,0)||receipt.releaseAuthority!==false||receipt.retirementAuthorized!==false)throw new Error('Compact HTML pack receipt differs');
+      compactHtml={window:compactWindow,receipt,observedPins:renderPins};
+    }
+    return { rendered, producerHeld, candidate, checks, context, metrics,...(compactHtml?{compactHtml}:{}) };
+  } catch(error:unknown){await compactWindow?.close();throw error;}
 }
 
 export type PreparedAuditBatch = Awaited<ReturnType<typeof prepareAuditBatch>>;
@@ -328,6 +383,18 @@ async function runAuditBatch(writer:AuditWriter,context:BatchContext,metrics:Aud
 export async function prepareTitleAuditBatch(writer:AuditWriter,context:BatchContext):Promise<PreparedAuditBatch> {
   const metrics=auditPhaseMetrics(context.name,context.options.acceptedGitBatch);
   try{return await prepareAuditBatch(writer,context,metrics);}
+  catch(error:unknown){try{await metrics.write(writer,false);}catch{/* preserve primary failure */}throw error;}
+}
+
+/** Explicit cold private compact seam. No existing caller and no public CLI
+ * enablement until compact logical final transport and owned verifier join.
+ */
+export async function prepareCompactTitleAuditBatch(writer:AuditWriter,context:BatchContext,factory:CompactHtmlFactory):Promise<PreparedAuditBatch> {
+  const o=context.options;
+  if(o.all!==true||o.titleProducer!==true||o.parseOnceTitleWitness!==true||o.shardedReport!==true||o.acceptedGitBatch!==true||
+      !o.streamArchiveStamp||o.resumeFrom!==undefined||o.resumeSha256!==undefined||o.sections!==undefined||o.unqualifiedNotesFallback!==undefined||o.literalSourceBrackets!==undefined||context.source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Compact HTML outside cold private large-title scope');
+  const metrics=auditPhaseMetrics(context.name,o.acceptedGitBatch);
+  try{return await prepareAuditBatch(writer,context,metrics,factory);}
   catch(error:unknown){try{await metrics.write(writer,false);}catch{/* preserve primary failure */}throw error;}
 }
 

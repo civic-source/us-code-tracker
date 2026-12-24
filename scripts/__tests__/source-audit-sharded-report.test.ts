@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {auditJson,auditSha} from '../lib/source-audit-io.js';
 import type {AuditSourceRecord} from '../lib/source-audit-oracle.js';
-import {canonicalReportShard,identityReportShard,transportReportShards,composeShardedIndex,verifyShardedIndex,verifyShardedReportDirectory,shardedOperationalRoster,validateShardedGitWindowMetric,type ShardedHeader,type Shard} from '../lib/source-audit-sharded-report.js';
+import {canonicalReportShard,identityReportShard,transportReportShards,composeShardedIndex,verifyShardedIndex,composeCompactShardedIndex,verifyCompactShardedIndex,verifyShardedReportDirectory,shardedOperationalRoster,validateShardedGitWindowMetric,type ShardedHeader,type CompactShardedHeader,type Shard} from '../lib/source-audit-sharded-report.js';
 
 const H=(s:string)=>auditSha(s);
 const pin=(s:string)=>({sha256:H(s),byteLength:Buffer.byteLength(s)});
@@ -194,6 +194,62 @@ it('joins explicit streaming and parse-once canonical companions and pinned oper
   const gitRaw=await composeShardedIndex(gitHeader,roster,ds(gitShards),gitTransport,read(gitShards),gitRead,gitBudget);
   await verifyShardedIndex(gitRaw,auditSha(gitRaw),gitHeader,roster,gitTransport,read(gitShards),gitRead,gitBudget);
   expect(JSON.parse(gitRaw.toString()).header.acceptedGitReadProfile).toBe('git-object-batch/v1');
+  // Explicit compact semantic profile uses the exact same invented logical
+  // owner/witness packets, not V2's physical directory assertion.
+  const compactFiles=['scripts/lib/source-audit-compact-evidence.mjs','scripts/lib/source-audit-compact-window.mjs','scripts/lib/source-audit-compact-verify.ts','scripts/lib/source-audit-compact-logical-transport.mjs','scripts/python/private_audit_compact_evidence.py','scripts/python/private_audit_compact_window_reader.py','scripts/python/private_audit_compact_witness_window.py','scripts/python/private_audit_compact_title_windows.py','scripts/python/private_audit_compact_verify_window.py'];
+  const {sha256:_oldDigest,...gitBody}=gitRecipe;
+  const compactBody={...gitBody,titleWitnessProfile:'prepared-source-compact-title/v1',reportProfile:'sharded-title-compact-html/v3',files:Object.fromEntries(Object.entries({...gitBody.files,...Object.fromEntries(compactFiles.map(p=>[p,H('invented '+p)]))}).sort(([a],[b])=>a<b?-1:a>b?1:0))};
+  const compactRecipe={...compactBody,sha256:H(JSON.stringify(compactBody))};
+  const recipePin=addPayload('invented-compact-recipe',auditJson(compactRecipe));
+  for(const laneWidth of [undefined,16*1024**2,16*1024**2+1]){
+    const widerPath=JSON.parse(payload.get(windows[0]!.name+'-checks.json')!.toString()).checks[0].html as string;
+    const compactTransport=gitTransport.map(p=>laneWidth!==undefined&&p.path===widerPath?{...p,byteLength:laneWidth}:p);
+    const compactWindows=[],packs=[],companions:typeof transport=[],compactWitnessWindows=[];
+    for(const w of windows){
+      const name=w.name,packedRelative='compact-evidence/packed-'+name.slice(6);
+      const checks=JSON.parse(payload.get(name+'-checks.json')!.toString()).checks as {id:string;html:string}[];
+      const expected=checks.map(c=>{const p=compactTransport.find(r=>r.path===c.html)!;return {path:p.path,byteLength:p.byteLength,sha256:p.sha256};});
+      const hp=pin(auditJson({schema:'usct.private-title-witness-html-pins/v1',rows:checks.map((c,i)=>({id:c.id,html:c.html,bytes:expected[i]!.byteLength,sha256:expected[i]!.sha256}))}));
+      const hpIdx=compactTransport.findIndex(p=>p.path===name+'-witness-pins.json');
+      compactTransport[hpIdx]={...compactTransport[hpIdx]!,...hp};
+      compactWitnessWindows.push({...w,htmlPins:oldPin(hp)});
+      const index={path:packedRelative+'/evidence-index.json',byteLength:200,sha256:H('invented index '+name)};
+      const archive={path:packedRelative+'/evidence.gzframes',byteLength:300,sha256:H('invented archive '+name)};
+      const rawBytes=expected.reduce((n,r)=>n+r.byteLength,0);
+      const vp=addPayload(name+'-compact-html-verify-plan.json',auditJson({schema:'usct.private-compact-html-verify-plan/v1',batch:name,packedRelative,indexSha256:index.sha256,expected,archiveBytes:archive.byteLength,rawBytes,candidateOnly:true,releaseAuthority:false}));
+      const vr=addPayload(name+'-compact-html-verify-receipt.json',JSON.stringify({entries:expected.length,rawBytes,archiveBytes:archive.byteLength,indexSha256:index.sha256,releaseAuthority:false})+'\n');
+      const rt=addPayload(name+'-compact-html-retirement.json',auditJson({schema:'usct.private-compact-html-retirement/v1',batch:name,planSha256:vp.sha256,verificationSha256:vr.sha256,indexSha256:index.sha256,retiredScratchLeaves:expected.length,candidateOnly:true,releaseAuthority:false}));
+      companions.push(vp,vr,rt);
+      compactWindows.push({batch:name,packedRelative,indexSha256:index.sha256,indexBytes:index.byteLength,archiveBytes:archive.byteLength,rawBytes,planSha256:vp.sha256,verificationSha256:vr.sha256,retirementSha256:rt.sha256});
+      packs.push({batch:name,packedRelative,index,archive,expected,planSha256:vp.sha256,verificationSha256:vr.sha256,retirementSha256:rt.sha256});
+    }
+    const cp=addPayload('invented-compact-plan',auditJson({...JSON.parse(payload.get(plan.path)!.toString()),schema:'usct.private-audit-title-witness-plan/v3',compactProfile:'compact-html-window/v1',compactWindows,windows:compactWitnessWindows,maxOutputBytes:32*1024**2,compactScratchRelative:'compact-witness-scratch'}));
+    const cr=addPayload('invented-compact-receipt',JSON.stringify({schema:'usct.private-audit-title-witness-result/v2',planSha256:cp.sha256,sourceSha256:header.sourceSha256,windows:resultRows,exitCode:1,candidateOnly:true,releaseAuthority:false,compactProfile:'compact-html-window/v1',compactWindowsSha256:H(auditJson(compactWindows)),compactTransportOnly:true})+'\n');
+    const co=addPayload('invented-compact-op',auditJson({schema:'usct.private-title-witness-operation/v2',planSha256:cp.sha256,elapsedMs:1,exitCode:1,stdout:{bytes:0,sha256:H('')},stderr:{bytes:0,sha256:H('')},releaseAuthority:false,compactProfile:'compact-html-window/v1'}));
+    const ctr=compactTransport.map(p=>p.path==='audit-recipe.json'?{...recipePin,path:p.path}:p.path===plan.path?{...cp,path:p.path}:p.path===receipt.path?{...cr,path:p.path}:p);
+    const cm=addPayload('audit-compact-transport.json',auditJson({schema:'usct.private-compact-transport-manifest/v1',profile:'sharded-title-compact-html/v3',logicalTransportSha256:H(JSON.stringify(ctr)),packs,candidateOnly:true,releaseAuthority:false}));
+    const ch:CompactShardedHeader={...gitHeader,reportProfile:'sharded-title-compact-html/v3',titleWitnessProfile:'prepared-source-compact-title/v1',compactProfile:'compact-html-window/v1',compactTransportManifest:bare(cm),
+      recipeSha256:compactRecipe.sha256,recipeFileSha256:recipePin.sha256,titleWitnessOperation:bare(co),titleWitnessReceipt:bare(cr)};
+    const ca=[a,b,c,...transportReportShards(ctr)];
+    const cb={bytes:budget(ca,ctr).bytes+co.byteLength+materializationPin.byteLength+cm.byteLength+companions.reduce((n,p)=>n+p.byteLength,0)+packs.reduce((n,p)=>n+p.index.byteLength,0),
+      files:budget(ca,ctr).files+operational.length+companions.length+packs.length+1};
+    const compactRead=async(p:{path:string})=>p.path==='audit-recipe.json'?payload.get(recipePin.path)!:p.path===plan.path?payload.get(cp.path)!:p.path===receipt.path?payload.get(cr.path)!:p.path===op.path?payload.get(co.path)!:readStdout(p);
+    if(laneWidth!==undefined&&laneWidth>16*1024**2){
+      await expect(composeCompactShardedIndex(ch,roster,ds(ca),ctr,read(ca),compactRead,cb)).rejects.toThrow();
+      continue;
+    }
+    const compactIndex=await composeCompactShardedIndex(ch,roster,ds(ca),ctr,read(ca),compactRead,cb);
+    expect(JSON.parse(compactIndex.toString())).toMatchObject({schema:'usct.private-sharded-source-audit/v3',counts:JSON.parse(gitRaw.toString()).counts,releaseAuthority:false});
+    await verifyCompactShardedIndex(compactIndex,auditSha(compactIndex),ch,roster,ctr,read(ca),compactRead,cb);
+    await expect(composeShardedIndex(ch as unknown as ShardedHeader,roster,ds(ca),ctr,read(ca),compactRead,cb)).rejects.toThrow();
+    await expect(composeCompactShardedIndex({...ch,compactTransportManifest:{...ch.compactTransportManifest,sha256:H('wrong detached manifest')}},roster,ds(ca),ctr,read(ca),compactRead,cb)).rejects.toThrow();
+    await expect(composeCompactShardedIndex(ch,roster,ds(ca),ctr,read(ca),compactRead,{...cb,bytes:1})).rejects.toThrow();
+
+    const wrongManifest=JSON.parse(payload.get(cm.path)!.toString());
+    wrongManifest.packs[0].planSha256=wrongManifest.packs[1].planSha256;
+    const wrong=addPayload(cm.path,auditJson(wrongManifest));
+    await expect(composeCompactShardedIndex({...ch,compactTransportManifest:bare(wrong)},roster,ds(ca),ctr,read(ca),compactRead,cb)).rejects.toThrow();
+  }
   const crossedGit={...gitHeader};delete crossedGit.acceptedGitReadProfile;
   await expect(composeShardedIndex(crossedGit,roster,ds(gitShards),gitTransport,read(gitShards),gitRead,gitBudget)).rejects.toThrow();
   const withoutProfile={...h};delete withoutProfile.titleWitnessProfile;delete withoutProfile.titleWitnessOperation;delete withoutProfile.titleWitnessReceipt;

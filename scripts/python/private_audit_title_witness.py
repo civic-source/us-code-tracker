@@ -69,15 +69,21 @@ def read_pin(path,expected,cap,*,retain=True):
     finally:os.close(fd)
 
 
-def raw_plan(root,pin_sha):
+def raw_plan(root,pin_sha,compact=False):
     need(type(pin_sha) is str and HEX.fullmatch(pin_sha))
     path=root/PLAN;s=path.lstat();need(regular(s) and 0<s.st_size<=MAX_PLAN)
     raw,_=read_pin(path,{"bytes":s.st_size,"sha256":pin_sha},MAX_PLAN)
     plan=json.loads(raw)
     need((json.dumps(plan,ensure_ascii=False,indent=2)+"\n").encode()==raw)
-    need(exact(plan,("schema","source","rootIdentity","inventory","windows","maxOutputBytes")) and
-         plan["schema"]=="usct.private-audit-title-witness-plan/v2" and decimals(plan["rootIdentity"],5) and
-         type(plan["maxOutputBytes"]) is int and 0<plan["maxOutputBytes"]<=16*1024**3)
+    standard=("schema","source","rootIdentity","inventory","windows","maxOutputBytes")
+    if compact:
+        need(exact(plan,(*standard,"compactProfile","compactWindows","compactScratchRelative")) and
+             plan["schema"]=="usct.private-audit-title-witness-plan/v3" and
+             plan["compactProfile"]=="compact-html-window/v1" and plan["compactScratchRelative"]=="compact-witness-scratch" and
+             type(plan["compactWindows"]) is list and type(plan["windows"]) is list and len(plan["compactWindows"])==len(plan["windows"]))
+    else:
+        need(exact(plan,standard) and plan["schema"]=="usct.private-audit-title-witness-plan/v2")
+    need(decimals(plan["rootIdentity"],5) and type(plan["maxOutputBytes"]) is int and 0<plan["maxOutputBytes"]<=16*1024**3)
     src=plan["source"]
     need(exact(src,("bytes","sha256","stamp","title","edition")) and decimals(src["stamp"],9) and
          type(src["title"]) is str and re.fullmatch(r"(?:[1-9]|[1-4][0-9]|5[0-24])",src["title"]) and
@@ -142,17 +148,22 @@ def window_controls(root,plan):
     return result
 
 
-def run(root:Path,plan_sha:str):
+def run(root:Path,plan_sha:str,compact=False):
     need(root.is_absolute() and root.resolve(strict=True)==root)
     dfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
     sfd=None;outfd=None;terminal_id=None;terminal_complete=False
     try:
-        plan=raw_plan(root,plan_sha);src=plan["source"]
+        plan=raw_plan(root,plan_sha,compact);src=plan["source"]
         def check_root():
             s=os.fstat(dfd)
             need(stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode)==0o700 and s.st_uid==os.geteuid() and
                  identity(s)==identity(root.lstat())==plan["rootIdentity"] and root.resolve()==root)
         check_root();controls=window_controls(root,plan)
+        compact_windows=None;scratch=None
+        if compact:
+            from private_audit_compact_title_windows import compact_controls,run_compact_title_windows,verify_compact_windows_late
+            need(absent(root/"records") and absent(root/plan["compactScratchRelative"]))
+            compact_windows=compact_controls(root,controls,plan["compactWindows"],plan["windows"])
         source_path=root/"input.xml";sfd=os.open("input.xml",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=dfd)
         ss=os.fstat(sfd)
         def check_source():
@@ -161,8 +172,13 @@ def run(root:Path,plan_sha:str):
                  stamp(s)==stamp(ss)==stamp(source_path.lstat()) and [str(x) for x in stamp(s)]==src["stamp"])
         check_source()
         # No output or parser invocation until all window metadata preflight succeeds.
+        if compact:
+            scratch=root/plan["compactScratchRelative"];os.mkdir(scratch.name,mode=0o700,dir_fd=dfd)
+            scratch_id=identity(scratch.lstat())
         os.mkdir(OUT,mode=0o700,dir_fd=dfd);outfd=os.open(OUT,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dfd)
         out_id=identity(os.fstat(outfd))
+        if compact:os.fsync(dfd)
+        compact_result_stamps={}
         def check_output():
             s=os.fstat(outfd);need(stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode)==0o700 and s.st_uid==os.geteuid()
                  and identity(s)==identity((root/OUT).lstat())==out_id)
@@ -170,13 +186,21 @@ def run(root:Path,plan_sha:str):
         def write(name,raw):
             nonlocal terminal_id,written
             need(written+len(raw)<=plan["maxOutputBytes"])
-            check_root();check_output();fs=os.fstatvfs(outfd);need(fs.f_bavail*fs.f_frsize>=RESERVE+len(raw))
+            check_root();check_output()
+            if compact:check_source()
+            fs=os.fstatvfs(outfd);need(fs.f_bavail*fs.f_frsize>=RESERVE+len(raw))
             fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o400,dir_fd=outfd)
             if name=="receipt.json":terminal_id=identity(os.fstat(fd))
             with os.fdopen(fd,"wb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
             os.fsync(outfd)
-            data,_=read_pin(root/OUT/name,{"bytes":len(raw),"sha256":sha(raw)},MAX_BATCH)
-            need(data==raw);check_output();written+=len(raw)
+            result_pin={"bytes":len(raw),"sha256":sha(raw)}
+            data,result_stamp=read_pin(root/OUT/name,result_pin,MAX_BATCH)
+            need(data==raw);check_output()
+            if compact:
+                need(name not in compact_result_stamps)
+                compact_result_stamps[name]=(result_pin,result_stamp)
+            if compact:check_source()
+            written+=len(raw);return root/OUT/name
         source=prepare_source(Path(f"/proc/self/fd/{sfd}"),src["sha256"])
         check_source();check_root()
         # Compare independently parsed full source inventory base rows, not only
@@ -196,35 +220,59 @@ def run(root:Path,plan_sha:str):
              and len(pinned_inventory["records"])==len(actual_inventory["records"])
              and all(same_json({k:v for k,v in p.items() if k not in profile_keys},a)
                      for p,a in zip(pinned_inventory["records"],actual_inventory["records"])))
-        completed=[];codes=[];html_observations=[]
-        for name,manifest,manifest_stamp,rows in controls:
-            if manifest is None:
-                completed.append({"name":name,"checks":0,"exitCode":None,"bytes":0,"sha256":None});continue
-            need(stamp(manifest.lstat())==manifest_stamp)
-            seen={}
-            for id,relative,expected in rows:
-                _,file_stamp=read_pin(root/relative,expected,16*1024**2,retain=False);seen[id]=file_stamp
-                html_observations.append((relative,expected,file_stamp))
-            result=batch_checks(source,manifest,True,True,True)
-            need(result.get("source_xml_sha256")==src["sha256"] and len(result["checks"])==len(rows))
-            for item,(id,relative,expected) in zip(result["checks"],rows):
-                need(item["id"]==id and type(item["exitCode"]) is int and item["exitCode"] in (0,1,2) and
-                     stamp((root/relative).lstat())==seen[id])
-                if item["exitCode"]!=2:need(item["result"].get("html_sha256")==expected["sha256"])
-            need(stamp(manifest.lstat())==manifest_stamp)
-            check_source();check_root()
-            raw=(json.dumps(result,ensure_ascii=False,sort_keys=True)+"\n").encode()
-            need(len(raw)-1<=MAX_BATCH);code=max(item["exitCode"] for item in result["checks"])
-            # Old maxBuffer and payload width limit remain; no cap increase.
-            need(len(raw)<=MAX_BATCH)
-            write(name+".stdout.json",raw)
-            completed.append({"name":name,"checks":len(rows),"exitCode":code,"bytes":len(raw),"sha256":sha(raw)});codes.append(code)
+        html_observations=[]
+        if compact:
+            need(compact_windows is not None and scratch is not None)
+            completed,codes=run_compact_title_windows(source,root,scratch,controls,compact_windows,write)
+        else:
+            completed=[];codes=[]
+            for name,manifest,manifest_stamp,rows in controls:
+                if manifest is None:
+                    completed.append({"name":name,"checks":0,"exitCode":None,"bytes":0,"sha256":None});continue
+                need(stamp(manifest.lstat())==manifest_stamp)
+                seen={}
+                for id,relative,expected in rows:
+                    _,file_stamp=read_pin(root/relative,expected,16*1024**2,retain=False);seen[id]=file_stamp
+                    html_observations.append((relative,expected,file_stamp))
+                result=batch_checks(source,manifest,True,True,True)
+                need(result.get("source_xml_sha256")==src["sha256"] and len(result["checks"])==len(rows))
+                for item,(id,relative,expected) in zip(result["checks"],rows):
+                    need(item["id"]==id and type(item["exitCode"]) is int and item["exitCode"] in (0,1,2) and
+                         stamp((root/relative).lstat())==seen[id])
+                    if item["exitCode"]!=2:need(item["result"].get("html_sha256")==expected["sha256"])
+                need(stamp(manifest.lstat())==manifest_stamp)
+                check_source();check_root()
+                raw=(json.dumps(result,ensure_ascii=False,sort_keys=True)+"\n").encode()
+                need(len(raw)-1<=MAX_BATCH);code=max(item["exitCode"] for item in result["checks"])
+                # Old maxBuffer and payload width limit remain; no cap increase.
+                need(len(raw)<=MAX_BATCH)
+                write(name+".stdout.json",raw)
+                completed.append({"name":name,"checks":len(rows),"exitCode":code,"bytes":len(raw),"sha256":sha(raw)});codes.append(code)
         check_source();check_root();check_output()
         # A fresh exact plan and all windows must survive to terminal.
-        need(raw_plan(root,plan_sha)==plan and window_controls(root,plan)==controls and len(completed)==len(controls))
+        need(raw_plan(root,plan_sha,compact)==plan and window_controls(root,plan)==controls and len(completed)==len(controls))
         # Reauthenticate every previously consumed HTML name/byte pin before
         # terminal, including early-window pages after later-window reads.
         def check_html_observations():
+            if compact:
+                need(compact_windows is not None and scratch is not None and absent(root/"records"))
+                need(scratch.resolve(strict=True)==scratch and identity(scratch.lstat())==scratch_id)
+                expected={f"witness-window-{i:04d}" for i,item in enumerate(compact_windows) if item is not None}
+                need(set(os.listdir(scratch))==expected)
+                for name in expected:
+                    window=scratch/name;records=window/"records"
+                    for d in (window,records):
+                        st=d.lstat();need(d.resolve(strict=True)==d and stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode)==0o700 and st.st_uid==os.getuid())
+                    need(set(os.listdir(window))=={"records"} and not os.listdir(records))
+                expected_results={row["name"]+".stdout.json" for row in completed if row["checks"]>0}
+                if "receipt.json" in compact_result_stamps:expected_results.add("receipt.json")
+                need(set(compact_result_stamps)==expected_results and set(os.listdir(outfd))==expected_results)
+                for name,(result_pin,result_stamp) in compact_result_stamps.items():
+                    _,observed=read_pin(root/OUT/name,result_pin,MAX_BATCH,retain=False)
+                    need(observed==result_stamp)
+                need(compact_controls(root,controls,plan["compactWindows"],plan["windows"])==compact_windows)
+                verify_compact_windows_late(compact_windows)
+                return
             for relative,expected,original_stamp in html_observations:
                 _,observed_stamp=read_pin(root/relative,expected,16*1024**2,retain=False)
                 need(observed_stamp==original_stamp)
@@ -233,6 +281,9 @@ def run(root:Path,plan_sha:str):
         receipt={"schema":"usct.private-audit-title-witness-result/v1","planSha256":plan_sha,
                  "sourceSha256":src["sha256"],"windows":completed,"exitCode":code,
                  "candidateOnly":True,"releaseAuthority":False}
+        if compact:
+            receipt={**receipt,"schema":"usct.private-audit-title-witness-result/v2","compactProfile":plan["compactProfile"],
+                     "compactWindowsSha256":sha((json.dumps(plan["compactWindows"],ensure_ascii=False,indent=2)+"\n").encode()),"compactTransportOnly":True}
         raw=(json.dumps(receipt,sort_keys=True,separators=(",",":"))+"\n").encode();need(len(raw)<=MAX_PLAN)
         write("receipt.json",raw);check_html_observations();check_root();check_source();check_output()
         terminal_complete=True
@@ -249,8 +300,9 @@ def run(root:Path,plan_sha:str):
 
 
 def main():
-    if len(sys.argv)!=3: return 2
-    try:return run(Path(sys.argv[1]),sys.argv[2])
+    compact=len(sys.argv)==4 and sys.argv[3]=="--compact-html-window-v1"
+    if len(sys.argv)!=3 and not compact:return 2
+    try:return run(Path(sys.argv[1]),sys.argv[2],compact)
     except Exception:
         # Partial output has no receipted completion; never resume/adopt blindly.
         print("Private title witness held",file=sys.stderr);return 2
