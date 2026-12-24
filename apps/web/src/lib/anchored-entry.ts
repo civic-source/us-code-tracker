@@ -9,16 +9,29 @@ import { bindSourceFootnoteLinks, rejectUnboundFootnoteLinks } from './source-fo
 import type { FootnoteEdge } from './source-footnote-links.js';
 
 export const statuteMarkdown = unified({ rehypePlugins: [rehypeSanitize] });
-const anchoredMarkdown = unified({ rehypePlugins: [rehypeSanitize, sourceCreditLinks, subsectionAnchors] });
-let renderer: ReturnType<typeof anchoredMarkdown.createRenderer> | undefined;
+const currentAnchoredMarkdown = (literal: boolean) => unified({
+  ...(literal ? { smartypants: false } : {}),
+  rehypePlugins: [rehypeSanitize, sourceCreditLinks, subsectionAnchors],
+});
+const anchoredMarkdown = currentAnchoredMarkdown(false);
+const literalAnchoredMarkdown = currentAnchoredMarkdown(true);
+export const LEGACY_CURRENT_PROFILE = 'legacy-smart-typography/v1' as const;
+export const LITERAL_CURRENT_PROFILE = 'publisher-literal-punctuation/v1' as const;
+export type CurrentReaderProfile = typeof LEGACY_CURRENT_PROFILE | typeof LITERAL_CURRENT_PROFILE;
+const renderers = new Map<CurrentReaderProfile, ReturnType<typeof anchoredMarkdown.createRenderer>>();
 
 interface RenderedEntry { body?: string; rendered?: { html: string } }
 
 /** Only standalone section pages receive subsection IDs; chapter rollups retain their HTML. */
-export async function withSubsectionAnchors<T extends RenderedEntry>(entry: T): Promise<Result<T>> {
+export async function withSubsectionAnchors<T extends RenderedEntry>(entry: T, profile: CurrentReaderProfile = LEGACY_CURRENT_PROFILE): Promise<Result<T>> {
   if (typeof entry.body !== 'string' || !entry.rendered) return err(new Error('Statute rendering requires the retained body and compiled HTML'));
+  if (profile !== LEGACY_CURRENT_PROFILE && profile !== LITERAL_CURRENT_PROFILE) return err(new Error('Unknown current reader profile'));
   try {
-    renderer ??= anchoredMarkdown.createRenderer({});
+    let renderer = renderers.get(profile);
+    if (!renderer) {
+      renderer = (profile === LEGACY_CURRENT_PROFILE ? anchoredMarkdown : literalAnchoredMarkdown).createRenderer({});
+      renderers.set(profile, renderer);
+    }
     const compiled = await (await renderer).render(entry.body);
     return ok({ ...entry, rendered: { ...entry.rendered, html: compiled.code } });
   } catch { return err(new Error('Could not compile subsection anchors')); }
