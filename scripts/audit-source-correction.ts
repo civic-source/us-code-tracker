@@ -13,15 +13,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     inventory: { type: 'string' }, archive: { type: 'string' }, 'data-repo': { type: 'string' },
     'accepted-ref': { type: 'string' }, 'generated-at': { type: 'string' }, output: { type: 'string' },
     'resume-from': { type: 'string' }, 'resume-sha256': { type: 'string' },
-    sections: { type: 'string' }, all: { type: 'boolean' }, 'title-producer': { type: 'boolean' }, 'literal-candidate-tables': {type:'boolean'}, help: { type: 'boolean' },
+    sections: { type: 'string' }, all: { type: 'boolean' }, 'title-producer': { type: 'boolean' }, 'literal-candidate-tables': {type:'boolean'}, 'literal-candidate-ordinary': {type:'boolean'}, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Offline fragment audit: --inventory JSON --archive ZIP --data-repo DIR --accepted-ref SHA --generated-at ISO --output NEW_DIR (--sections 31,111 | --all) [--literal-candidate-tables] [--resume-from PRIOR_DIR --resume-sha256 SHA]');
+    console.log('Offline fragment audit: --inventory JSON --archive ZIP --data-repo DIR --accepted-ref SHA --generated-at ISO --output NEW_DIR (--sections 31,111 | --all) [--literal-candidate-tables] [--literal-candidate-ordinary] [--resume-from PRIOR_DIR --resume-sha256 SHA]');
     return 0;
   }
   const result = await auditSourceCorrection({ inventory: required(values, 'inventory'), archive: required(values, 'archive'),
     dataRepository: required(values, 'data-repo'), acceptedRef: required(values, 'accepted-ref'),
     generatedAt: required(values, 'generated-at'), outputDirectory: required(values, 'output'),
+    ...(values['literal-candidate-ordinary'] ? {literalCandidateOrdinary:true} : {}),
     ...(values['literal-candidate-tables'] ? {literalCandidateTables:true} : {}),
     ...(values['title-producer'] ? { titleProducer: true } : {}),
     ...(values['resume-from'] ? { resumeFrom: values['resume-from'] } : {}),
