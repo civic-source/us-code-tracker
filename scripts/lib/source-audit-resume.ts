@@ -18,7 +18,16 @@ export function auditStagingKey(options: { source: AuditInventory; recipe: Audit
     acceptedSha256: options.acceptedBytes === null ? null : auditSha(options.acceptedBytes) }));
 }
 
-interface ResumeRecord { identifier: string; candidatePath: string; candidateSha256: string; stagingKey: string; path: string }
+interface ResumeIdentity { identifier: string; section: string; stagingKey: string; path: string }
+interface ResumeRecord extends ResumeIdentity { candidatePath: string; candidateSha256: string }
+function resumeIdentity(value: Record<string, unknown>, title: string): ResumeIdentity {
+  if (typeof value.section !== 'string' || !/^[0-9]+[A-Za-z]*$/.test(value.section)
+    || typeof value.chapter !== 'string' || !/^[A-Za-z0-9-]+$/.test(value.chapter)
+    || value.identifier !== `/us/usc/t${title}/s${value.section}`
+    || value.path !== `statutes/title-${title}/chapter-${value.chapter}/section-${value.section}.md`
+    || !digest(value.stagingKey)) throw new Error('Invalid canonical resume identity');
+  return value as unknown as ResumeIdentity;
+}
 function resumeRecord(value: Record<string, unknown>): ResumeRecord {
   if (typeof value.identifier !== 'string' || typeof value.candidatePath !== 'string' || !safeAuditRelative(value.candidatePath)
     || !digest(value.candidateSha256) || !digest(value.stagingKey) || typeof value.path !== 'string') {
@@ -32,7 +41,7 @@ function resumeProducer(batches: unknown[], record: ResumeRecord): SourceCorrect
     && record.candidatePath === `${batch.name}-candidate/${record.path}`);
   if (matches.length !== 1 || !object(matches[0]) || !object(matches[0].candidate)) throw new Error('Resume candidate manifest is missing or ambiguous');
   const base = matches[0].candidate as unknown as SourceCorrectionCandidate;
-  if (!Array.isArray(base.files) || base.files.filter(file => file.path === record.path && file.sha256 === record.candidateSha256).length !== 1) {
+  if (!Array.isArray(base.files) || base.files.filter(file => file.path === record.path && file.sha256 === record.candidateSha256 && (file.section === undefined || file.section === record.section)).length !== 1) {
     throw new Error('Resume staging byte identity differs from its producer manifest');
   }
   return base;
@@ -40,12 +49,28 @@ function resumeProducer(batches: unknown[], record: ResumeRecord): SourceCorrect
 
 function resumeCandidates(root: string, report: Record<string, unknown>): Map<string, ResumeCandidate> {
   if (!Array.isArray(report.records) || !Array.isArray(report.batches)) throw new Error('Resume report has no record/batch closure');
+  if (!object(report.source) || typeof report.source.title !== 'string' || !/^[0-9]+[A-Za-z]*$/.test(report.source.title)) {
+    throw new Error('Invalid resume source title');
+  }
   const result = new Map<string, ResumeCandidate>();
+  const seen = new Set<string>();
   for (const value of report.records) {
     if (!object(value)) throw new Error('Malformed resume record');
     if (value.identityState !== 'canonical_single') continue;
+    const identity = resumeIdentity(value, report.source.title);
+    if (seen.has(identity.identifier)) throw new Error('Ambiguous resume staging record');
+    seen.add(identity.identifier);
+    if (value.classification === 'producer_held') {
+      if (value.candidatePass !== false || value.storedPass !== false || value.candidatePath !== null || value.candidateSha256 !== null ||
+        value.candidateWitness !== null || value.storedWitness !== null || value.storedComparison !== 'not-examined-producer-held' ||
+        value.operationallyComplete !== true || !(value.storedSha256 === null || digest(value.storedSha256)) ||
+        typeof value.producerHoldReason !== 'string' || !['owner-not-emitted', 'owner-ambiguous', 'unsafe-candidate-path', 'candidate-timestamp-missing',
+          'candidate-markdown-too-wide', 'candidate-path-collision', 'independent-path-mismatch'].includes(value.producerHoldReason)) {
+        throw new Error('Malformed held producer resume record');
+      }
+      continue; // no candidate bytes exist; a later explicit audit re-observes it
+    }
     const record = resumeRecord(value);
-    if (result.has(record.identifier)) throw new Error('Ambiguous resume staging record');
     result.set(record.identifier, { key: record.stagingKey, path: join(root, record.candidatePath),
       sha256: record.candidateSha256, base: resumeProducer(report.batches, record) });
   }

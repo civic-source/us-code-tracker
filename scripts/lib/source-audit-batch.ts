@@ -1,13 +1,13 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { SourceCorrectionCandidate } from './source-correction-candidate.js';
+import type { SourceCorrectionCandidate, AuditProducerHold, AuditProducerHoldReason } from './source-correction-candidate.js';
 import type { SourceAuditOptions } from './source-audit.js';
 import type { AuditInventory } from './source-audit-input.js';
 import { acceptedAuditBytes } from './source-audit-input.js';
 import { auditCommand } from './source-audit-process.js';
 import { auditJson, auditSha, readAuditInput, type AuditWriter } from './source-audit-io.js';
 import { auditBody, auditDifference, auditRendered } from './source-audit-record.js';
-import { auditBatchWitnesses, compactAuditWitness, type AuditCheck, type AuditSourceRecord } from './source-audit-oracle.js';
+import { auditBatchWitnesses, compactAuditWitness, type AuditCheck, type AuditSourceRecord, type AuditWitness } from './source-audit-oracle.js';
 import type { AuditRecipe } from './source-audit-recipe.js';
 import { auditStagingKey, type AuditResumeState, type ResumeCandidate } from './source-audit-resume.js';
 
@@ -26,6 +26,12 @@ async function recordInputs(context: BatchContext): Promise<RecordInput[]> {
       generatedAt: context.options.generatedAt, record: sourceRecord, acceptedBytes: old });
     const previous = context.resume.candidates.get(sourceRecord.identifier!);
     const cached = previous?.key === stagingKey ? previous : undefined;
+    // Historical manifests without literal section pins can participate in
+    // invalidation, but never seed a same-recipe bounded audit.
+    if (cached && cached.base.files.filter(file => file.path === sourceRecord.path &&
+      file.sha256 === cached.sha256 && file.section === sourceRecord.section).length !== 1) {
+      throw new Error('Resume staging section differs from its producer manifest');
+    }
     if (previous && !cached) context.resume.invalidatedCandidates++;
     result.push({ sourceRecord, old, stagingKey, ...(cached ? { cached } : {}) });
   }
@@ -61,11 +67,26 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
   const bytes = await readAuditInput(join(writer.root, `${context.name}-candidate/candidate-manifest.json`), 2 * 1024 ** 2);
   const candidate = JSON.parse(bytes.toString('utf8')) as SourceCorrectionCandidate;
   requireProducerIdentity(candidate, context);
-  if (!Array.isArray(candidate.files) || candidate.files.length !== inputs.length
-    || new Set(candidate.files.map(file => file.path)).size !== inputs.length
-    || candidate.files.some(file => !inputs.some(item => item.sourceRecord.path === file.path))) {
-    throw new Error('Candidate producer manifest did not close the requested staging scope');
+  const wanted = new Set(inputs.map(item => item.sourceRecord.section!));
+  const covered = new Set<string>();
+  const paths = new Set<string>();
+  const reasons = new Set<AuditProducerHoldReason>(['owner-not-emitted', 'owner-ambiguous', 'unsafe-candidate-path',
+    'candidate-timestamp-missing', 'candidate-markdown-too-wide', 'candidate-path-collision']);
+  if (!Array.isArray(candidate.files) || !Array.isArray(candidate.heldSections)) throw new Error('Candidate producer scope is incomplete');
+  for (const file of candidate.files) {
+    if (!file || Object.keys(file).length !== 3 || typeof file.section !== 'string' || !wanted.has(file.section) || covered.has(file.section) ||
+      typeof file.path !== 'string' || !/^statutes\/title-[\da-z]+\/chapter-[A-Za-z0-9-]+\/section-[A-Za-z0-9-]+\.md$/.test(file.path) ||
+      paths.has(file.path) || typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+      throw new Error('Candidate producer file partition differs from requested staging scope');
+    }
+    covered.add(file.section); paths.add(file.path);
   }
+  for (const hold of candidate.heldSections) {
+    if (!hold || typeof hold.section !== 'string' || !wanted.has(hold.section) || covered.has(hold.section) ||
+      !reasons.has(hold.reason) || Object.keys(hold).length !== 2) throw new Error('Candidate producer hold partition differs');
+    covered.add(hold.section);
+  }
+  if (covered.size !== wanted.size) throw new Error('Candidate producer manifest did not close the requested staging scope');
   return candidate;
 }
 
@@ -74,22 +95,28 @@ async function stage(writer: AuditWriter, context: BatchContext, inputs: RecordI
   const base = fresh.length ? await freshStage(writer, context, fresh) : inputs[0]!.cached!.base;
   requireProducerIdentity(base, context);
   const files: SourceCorrectionCandidate['files'] = [];
+  const heldSections: AuditProducerHold[] = [];
   for (const input of inputs) {
     const path = input.sourceRecord.path!;
+    const section = input.sourceRecord.section!;
     if (input.cached) {
       const bytes = await readAuditInput(input.cached.path, 2 * 1024 ** 2);
       if (auditSha(bytes) !== input.cached.sha256) throw new Error('Pinned resume staging bytes changed before copying');
       await writer.write(`${context.name}-candidate/${path}`, bytes);
-      files.push({ path, sha256: input.cached.sha256 });
+      files.push({ path, sha256: input.cached.sha256, section });
       context.resume.reusedCandidates++;
     } else {
-      const file = base.files.find(item => item.path === path);
-      if (!file) throw new Error('Fresh candidate path is missing from producer manifest');
+      const hold = base.heldSections?.find(item => item.section === section);
+      if (hold) { heldSections.push(hold); continue; }
+      const file = base.files.find(item => item.section === section);
+      if (!file) throw new Error('Fresh candidate section is missing from producer manifest');
+      if (file.path !== path) { heldSections.push({ section, reason: 'independent-path-mismatch' }); continue; }
       files.push(file);
     }
   }
   const candidate = { ...base, sections: inputs.map(item => item.sourceRecord.section!).sort(),
-    files: files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
+    files: files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    heldSections: heldSections.sort((a, b) => a.section < b.section ? -1 : a.section > b.section ? 1 : 0) };
   await writer.write(`${context.name}-candidate-manifest.json`, auditJson(candidate));
   return candidate;
 }
@@ -129,9 +156,21 @@ export async function auditBatch(writer: AuditWriter, context: BatchContext) {
   const inputs = await recordInputs(context);
   const candidate = await stage(writer, context, inputs);
   const rendered = [];
-  for (const input of inputs) rendered.push(await renderRecord(writer, context, input, candidate));
-  const witnesses = await auditBatchWitnesses(writer, { checks: rendered.flatMap(item => item.checks),
-    sourceSha: context.source.member.sha256, batch: context.name });
+  const producerHeld = [];
+  for (const input of inputs) {
+    const hold = candidate.heldSections?.find(item => item.section === input.sourceRecord.section);
+    if (hold) {
+      // A known absent/ambiguous producer owner is a complete, non-passing
+      // diagnostic accounting row. No candidate/stored witness is invented.
+      producerHeld.push({ ...input.sourceRecord, stagingKey: input.stagingKey, classification: 'producer_held',
+        producerHoldReason: hold.reason, operationallyComplete: true, candidatePass: false, storedPass: false,
+        candidatePath: null, candidateSha256: null, candidateWitness: null, storedWitness: null,
+        storedSha256: input.old === null ? null : auditSha(input.old), storedComparison: 'not-examined-producer-held' });
+    } else rendered.push(await renderRecord(writer, context, input, candidate));
+  }
+  const checks = rendered.flatMap(item => item.checks);
+  const witnesses: Map<string, AuditWitness> = checks.length ? await auditBatchWitnesses(writer, { checks,
+    sourceSha: context.source.member.sha256, batch: context.name }) : new Map();
   const records = rendered.map(({ record }) => {
     const current = witnesses.get(`${record.section}-candidate`)!;
     const stored = witnesses.get(`${record.section}-stored`);
@@ -143,5 +182,5 @@ export async function auditBatch(writer: AuditWriter, context: BatchContext) {
         missingStored: record.storedSha256 === null }),
       candidateWitness: compactAuditWitness(current), storedWitness: compactAuditWitness(stored) };
   });
-  return { records, manifest: { name: context.name, sections: context.records.map(record => record.section!), candidate } };
+  return { records: [...records, ...producerHeld], manifest: { name: context.name, sections: context.records.map(record => record.section!), candidate } };
 }
