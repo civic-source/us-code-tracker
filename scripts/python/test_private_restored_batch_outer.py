@@ -4,6 +4,24 @@ import private_restored_batch_outer as m
 import private_restored_batch_runner as actor
 from unittest.mock import patch
 class Fixture(unittest.TestCase):
+    def test_review_schema_pins_exact_runner_before_file_access(self):
+        v2='usct.private-restored-batch-outer-review/v2'
+        v3='usct.private-restored-batch-outer-review/v3'
+        self.assertEqual(m.reviewed_runner(v2),m.RUNNER)
+        self.assertEqual(m.reviewed_runner(v3),m.RUNNER_CURRENT)
+        self.assertNotEqual(m.RUNNER,m.RUNNER_CURRENT)
+        for unknown in (None,True,'usct.private-restored-batch-outer-review/v4'):
+            with self.assertRaises(ValueError):m.reviewed_runner(unknown)
+        for schema,wrong in ((v2,m.RUNNER_CURRENT),(v3,m.RUNNER)):
+            pins=dict.fromkeys(m.LAUNCH_FILES,[1,'a'*64]);pins['runner.py']=list(wrong)
+            with patch.object(m.os,'open') as read:
+                with self.assertRaises(ValueError):m.launch_files(-1,pins,m.reviewed_runner(schema))
+                read.assert_not_called()
+        pins=dict.fromkeys(m.LAUNCH_FILES,[1,'a'*64]);pins['runner.py']=list(m.RUNNER)
+        with patch.object(m.os,'open') as read:
+            with self.assertRaises(ValueError):m.launch_files(-1,pins,(1,'a'*64))
+            read.assert_not_called()
+
     def test_runtime_pin_requires_both_detached_approval_and_deployment(self):
         good=dict(python=sys.executable,pythonSha256='a'*64)
         with patch.object(actor,'runtime_pin',return_value='held') as verify:
@@ -97,16 +115,17 @@ class Fixture(unittest.TestCase):
         finally:os.close(a);os.close(b)
 class PhysicalOuterFixture:
     """Local-only complete subprocess test. Any actual isolation failure is red."""
-    def prepare(self,d,runtime_fault=False):
+    def prepare(self,d,runtime_fault=False,*,approval_schema='usct.private-restored-batch-outer-review/v3',runner_pin_override=None):
         import pathlib,subprocess
         from test_private_restored_batch_runner import fixture,NAMES
         root,reg,out,targets,setup=fixture(d,'valid',tuple(reversed(NAMES)))
         setup({'pythonSha256':'f'*64} if runtime_fault else None,prepare_only=True)
         policy=actor.obj((root/'deployment.json').read_bytes())
         files={n:(root/n).read_bytes() for n in ('runner.py','deployment.json','intent.json')}
-        approval=dict(schema='usct.private-restored-batch-outer-review/v2',rootPath=str(root),
+        approval=dict(schema=approval_schema,rootPath=str(root),
             root=actor.ident(root.stat()),pins={n:[len(b),m.sha(b)] for n,b in files.items()},
             reviewSha256='a'*64,python=policy['python'],pythonSha256=policy['pythonSha256'])
+        if runner_pin_override is not None:approval['pins']['runner.py']=list(runner_pin_override)
         app=root/'external-approval.json';b=m.wire(approval);app.write_bytes(b);app.chmod(0o400)
         executable=pathlib.Path(m.__file__).resolve()
         def call(pin=None):
@@ -155,6 +174,18 @@ class PhysicalOuterFixture:
             self.assertEqual({p.name:p.read_bytes() for p in control.iterdir()},controls)
             self.assertEqual({p.name:p.read_bytes() for p in out.iterdir()},private)
             self.assertEqual(list(reg.glob('*.claim')),marks);self.assertEqual(marks[0].read_bytes(),mark)
+
+    def test_cross_review_schema_runner_pin_stops_before_attempt(self):
+        import tempfile
+        for schema,override in (('usct.private-restored-batch-outer-review/v2',None),
+                                ('usct.private-restored-batch-outer-review/v3',m.RUNNER)):
+            with self.subTest(schema=schema),tempfile.TemporaryDirectory() as d:
+                root,reg,out,_,call=self.prepare(d,approval_schema=schema,runner_pin_override=override)
+                result=call()
+                self.assertEqual((result.returncode,result.stdout,result.stderr),(31,b'',b''))
+                self.assertFalse((root/'outer-control').exists())
+                self.assertEqual([p.name for p in reg.iterdir()],['registry.lock'])
+                self.assertFalse(list(out.iterdir()))
 
     def test_wrong_approval_and_matching_wrong_runtime_pin_stop_before_attempt(self):
         import tempfile
