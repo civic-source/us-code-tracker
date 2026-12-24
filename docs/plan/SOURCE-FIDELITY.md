@@ -238,3 +238,29 @@ unproven prior method remains held. The compatibility scanner only reads
 independently reviewed replacement records under the existing registry lock.
 It does not issue claims, start actors, authorize retries or grant release
 qualification. Ordinary registry callers continue to refuse unfamiliar records.
+
+### Resumable candidate qualification
+
+Retain a single immutable source generation and the exact per-member evidence
+from each bounded attempt. A stage receipt index records canonical edition,
+archive, member, executable recipe, input pins, observed state and the exact
+named receipt byte counts and digests; retain raw receipt bytes separately.
+On restart, validate the index and all retained bytes against the independently expected scope before reuse.
+An index is not a success receipt: held and unknown states stay held, and
+acquisition reuse must pass the existing independent acquisition verifier.
+Other stages must invoke their own maintained verifier.
+
+The opt-in replacement worker is separate from default acquisition. Its
+invented fixture and explicitly approved restored-member profile share the
+same executable and verification path. Exact source custody, independently
+reviewed intent, durable registry reservation, observed process exits and
+owned teardown are required for any actual candidate evidence. A failed or
+ambiguous attempt must not be silently retried or represented as verified.
+Retain the raw receipts before disposing of transient staging files.
+
+The alternate census comparator counts only supported, precisely bound grouped
+nonoperative entries as single physical publisher occurrences; it preserves
+their native order and status, and refuses unsupported or ambiguous shapes.
+A separately verified renumbered-status association must remain bound to
+the exact ordered census and source. Neither evidence path confers source-role,
+route, search or release authority. All default release gates remain unchanged.
