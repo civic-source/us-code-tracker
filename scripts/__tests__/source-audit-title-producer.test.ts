@@ -221,4 +221,73 @@ describe('one-title opt-in producer exact per-window bytes',()=>{
     }
     expect(execFileSync('git',['-C',repo,'status','--porcelain'],{encoding:'utf8'})).toBe('');
   },260000);
+  it('explicit accepted Git window reader keeps actual invented CLI witnesses and canonical payload parity',async()=>{
+    const count=102;
+    const options=await fixture(Buffer.from(xml(count).toString().replace(/<num value="(\d+)">(\d+)<\/num>/g,'<num value="$1">$2.</num>')));
+    const archive=join(options.root,'archive.zip');
+    const crc=execFileSync('python3',['-c','import sys,zipfile,zlib\nb=open(sys.argv[1],"rb").read()\nwith zipfile.ZipFile(sys.argv[2],"x") as z:z.writestr("usc18.xml",b);z.writestr("usc54.xml",b"invented control")\nprint(f"{zlib.crc32(b):08x}")',options.sourceXml,archive],{encoding:'utf8'}).trim();
+    const zip=await readFile(archive),inventory=join(options.root,'inventory.json');
+    await writeFile(inventory,JSON.stringify({schemaVersion:'usct.retained-source-inventory/v2',title:'18',releaseLabel:options.releaseLabel,
+      archive:{url:'https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip',sha256:hash(zip),byteLength:zip.length},
+      member:{name:'usc18.xml',sha256:options.expectedSha256,byteLength:options.sourceBytes},
+      listing:{url:'https://uscode.house.gov/download.html',sha256:hash('invented listing'),byteLength:16},selection:{archiveEntries:2,memberCrc32:crc}}));
+    const repo=join(options.root,'data');await mkdir(repo);
+    execFileSync('git',['init','--quiet',repo]);
+    const stored=new Map([1,101].map(n=>[String(n),Buffer.from(`---\ncurrent_through: "PL 119-162not155"\n---\n\nInvented body ${n}.\n`)]));
+    const folder=join(repo,'statutes/title-18/chapter-2');await mkdir(folder,{recursive:true});
+    for(const [n,b] of stored)await writeFile(join(folder,`section-${n}.md`),b,{flag:'wx'});
+    execFileSync('git',['-C',repo,'add','--all']);
+    execFileSync('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--quiet','-m','invented stored fixture']);
+    const ref=execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+    const run=(name:string,args:string[])=>spawnSync(process.execPath,['--import','tsx',resolve('scripts/audit-source-correction.ts'),
+      '--inventory',inventory,'--archive',archive,'--data-repo',repo,'--accepted-ref',ref,'--generated-at',generatedAt,
+      '--output',join(options.root,name),...args],{encoding:'utf8',timeout:120000,maxBuffer:2*1024**2});
+    const old=run('old-git',['--all','--title-producer']),batched=run('batch-git',['--all','--title-producer','--accepted-git-batch']);
+    expect([0,1]).toContain(old.status);expect(batched.status,batched.stderr).toBe(old.status);expect(batched.stderr).toBe('');
+    const oldManifest=JSON.parse(await readFile(join(options.root,'old-git/audit-manifest.json'),'utf8'));
+    const newManifest=JSON.parse(await readFile(join(options.root,'batch-git/audit-manifest.json'),'utf8'));
+    expect(oldManifest.operationalFailures).toBe(false);expect(newManifest.operationalFailures).toBe(false);
+    expect(newManifest.recipe.acceptedGitReadProfile).toBe('git-object-batch/v1');
+    expect(newManifest.scope.acceptedGitReadProfile).toBe('git-object-batch/v1');
+    expect(oldManifest.recipe).not.toHaveProperty('acceptedGitReadProfile');expect(oldManifest.scope).not.toHaveProperty('acceptedGitReadProfile');
+    const {sha256:oldSha,...oldRecipe}=oldManifest.recipe,{sha256:newSha,acceptedGitReadProfile,...newRecipe}=newManifest.recipe;
+    expect(oldSha).toBe(hash(JSON.stringify(oldRecipe)));expect(newSha).toBe(hash(JSON.stringify({ ...newManifest.recipe,sha256:undefined })));
+    expect(newSha).not.toBe(oldSha);
+    expect(acceptedGitReadProfile).toBe('git-object-batch/v1');
+    const helper='scripts/lib/source-audit-accepted-batch.ts';
+    expect(newRecipe.files[helper]).toBe(hash(await readFile(resolve(helper))));
+    delete newRecipe.files[helper];expect(newRecipe).toEqual(oldRecipe);
+    expect(newManifest.records).toHaveLength(count);expect(oldManifest.records).toHaveLength(count);
+    for(const [i,oldRow] of oldManifest.records.entries()){
+      const {stagingKey:oldKey,...a}=oldRow,{stagingKey:newKey,...b}=newManifest.records[i];
+      expect(newKey).not.toBe(oldKey);expect(b).toEqual(a);
+      expect(a.storedSha256).toBe(stored.has(a.section)?hash(stored.get(a.section)!):null);
+      if(stored.has(a.section))expect(a.storedWitness).not.toBeNull();
+    }
+    const {recipe:_ar,scope:oldScope,records:_ao,...a}=oldManifest;
+    const {recipe:_br,scope:{acceptedGitReadProfile:_bp,...newScope},records:_bo,...b}=newManifest;
+    expect(newScope).toEqual(oldScope);expect(b).toEqual(a); // all canonical payload/transport hashes exact
+    for(const [i,records] of [100,2].entries()){
+      const file=`batch-${String(i).padStart(4,'0')}-phase-metrics.json`;
+      const prior=JSON.parse(await readFile(join(options.root,'old-git',file),'utf8'));
+      const next=JSON.parse(await readFile(join(options.root,'batch-git',file),'utf8'));
+      expect(prior.schema).toBe('usct.private-source-audit-phase-metrics/v1');
+      expect(prior.rows.filter((row:{phase:string})=>row.phase==='accepted-git')).toHaveLength(records);
+      expect(next).toMatchObject({schema:'usct.private-source-audit-phase-metrics/v2',completed:true,acceptedGitReadProfile:'git-object-batch/v1',releaseAuthority:false});
+      const aggregate=next.rows.filter((row:{phase:string})=>row.phase==='accepted-git-window');
+      expect(aggregate).toHaveLength(1);expect(next.rows[0]).toBe(aggregate[0]);
+      expect(aggregate[0]).toMatchObject({section:null,lane:null,inputBytes:null,outputBytes:stored.get(i===0?'1':'101')!.length,
+        records,presentRecords:1,gitInvocations:3});
+      expect(aggregate[0].elapsedMs).toBeGreaterThanOrEqual(0);
+      expect(next.rows.some((row:{phase:string})=>row.phase==='accepted-git')).toBe(false);
+    }
+    for(const [name,args] of [['no-title',['--all','--accepted-git-batch']],['resume',['--all','--title-producer','--accepted-git-batch','--resume-from',join(options.root,'old-git'),'--resume-sha256',hash(auditJson(oldManifest))]]] as const){
+      const held=run(name,[...args]);expect(held.status).toBe(2);expect(held.stderr).toContain('Accepted Git batch requires cold');
+      expect(await readdir(options.root)).not.toContain(name);
+    }
+    const reverse=run('reverse-resume',['--all','--resume-from',join(options.root,'batch-git'),'--resume-sha256',hash(await readFile(join(options.root,'batch-git/audit-manifest.json')))]);
+    expect(reverse.status).toBe(2);expect(reverse.stderr).toContain('Accepted Git batch report is not resumable');
+    expect(await readdir(options.root)).not.toContain('reverse-resume');
+    expect(execFileSync('git',['-C',repo,'status','--porcelain'],{encoding:'utf8'})).toBe('');
+  },260000);
 });

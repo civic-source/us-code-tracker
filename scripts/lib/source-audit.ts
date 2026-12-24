@@ -13,6 +13,7 @@ export interface SourceAuditOptions {
   inventory: string; archive: string; dataRepository: string; acceptedRef: string;
   generatedAt: string; outputDirectory: string; sections?: string[]; all?: boolean; resumeFrom?: string; resumeSha256?: string;
   titleProducer?: boolean;
+  acceptedGitBatch?: true;
   literalCandidateTables?: true;
   literalCandidateOrdinary?: true;
 }
@@ -29,6 +30,7 @@ function selectedRecords(options: SourceAuditOptions, source: AuditSourceInvento
 }
 
 function validateScope(options: SourceAuditOptions): void {
+  if(options.acceptedGitBatch!==undefined&&(options.acceptedGitBatch!==true||options.titleProducer!==true||options.all!==true||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined))throw new Error('Accepted Git batch requires cold all-owner title producer');
   if(options.literalCandidateOrdinary!==undefined&&options.literalCandidateOrdinary!==true)throw new Error('Invalid private literal ordinary candidate profile');
   if(options.literalCandidateTables!==undefined&&options.literalCandidateTables!==true)throw new Error('Invalid private literal candidate table profile');
   if (options.titleProducer && (!options.all || options.sections || options.resumeFrom || options.resumeSha256)) throw new Error('Title producer requires a cold all-owner audit');
@@ -52,7 +54,7 @@ async function initialize(options: SourceAuditOptions) {
   const writer = await freshAuditWriter(resolve(options.outputDirectory));
   await writer.write('input.xml', xml);
   const sourceInventory = await auditSourceInventory(writer, source);
-  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary);
+  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
   return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, selected: selectedRecords(options, sourceInventory) };
@@ -66,7 +68,7 @@ async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): P
   const selectedFragmentQualified = records.length > 0 && records.every(item => item.candidatePass)
     && (!options.all || acceptedInventory.extraPaths.length === 0);
   const manifest = { schemaVersion: 'usct.source-correction-audit/v1', state: 'renderer-fragment-audit', source, sourceInventory, recipe, acceptedInventory,
-    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}) },
+    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}), ...(recipe.acceptedGitReadProfile ? {acceptedGitReadProfile:recipe.acceptedGitReadProfile} : {}) },
     acceptedRef: options.acceptedRef, generatedAt: options.generatedAt, selectedFragmentQualified, operationalFailures,
     completeInventoryFragmentQualified: Boolean(options.all) && selectedFragmentQualified, publisherAcquisitionVerified: false,
     dataAccepted: false, buildCompleted: false, deploymentVerified: false, batches, records, transport: await auditTransport(writer.root) };
