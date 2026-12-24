@@ -11,6 +11,9 @@ import time
 import types
 
 RUNNER=(20650,'bcfc398fc663ceac6da4bca83166492348c20b94c2dca755e1345aa44ddd1afc')
+RUNNER_CURRENT=(20869,'1e7fa3a6640743f4c95fe3fa4b42b764b8664bddc2779b1f1324b52d61de699e')
+REVIEW_RUNNERS={'usct.private-restored-batch-outer-review/v2':RUNNER,
+                'usct.private-restored-batch-outer-review/v3':RUNNER_CURRENT}
 CAP=65536
 LAUNCH_FILES={'runner.py':32768,'deployment.json':16384,'intent.json':8192}
 
@@ -39,8 +42,13 @@ def external(path):
         return raw
     finally:os.close(fd)
 
-def launch_files(root,pins):
-    need(set(pins)==set(LAUNCH_FILES) and pins['runner.py']==list(RUNNER))
+def reviewed_runner(schema):
+    need(type(schema) is str and schema in REVIEW_RUNNERS)
+    return REVIEW_RUNNERS[schema]
+
+def launch_files(root,pins,expected_runner=RUNNER):
+    need(type(expected_runner) is tuple and expected_runner in REVIEW_RUNNERS.values() and
+         set(pins)==set(LAUNCH_FILES) and pins['runner.py']==list(expected_runner))
     contents={}
     for n,limit in LAUNCH_FILES.items():
         size,digest=pins[n]
@@ -112,15 +120,15 @@ def main():
          len(sys.argv)==3 and signal.getsignal(signal.SIGCHLD)==signal.SIG_DFL)
     approval_raw=external(sys.argv[1]);need(sha(approval_raw)==sys.argv[2]);approval=json.loads(approval_raw)
     need(wire(approval)==approval_raw and set(approval)=={'schema','rootPath','root','pins','reviewSha256','python','pythonSha256'} and
-         approval['schema']=='usct.private-restored-batch-outer-review/v2' and
          re.fullmatch(r'[0-9a-f]{64}',approval['reviewSha256']) and
          re.fullmatch(r'[0-9a-f]{64}',approval['pythonSha256']) and approval['python']==sys.executable)
+    expected_runner=reviewed_runner(approval['schema'])
     root=approval['rootPath'];need(root==os.path.realpath(root))
     from contextlib import ExitStack
     with ExitStack() as close:
         def held(fd):close.callback(os.close,fd);return fd
         rf=held(os.open(root,os.O_DIRECTORY|os.O_RDONLY|os.O_NOFOLLOW))
-        files=launch_files(rf,approval['pins'])
+        files=launch_files(rf,approval['pins'],expected_runner)
         code,deploy,intent=(files[n][0] for n in ('runner.py','deployment.json','intent.json'))
         actor=types.ModuleType('reviewed_batch')
         exec(compile(code,'reviewed-batch.py','exec',dont_inherit=True),actor.__dict__)
@@ -155,7 +163,7 @@ def main():
                     os.path.join(root,'deployment.json'),sha(deploy),os.path.join(root,'intent.json')],(),a,b,45)
         def verify(record):
             need(actor.ns()==host and actor.ident(os.fstat(rf))==approval['root']==actor.ident(os.lstat(root)) and
-                 launch_files(rf,approval['pins'])==files and external(sys.argv[1])==approval_raw and
+                 launch_files(rf,approval['pins'],expected_runner)==files and external(sys.argv[1])==approval_raw and
                  actor.runtime_pin(python,pysha)==py_pin)
             for n,fd in (('stage',sf),('output',of),('registry',reg)):
                 need(actor.ident(os.fstat(fd))==policy[n]==actor.ident(os.lstat(policy[n+'Path'])))
