@@ -122,6 +122,26 @@ it('runs explicit invented compact final V3 with actual loose witness parity and
     const outer=wire({schema:'usct.private-compact-audit-outer-return/v1',cohortSha256:sc.cohortSha256,scopeKey:sc.scopeKey,trueSupervisorExit:0,terminalSha256:terminal.pin.sha256,directWaitSha256:wait.pin.sha256});
     const capture:CompactExternalCapture={scope,attempt,wait,terminal,outer,stdout,stderr};
     expect(await verifyCompactOuterResult(capture)).toMatchObject({schema:'usct.private-compact-outer-postflight/v1',canonical:101,identityHeld:1,releaseAuthority:false});
+    // Independent external CLI uses the same synthetic true-wait wire and
+    // actual invented physical result; no second render.
+    const stage=join(root,'postflight-stage');await mkdir(stage,{mode:0o700});
+    const pins:Record<string,{byteLength:number;sha256:string}>={};
+    for(const n of ['scope','attempt','wait','terminal','stdout','outer'] as const){
+      const v=capture[n];pins[n]=v.pin;
+      await writeFile(n==='outer'?join(root,'outer-return.json'):join(stage,n+'.json'),v.raw,{mode:0o400,flag:'wx'});
+    }
+    const ss=await lstat(stage,{bigint:true}),stageIdentity=[ss.dev,ss.ino,ss.mode,ss.uid,ss.gid].map(String).join(':');
+    const external={schema:'usct.private-compact-outer-postflight-control/v1',stagePath:stage,stageIdentity,pins,stderrPin:stderr.pin};
+    const externalPath=join(root,'outer-control.json'),ext=Buffer.from(JSON.stringify(external));
+    await writeFile(externalPath,ext,{mode:0o400,flag:'wx'});
+    const verify=(pin:string)=>spawnSync(process.execPath,['--import','tsx',resolve('scripts/verify-compact-actual-owner.ts'),'--invented',externalPath,pin],{encoding:'utf8',timeout:60000,maxBuffer:65536});
+    const verified=verify(H(ext));expect(verified.error).toBeUndefined();expect(verified.status,verified.stderr).toBe(0);
+    expect(JSON.parse(verified.stdout)).toMatchObject({canonical:101,identityHeld:1,releaseAuthority:false});
+    const badOuter=wire({...JSON.parse(outer.raw.toString('utf8')),trueSupervisorExit:1});
+    await rm(join(root,'outer-return.json'));await writeFile(join(root,'outer-return.json'),badOuter.raw,{mode:0o400,flag:'wx'});
+    const badExt=Buffer.from(JSON.stringify({...external,pins:{...pins,outer:badOuter.pin}}));
+    await rm(externalPath);await writeFile(externalPath,badExt,{mode:0o400,flag:'wx'});
+    const denied=verify(H(badExt));expect(denied.status).toBe(31);expect(denied.stdout).toBe('');
     // Coherently repinned independent expected accepted path roster differs,
     // while all child manifests/result and outer waits are left unchanged.
     await expect(verifyCompactOuterResult({...capture,scope:wire({...sc,acceptedPathsSha256:H('wrong accepted paths')})})).rejects.toThrow();

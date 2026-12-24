@@ -83,7 +83,12 @@ function aggregateInventory(value: Record<string, unknown>): AuditInventory {
 }
 
 export async function auditInventory(path: string): Promise<AuditInventory> {
-  const raw = (await readAuditInput(path, 64 * 1024)).toString('utf8');
+  return parseAuditInventoryBytes(await readAuditInput(path, 64 * 1024));
+}
+
+/** Same existing parser, with independently held bytes for actual custody. */
+export function parseAuditInventoryBytes(bytes: Buffer): AuditInventory {
+  const raw = bytes.toString('utf8');
   const value: unknown = JSON.parse(raw);
   if (!object(value)) throw new Error('Invalid retained source inventory');
   if (value.schemaVersion === 'usct.retained-source-inventory/v2') {

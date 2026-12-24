@@ -15,7 +15,7 @@ import { createCompactTitleBudget } from './source-audit-compact-budget.js';
 import { plannedCompactHtmlPaths,createObservedCompactHtmlWindow } from './source-audit-compact-window.mjs';
 import { verifyCompactHtmlCapture } from './source-audit-compact-verify.js';
 import { finishCompactTitleReport,finishActualCompactTitleReport } from './source-audit-compact-final-parent.js';
-import {requireIssuedActualCompactAdmission,assertIssuedActualCompactAdmission,verifyActualCompactPreOwner,type IssuedActualCompactAdmission} from './source-audit-compact-actual-admission.js';
+import {requireIssuedActualCompactAdmission,assertIssuedActualCompactAdmission,verifyActualCompactPreOwner,readIssuedActualInventory,type IssuedActualCompactAdmission} from './source-audit-compact-actual-admission.js';
 import { canonicalReportShard,identityReportShard,type Shard } from './source-audit-sharded-report.js';
 import { materializeAuditMember, STREAM_MEMBER_PROFILE, type RetainedAuditMember } from './source-audit-stream-member.js';
 
@@ -61,9 +61,9 @@ function validateScope(options: SourceAuditOptions): void {
   if (!Number.isFinite(date.valueOf()) || date.toISOString() !== options.generatedAt) throw new Error('A fixed canonical generation timestamp is required');
 }
 
-async function initialize(options: SourceAuditOptions,compact=false) {
+async function initialize(options: SourceAuditOptions,compact=false,admission?:IssuedActualCompactAdmission) {
   validateScope(options);
-  const source = await auditInventory(options.inventory);
+  const source = admission ? await readIssuedActualInventory(admission,options) : await auditInventory(options.inventory);
   if(options.literalCandidateOrdinary&&source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Literal ordinary candidates require aggregate audit inventory');
   if(options.literalCandidateTables&&source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Literal candidate tables require aggregate audit inventory');
   if (options.titleProducer && source.schemaVersion !== 'usct.retained-source-inventory/v2') throw new Error('Title producer requires aggregate audit inventory');
@@ -74,9 +74,14 @@ async function initialize(options: SourceAuditOptions,compact=false) {
     ...(options.resumeSha256 ? { sha256: options.resumeSha256 } : {}) });
   const writer = await freshAuditWriter(resolve(options.outputDirectory));
   let retained: RetainedAuditMember | undefined;
-  if (streaming) retained = await materializeAuditMember(writer, options.archive, source, options.streamArchiveStamp!);
+  if (streaming) {
+    // Recheck exact held inventory immediately before the first member read.
+    // Never parse a mutable named descriptor in the actual branch.
+    if(admission)await readIssuedActualInventory(admission,options);
+    retained = await materializeAuditMember(writer, options.archive, source, options.streamArchiveStamp!,admission);
+  }
   else await writer.write('input.xml', xml!);
-  const sourceInventory = await auditSourceInventory(writer, source,options.unqualifiedNotesFallback===true);
+  const sourceInventory = await auditSourceInventory(writer, source,options.unqualifiedNotesFallback===true,admission);
   const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, compact?COMPACT_TITLE_WITNESS_PROFILE:options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,compact?COMPACT_REPORT_PROFILE:options.shardedReport ? SHARDED_REPORT_PROFILE : undefined,options.literalSourceBrackets,options.unqualifiedNotesFallback);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
@@ -200,8 +205,8 @@ export async function auditCompactTitleProbe(options:SourceAuditOptions,runtime:
   return runCompactTitle(options,runtime,root,finalProof!==undefined);
 }
 /** Separate direct actual boundary. The current signed integration is
- * deliberately unissued; arbitrary controls fail before filesystem/source
- * access. Do not use invented API/CLI for actual controls.
+ * requires independently issued custody; arbitrary controls fail before
+ * filesystem/source access. Do not use invented API/CLI for actual controls.
  */
 export async function auditActualCompactTitle(control:unknown){
   const admission=requireIssuedActualCompactAdmission(control);
@@ -215,7 +220,7 @@ async function runCompactTitle(options:SourceAuditOptions,runtime:CompactTitleRu
   const fs=await statfs(root,{bigint:true});
   const memory=/^MemAvailable:\s+(\d+)\s+kB$/m.exec(await readFile('/proc/meminfo','utf8'));
   if(!compactProbeStartCapacity(fs.bavail*fs.bsize,memory?Number(memory[1]):0))throw new Error('Private compact probe capacity held before source');
-  const run=await initialize(options,true);
+  const run=await initialize(options,true,admission);
   if(admission)verifyActualCompactPreOwner(admission,run.source,run.recipe,run.acceptedInventory.paths,options);
   if(!run.retained)throw new Error('Private compact probe requires retained source');
   const budget=createCompactTitleBudget(run.writer);run.writer=budget.writer;

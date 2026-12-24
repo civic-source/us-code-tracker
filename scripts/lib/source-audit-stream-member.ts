@@ -9,6 +9,7 @@ import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BigIntStats } from 'node:fs';
 import type { AuditInventory } from './source-audit-input.js';
+import type { IssuedActualCompactAdmission } from './source-audit-compact-actual-admission.js';
 import type { AuditWriter } from './source-audit-io.js';
 import { auditCommand } from './source-audit-process.js';
 
@@ -24,7 +25,12 @@ function dirOk(s:BigIntStats){return s.isDirectory()&&s.uid===BigInt(process.get
 function leafOk(s:BigIntStats){return s.isFile()&&s.nlink===1n&&s.uid===BigInt(process.getuid!())&&(s.mode&0o777n)===0o400n;}
 
 /** Metadata-only parent join. Python independently verifies retained EOF/CRC/SHA. */
-export async function materializeAuditMember(writer:AuditWriter,archiveName:string,source:AuditInventory,archiveStampRaw:string):Promise<RetainedAuditMember> {
+export async function materializeAuditMember(writer:AuditWriter,archiveName:string,source:AuditInventory,archiveStampRaw:string,admission?:IssuedActualCompactAdmission):Promise<RetainedAuditMember> {
+  if(admission){
+    const {actualPythonForIssuedAdmission}=await import('./source-audit-compact-actual-admission.js');
+    await actualPythonForIssuedAdmission(admission);
+    need(admission.source===source&&admission.options.archive===archiveName&&admission.outputDirectory===writer.root&&admission.options.streamArchiveStamp===archiveStampRaw);
+  }
   need(source.schemaVersion==='usct.retained-source-inventory/v2');
   const archiveStamp:unknown=JSON.parse(archiveStampRaw);
   need(decimal(archiveStamp,9)&&JSON.stringify(archiveStamp)===archiveStampRaw);
@@ -34,7 +40,8 @@ export async function materializeAuditMember(writer:AuditWriter,archiveName:stri
   need(a.isFile()&&a.nlink===1n&&exact(stamp(a),archiveStamp)&&a.size===BigInt(source.archive.byteLength)&&dirOk(d));
   const outputIdentity=directory(d);
   await writer.reserve(source.member.byteLength);
-  const result=await auditCommand('python3',['-B',helper,'--archive',archive,'--output',root,
+  const python=admission?await (await import('./source-audit-compact-actual-admission.js')).actualPythonForIssuedAdmission(admission):'python3';
+  const result=await auditCommand(python,['-B',helper,'--archive',archive,'--output',root,
     '--archive-bytes',String(source.archive.byteLength),'--archive-sha256',source.archive.sha256,
     '--archive-stamp',archiveStampRaw,'--archive-entries',String(source.selection.archiveEntries),
     '--member',source.member.name,'--member-bytes',String(source.member.byteLength),'--member-sha256',source.member.sha256,
