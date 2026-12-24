@@ -1,6 +1,6 @@
 """Source-free fake publisher transport tests; no network or real actor."""
-import hashlib,pathlib,subprocess,tempfile,unittest
-from private_hosted_title_audit_runner import acquire_pinned,NoRedirect,InventedOpener
+import hashlib,json,pathlib,subprocess,tempfile,unittest
+from private_hosted_title_audit_runner import acquire_pinned,NoRedirect,InventedOpener,Held,phase,failure_receipt
 from private_hosted_title_audit_seed import REPO,clean_env,hard_file_limit
 URL="https://uscode.house.gov/download.html"
 RAW=b"invented listing"
@@ -40,4 +40,25 @@ class HostedCustodyTests(unittest.TestCase):
         p=self.root/"listing.html";p.write_bytes(b"invented existing")
         with self.assertRaises(FileExistsError):self.check(InventedOpener(RAW))
         self.assertEqual(p.read_bytes(),b"invented existing")
+class HostedFailureTests(unittest.TestCase):
+    def tearDown(self):phase("entry")
+    def test_finite_child_failure_receipt(self):
+        phase("audit-child-result")
+        self.assertEqual(failure_receipt(Held("child-result-held",31,17,9)),{
+            "schema":"usct.private-hosted-title-diagnostic-failure/v1","inventedOnly":True,
+            "phase":"audit-child-result","reason":"child-result-held","directExit":31,
+            "stdoutBytes":17,"stderrBytes":9,"releaseAuthority":False})
+    def test_unknown_exception_never_leaks_detail(self):
+        phase("recipe")
+        sentinel="invented private /path token raw"
+        for error in (ValueError(sentinel),OSError(sentinel),RuntimeError(sentinel),Held(sentinel,999,99999999,99999999)):
+            result=failure_receipt(error)
+            self.assertNotIn(sentinel,json.dumps(result));self.assertEqual(result["phase"],"recipe")
+            self.assertFalse(result["releaseAuthority"]);self.assertNotIn("directExit",result)
+    def test_untrusted_phase_and_out_of_bounds_counts_refuse(self):
+        phase("postflight-owned")
+        with self.assertRaises(ValueError):phase("arbitrary")
+        result=failure_receipt(Held("wall-cap",-9,2*1024**2+1,-1))
+        self.assertEqual(result["phase"],"postflight-owned");self.assertEqual(result["directExit"],-9)
+        self.assertNotIn("stdoutBytes",result);self.assertNotIn("stderrBytes",result)
 if __name__=="__main__":unittest.main()

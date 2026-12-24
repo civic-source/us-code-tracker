@@ -8,6 +8,35 @@ from private_hosted_title_audit_seed import clean_env, fixed_capture, capacity, 
 from private_hosted_title_custody import checked_stream
 P=pathlib.Path
 OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
+PHASES=frozenset(("entry","policy","scope","fixture-root","fixture-xml-zip","fixture-archive","fixture-listing","fixture-git-init","fixture-git-write","fixture-git-commit","fixture-git-ref","recipe","capacity","inventory","audit-owned","audit-child-result","audit-summary","index-readback","postflight-control","postflight-owned","postflight-child-result","postflight-proof","fixture-counts","fixture-cleanup","receipt"))
+REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held"))
+_phase="entry"
+def phase(name):
+    global _phase
+    if name not in PHASES:raise ValueError("hosted phase held")
+    _phase=name
+class Held(ValueError):
+    def __init__(self,reason,rc=None,stdout_bytes=None,stderr_bytes=None):
+        super().__init__("hosted private title held")
+        self.reason=reason
+        self.rc=rc
+        self.stdout_bytes=stdout_bytes
+        self.stderr_bytes=stderr_bytes
+def failure_receipt(error):
+    # No exception strings, argv, paths, raw streams, traceback, or credentials.
+    reason="validation-held"
+    detail={}
+    if type(error) is Held and error.reason in REASONS:
+        reason=error.reason
+        if type(error.rc) is int and -255<=error.rc<=255:detail["directExit"]=error.rc
+        for key,value in (("stdoutBytes",error.stdout_bytes),("stderrBytes",error.stderr_bytes)):
+            if type(value) is int and 0<=value<=2*1024**2:detail[key]=value
+    elif isinstance(error,subprocess.TimeoutExpired):reason="fixed-command-timeout"
+    elif isinstance(error,OSError):reason="os-held"
+    elif isinstance(error,(KeyError,TypeError,AttributeError)):reason="schema-held"
+    elif isinstance(error,ValueError):reason="validation-held"
+    else:reason="unexpected-held"
+    return {"schema":"usct.private-hosted-title-diagnostic-failure/v1","inventedOnly":True,"phase":_phase if _phase in PHASES else "entry","reason":reason,**detail,"releaseAuthority":False}
 def need(ok):
     if not ok:raise ValueError("hosted private title held")
 def sha(raw):return hashlib.sha256(raw).hexdigest()
@@ -133,7 +162,8 @@ def owned_capture(argv,root,env,limits):
         if p.stderr:p.stderr.close()
     rc=p.wait(timeout=5)
     # No receipt on failure; external hosted job teardown remains separate.
-    need(drained and reason is None)
+    if not drained or reason is not None:
+        raise Held(reason or "ownership-or-sampling-held",rc,len(buffers["stdout"]),len(buffers["stderr"]))
     return rc,bytes(buffers["stdout"]),bytes(buffers["stderr"]),round((time.monotonic()-start)*1000),peak
 WHEN="2026-12-24T00:00:00.000Z"
 def current_recipe(env):
@@ -142,33 +172,37 @@ def current_recipe(env):
     need(not err);return json.loads(raw)
 def run_scope(root,source,archive,repo,ref,paths_pin,policy,recipe,env):
     # Only called by invented-only entry until independent actual hosted issue.
-    limits=policy["limits"];capacity(root,policy)
-    inv=root/"inventory.json";emit(inv,wire(source));s=archive.lstat()
+    phase("capacity");limits=policy["limits"];capacity(root,policy)
+    phase("inventory");inv=root/"inventory.json";emit(inv,wire(source));s=archive.lstat()
     need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and archive.resolve()==archive and s.st_size==source["archive"]["byteLength"])
     astamp=stamp(s);title=source["title"];output=root/"output"
     argv=["node","--import","tsx","scripts/audit-source-correction.ts","--inventory",str(inv),"--archive",str(archive),"--data-repo",str(repo),"--accepted-ref",ref,"--generated-at",WHEN,"--all","--title-producer","--literal-candidate-tables","--literal-candidate-ordinary","--accepted-git-batch","--stream-archive-stamp",json.dumps(astamp,separators=(",",":")),"--parse-once-title-witness","--sharded-report","--output",str(output)]
-    rc,out,err,elapsed,peak=owned_capture(argv,root,env,limits)
-    need(rc in (0,1) and not err and stamp(archive.lstat())==astamp)
-    summary=json.loads(out)
+    phase("audit-owned");rc,out,err,elapsed,peak=owned_capture(argv,root,env,limits)
+    phase("audit-child-result")
+    if rc not in (0,1) or err:raise Held("child-result-held",rc,len(out),len(err))
+    need(stamp(archive.lstat())==astamp)
+    phase("audit-summary");summary=json.loads(out)
     need(set(summary)=={"selectedFragmentQualified","operationalFailures","indexSha256","reportSchema"} and type(summary["selectedFragmentQualified"]) is bool and summary["selectedFragmentQualified"]==(rc==0) and summary["operationalFailures"] is False and summary["reportSchema"]=="usct.private-sharded-source-audit/v2")
-    index=output/"audit-report-v2-index.json";st=index.lstat();need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=1024**2)
+    phase("index-readback");index=output/"audit-report-v2-index.json";st=index.lstat();need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=1024**2)
     raw=index.read_bytes();need(len(raw)==st.st_size and sha(raw)==summary["indexSha256"] and stamp(st)==stamp(index.lstat()))
     expected=dict(root=str(output),indexPin=dict(byteLength=len(raw),sha256=sha(raw)),source=source,recipe=recipe,
        member=dict(**source["member"],crc32=source["selection"]["memberCrc32"]),title=title,edition=source["releaseLabel"],acceptedRef=ref,generatedAt=WHEN,
        acceptedPathCount=paths_pin[0],acceptedPathsSha256=paths_pin[1],archiveStamp=astamp,directExit=rc,ownedGroupDrained=True,wallMs=elapsed,sampledGroupRssKiB=peak)
-    control=wire(expected);emit(root/"postflight-control.json",control)
-    rc2,out2,err2,elapsed2,peak2=owned_capture(["node","--import","tsx","scripts/verify-hosted-title-audit.ts",str(root),sha(control)],root,env,limits)
-    need(rc2==0 and not err2 and stamp(archive.lstat())==astamp)
-    proof=json.loads(out2)
+    phase("postflight-control");control=wire(expected);emit(root/"postflight-control.json",control)
+    phase("postflight-owned");rc2,out2,err2,elapsed2,peak2=owned_capture(["node","--import","tsx","scripts/verify-hosted-title-audit.ts",str(root),sha(control)],root,env,limits)
+    phase("postflight-child-result")
+    if rc2!=0 or err2:raise Held("child-result-held",rc2,len(out2),len(err2))
+    need(stamp(archive.lstat())==astamp)
+    phase("postflight-proof");proof=json.loads(out2)
     need(proof["schema"]=="usct.private-hosted-title-diagnostic-readback/v1" and proof["indexPin"]==expected["indexPin"] and proof["directExit"]==rc and proof["ownedGroupDrained"] is True and proof["outerExitObserved"] is False and proof["candidateOnly"] is True and proof["releaseAuthority"] is False)
     # No body, paths, logs or artifacts. The outer workflow conclusion must be
     # independently joined before interpreting this finite public receipt.
     return dict(schema="usct.private-hosted-title-diagnostic-run/v1",inventedOnly=True,recipeSha256=recipe["sha256"],sourceSha256=source["member"]["sha256"],
         acceptedRef=ref,runExit=rc,runWallMs=elapsed,runPeakKiB=peak,postflightExit=rc2,postflightWallMs=elapsed2,postflightPeakKiB=peak2,runStdoutSha256=sha(out),postflightStdoutSha256=sha(out2),proof=proof,outerExitObserved=False,releaseAuthority=False)
 def invented(policy):
-    root=P(tempfile.mkdtemp(prefix="civic-hosted-title-invented-",dir="/tmp"));env=clean_env()
+    phase("fixture-root");root=P(tempfile.mkdtemp(prefix="civic-hosted-title-invented-",dir="/tmp"));env=clean_env()
     try:
-        title="18";sections="".join(f'<section identifier="/us/usc/t18/s{i}"><num>{i}.</num><heading>Invented heading</heading><content>Invented body.</content></section>' for i in range(1,102))
+        phase("fixture-xml-zip");title="18";sections="".join(f'<section identifier="/us/usc/t18/s{i}"><num>{i}.</num><heading>Invented heading</heading><content>Invented body.</content></section>' for i in range(1,102))
         xml=('<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@120-1</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch1"><num>1</num>'+sections+'<section identifier="/us/usc/t18/s102-103"><num>102-103.</num><content>Invented grouped held.</content></section></chapter></title></main></uscDoc>').encode()
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as z:
@@ -176,31 +210,41 @@ def invented(policy):
         z=buf.getvalue()
         # Exact same acquisition sink, injected invented bytes, never network.
         archive=root/"aggregate.zip"
-        archive_capture=acquire_pinned(root,"aggregate.zip",dict(url=policy["archive"]["url"],bytes=len(z),sha256=sha(z)),InventedOpener(z))
+        phase("fixture-archive");archive_capture=acquire_pinned(root,"aggregate.zip",dict(url=policy["archive"]["url"],bytes=len(z),sha256=sha(z)),InventedOpener(z))
         listing=b"invented listing"
-        listing_capture=acquire_pinned(root,"listing.html",dict(url=policy["listing"]["url"],bytes=len(listing),sha256=sha(listing)),InventedOpener(listing))
+        phase("fixture-listing");listing_capture=acquire_pinned(root,"listing.html",dict(url=policy["listing"]["url"],bytes=len(listing),sha256=sha(listing)),InventedOpener(listing))
         need(archive_capture["readbackVerified"] and listing_capture["readbackVerified"])
         source=dict(schemaVersion="usct.retained-source-inventory/v2",title=title,releaseLabel="PL 120-1",
            archive=dict(url="https://uscode.house.gov/download/releasepoints/us/pl/120/1/xml_uscAll@120-1.zip",sha256=sha(z),byteLength=len(z)),
            member=dict(name="usc18.xml",sha256=sha(xml),byteLength=len(xml)),listing=dict(url="https://uscode.house.gov/download.html",sha256=sha(b"invented listing"),byteLength=16),selection=dict(archiveEntries=2,memberCrc32=f"{zlib.crc32(xml):08x}"))
         repo=root/"data";repo.mkdir(mode=0o700)
         def git(*args):return fixed_capture(["git","-C",str(repo),*args],env,65536,10)[0]
-        git("init","--quiet")
+        phase("fixture-git-init");git("init","--quiet")
+        phase("fixture-git-write")
         paths=["statutes/title-18/chapter-1/section-1.md","statutes/title-18/chapter-1/section-101.md"]
         for p in paths:
             dst=repo/p;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_text("---\ncurrent_through: PL 120-1\n---\n# Invented heading\n\nInvented body.\n")
-        git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","--quiet","-m","invented")
-        ref=git("rev-parse","HEAD").decode().strip()
-        result=run_scope(root,source,archive,repo,ref,(len(paths),sha(json.dumps(sorted(paths),separators=(",",":")).encode())),policy,current_recipe(env),env)
-        need(result["proof"]["counts"]["canonical"]==101 and result["proof"]["counts"]["identityHeld"]==1)
-        print(json.dumps(result,separators=(",",":")))
-    finally:
-        # Only this fixed invented scope created the disposable input/output.
-        shutil.rmtree(root)
+        phase("fixture-git-commit");git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","--quiet","-m","invented")
+        phase("fixture-git-ref");ref=git("rev-parse","HEAD").decode().strip()
+        phase("recipe");recipe=current_recipe(env)
+        result=run_scope(root,source,archive,repo,ref,(len(paths),sha(json.dumps(sorted(paths),separators=(",",":")).encode())),policy,recipe,env)
+        phase("fixture-counts");need(result["proof"]["counts"]["canonical"]==101 and result["proof"]["counts"]["identityHeld"]==1)
+    except Exception:
+        # Preserve the primary finite phase even if cleanup also fails.
+        prior_phase=_phase
+        try:shutil.rmtree(root)
+        except Exception:pass
+        phase(prior_phase)
+        raise
+    phase("fixture-cleanup")
+    shutil.rmtree(root)
+    phase("receipt");print(json.dumps(result,separators=(",",":")))
 def main():
-    policy=validate_policy((REPO/"scripts/python/private_hosted_title_audit_policy.json").read_bytes())
-    need(sys.argv[1:]==["--invented"] and policy["actualRunAuthorized"] is False)
+    phase("policy");policy=validate_policy((REPO/"scripts/python/private_hosted_title_audit_policy.json").read_bytes())
+    phase("scope");need(sys.argv[1:]==["--invented"] and policy["actualRunAuthorized"] is False)
     invented(policy)
 if __name__=="__main__":
     try:main()
-    except Exception:sys.exit("hosted private diagnostic held")
+    except Exception as error:
+        print(json.dumps(failure_receipt(error),separators=(",",":"),sort_keys=True),file=sys.stderr)
+        sys.exit(1)
