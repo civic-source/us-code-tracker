@@ -104,12 +104,38 @@ function validateIndex(raw,expected,L){
   return indexValue(rows,end,total);
 }
 
+/** Materialize only bounded frame metadata before allocating archive bytes.
+ * Re-read each held raw leaf at append; actual writer must reproduce every
+ * planned width/hash before writing. No compression ratio assumption.
+ */
+export async function planCompactEvidence(expected,read,overrides={}){
+  const L=limits(overrides), ordered=roster(expected,L), rows=[];
+  let end=0,total=0,rowBytes=0;
+  need(typeof read==='function');
+  for(const e of ordered){
+    const raw=await read(e.path);
+    need(Buffer.isBuffer(raw)&&raw.length===e.byteLength&&sha(raw)===e.sha256);
+    const frame=gzipSync(raw,{level:6});
+    need(frame.length<=L.leafFrame&&end+frame.length<=L.compressed);
+    const row={...e,offset:end,frameBytes:frame.length,frameSha256:sha(frame)};
+    need(unpack(frame,row,L).equals(raw));
+    end+=frame.length;total+=raw.length;rowBytes+=Buffer.byteLength(JSON.stringify(row));
+    need(indexWidth(rowBytes,rows.length+1,end,total)<=L.manifest);rows.push(row);
+  }
+  const index=wire(indexValue(rows,end,total));
+  validateIndex(index,ordered,L);
+  return index;
+}
+
 /** Fresh root is exclusively owned by caller, with no concurrent writers.
  * Fixed expected roster contains logical raw pins, not derived from this writer.
  * append is sequential and bounded; finish emits physical transport only.
  */
-export async function createCompactEvidenceWriter(root,expected,overrides={}){
-  const L=limits(overrides), ordered=roster(expected,L), r=await rootHandle(root);
+export async function createCompactEvidenceWriter(root,expected,overrides={},plannedIndex){
+  const L=limits(overrides), ordered=roster(expected,L);
+  need(plannedIndex===undefined||(Buffer.isBuffer(plannedIndex)&&plannedIndex.length>0&&plannedIndex.length<=L.manifest));
+  const planned=plannedIndex===undefined?null:validateIndex(Buffer.from(plannedIndex),ordered,L);
+  const r=await rootHandle(root);
   let fd;try{need((await readdir(root)).length===0);await space(root,0);fd=await open(join(root,ARCHIVE),'wx+',0o600);await checkedFile(root,ARCHIVE,fd,0o600);}
   catch(e){await fd?.close();await r.dir.close();throw e;}
   let offset=0,rawBytes=0,indexRowBytes=0,closed=false,failed=false,busy=false;
@@ -122,6 +148,7 @@ export async function createCompactEvidenceWriter(root,expected,overrides={}){
       await checkRoot(root,r);const before=await checkedFile(root,ARCHIVE,fd,0o600);need(before.size===BigInt(offset));
       const frame=gzipSync(raw,{level:6});need(frame.length<=L.leafFrame&&offset+frame.length<=L.compressed);
       const row={...e,offset,frameBytes:frame.length,frameSha256:sha(frame)};
+      if(planned)need(JSON.stringify(row)===JSON.stringify(planned.entries[rows.length]));
       const nextRowBytes=indexRowBytes+Buffer.byteLength(JSON.stringify(row));
       need(indexWidth(nextRowBytes,rows.length+1,offset+frame.length,rawBytes+raw.length)<=L.manifest);
       // Verify bytes before writing, then exact readback from the held FD.
@@ -135,6 +162,7 @@ export async function createCompactEvidenceWriter(root,expected,overrides={}){
       need(rows.length===ordered.length&&String((await readdir(root)).sort())===ARCHIVE);
       const width=indexWidth(indexRowBytes,rows.length,offset,rawBytes);need(width<=L.manifest);
       const raw=wire(indexValue(rows,offset,rawBytes));need(raw.length===width);validateIndex(raw,ordered,L);
+      if(planned)need(raw.equals(wire(planned)));
       await checkRoot(root,r);await fd.sync();await fd.chmod(0o400);await fd.sync();
       const a=await checkedFile(root,ARCHIVE,fd,0o400);need(a.size===BigInt(offset));
       await space(root,raw.length);

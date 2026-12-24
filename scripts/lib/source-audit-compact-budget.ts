@@ -38,6 +38,28 @@ async function measure(root:string){
  * logical HTML independently and permanently, irrespective of compression or
  * temporary scratch retirement. One title only, serial trusted parent.
  */
+export type ExactPackProjection={entries:number;rawBytes:number;archiveBytes:number;indexBytes:number};
+export function exactCompactPackAdditional(p:ExactPackProjection,blockBytes:bigint){
+  need(integer(p.rawBytes,256*M)&&p.rawBytes>0&&integer(p.entries,200)&&p.entries>0
+    &&integer(p.archiveBytes,2*p.rawBytes+p.entries*65536)&&p.archiveBytes>0
+    &&integer(p.indexBytes,M)&&p.indexBytes>0&&typeof blockBytes==='bigint'&&blockBytes>0n&&blockBytes<=1048576n);
+  const block=Number(blockBytes),round=(n:number)=>Math.ceil(n/block)*block;
+  // Current raw scratch already exists and is counted by measure(). Keep the
+  // old manifest/metadata slack in addition to exact rounded file allocations.
+  const additional=round(p.archiveBytes)+round(p.indexBytes)+M+block*(p.entries+8);
+  need(integer(additional,MAX));
+  return additional;
+}
+export function exactCompactPackProjection(plan:ExactPackProjection,v:{availableBytes:bigint;blockBytes:bigint;
+  physicalBytes:number;allocatedBytes:number;physicalFiles:number;directories:number;compactFiles:number}){
+  const additional=exactCompactPackAdditional(plan,v.blockBytes);
+  need(typeof v.availableBytes==='bigint'&&v.availableBytes>=RESERVE+BigInt(additional)
+    &&integer(v.physicalBytes,MAX)&&integer(v.allocatedBytes,MAX)&&integer(v.physicalFiles,FILES)
+    &&integer(v.directories,FILES)&&integer(v.compactFiles,FILES)
+    &&v.physicalBytes+additional<=MAX&&v.allocatedBytes+additional<=MAX
+    &&v.physicalFiles+plan.entries+v.compactFiles+3<=FILES&&v.directories+plan.entries+3<=FILES);
+  return additional;
+}
 export function createCompactTitleBudget(original:AuditWriter){
   need(typeof original.remaining==='function');
   let compactRaw=0,compactFiles=0,peakAllocated=0;
@@ -73,6 +95,14 @@ export function createCompactTitleBudget(original:AuditWriter){
       const additional=(kind==='pack'?2*rawBytes+entries*65536:rawBytes)+M+slack;
       need(integer(additional,MAX));const p=await measure(original.root);
       need(p.bytes+additional<=MAX&&p.allocatedBytes+additional<=MAX&&p.files+entries+compactFiles+3<=FILES&&p.dirs+entries+3<=FILES);
+      await free(original.root,additional);peakAllocated=Math.max(peakAllocated,p.allocatedBytes);left();
+      return {allocatedBytes:p.allocatedBytes,additionalBound:additional};
+    },
+    async beforeExactPack(rawBytes:number,entries:number,plan:ExactPackProjection){
+      need(plan.rawBytes===rawBytes&&plan.entries===entries&&integer(plan.indexBytes,M)&&plan.indexBytes>0&&plan.indexBytes<=left());
+      const p=await measure(original.root),fs=await statfs(original.root,{bigint:true});
+      const additional=exactCompactPackProjection(plan,{availableBytes:fs.bavail*fs.bsize,blockBytes:fs.bsize,
+        physicalBytes:p.bytes,allocatedBytes:p.allocatedBytes,physicalFiles:p.files,directories:p.dirs,compactFiles});
       await free(original.root,additional);peakAllocated=Math.max(peakAllocated,p.allocatedBytes);left();
       return {allocatedBytes:p.allocatedBytes,additionalBound:additional};
     },
