@@ -3,6 +3,7 @@ from collections import Counter
 
 import release_coverage as coverage
 import private_stage_receipt_index as index
+from release_checkpoint import edition as checkpoint_edition
 
 QUEUE_SCHEMA = "usct.private-qualification-work-queue/v1"
 # These labels describe work, not aliases for independently verified stages.
@@ -14,6 +15,17 @@ TOTAL_RECEIPT_CAP = 32 * 1024**2
 def need(ok):
     if not ok:
         raise ValueError("private-qualification-queue-held")
+
+
+def queue_edition(value):
+    """Accept the retained V2 checkpoint spelling; preserve the old digest spelling."""
+    if type(value) is dict and type(value.get("release")) is str and value["release"].startswith("pl-"):
+        result = checkpoint_edition(value)
+        through = int(value["release"].split("-")[2])
+        exclusions = [int(x) for x in value["exclusions"]]
+        need(exclusions == sorted(set(exclusions)) and all(x < through for x in exclusions))
+        return result
+    return coverage._online_edition(value)
 
 
 def next_stage(row):
@@ -49,7 +61,7 @@ def queue(*, contract_bytes, contract_pin, metadata_bytes, metadata_pin,
     contract = coverage.load(contract_bytes,contract_pin)
     slots = coverage.slots_table(contract["slots"])
     members = {v["member"]:k for k,v in slots.items() if v["member"] is not None}
-    edition = coverage._online_edition(contract["edition"])
+    edition = queue_edition(contract["edition"])
     found, manifest, total = {}, [], 0
     for receipt in receipts:
         need(type(receipt) is dict and receipt.keys()=={"index_raw","index_sha256","scope_raw","scope_sha256","artifacts"})

@@ -1,7 +1,7 @@
 """Source-free complete synthetic manifest and receipt join."""
 import copy
 import unittest
-from private_qualification_queue import queue
+from private_qualification_queue import queue, queue_edition
 from private_stage_receipt_index import export_index, wire as index_wire
 from test_release_coverage import fixture, h, witness_for, wire
 
@@ -84,6 +84,30 @@ class QueueTest(unittest.TestCase):
         self.assertNotEqual(base["receiptManifest"],changed["receiptManifest"])
         changed_recipe=self.run_queue(c,m,w,[],recipe="another recipe")
         self.assertNotEqual(changed_recipe["recipePins"],base["recipePins"])
+
+    def test_retained_v2_edition_and_digest_spelling(self):
+        c,m,w=made()
+        c["edition"]={"release":"pl-119-162","exclusions":["155"]}
+        m["edition"]=c["edition"]
+        m["contractSha256"]=h(wire(c))
+        w=witness_for(c,m)
+        r=self.run_queue(c,m,w,[indexed(edition="Online@119-162not155")])
+        row=next(v for v in r["rows"] if v["slot"]=="usc:2")
+        self.assertEqual(row["receiptState"],"complete")
+        self.assertEqual(queue_edition(c["edition"]),"Online@119-162not155")
+        self.assertEqual(queue_edition({"release":"119-162","exclusions":["119-155"]}),"Online@119-162not155")
+        self.assertEqual(queue_edition({"release":"1-1","exclusions":[]}),"Online@1-1")
+        for bad in (
+            {"release":"pl-119-162","exclusions":["155","150"]},
+            {"release":"pl-119-162","exclusions":["155","155"]},
+            {"release":"pl-119-162","exclusions":["162"]},
+            {"release":"pl-119-162","exclusions":["0155"]},
+            {"release":"pl-119-0162","exclusions":[]},
+            {"release":"119-162","exclusions":["155"]},
+            {"release":"pl-119-162","exclusions":["119-155"]},
+        ):
+            with self.assertRaises(ValueError):
+                queue_edition(bad)
 
     def test_duplicate_and_changed_bytes_refuse(self):
         c,m,w=made()

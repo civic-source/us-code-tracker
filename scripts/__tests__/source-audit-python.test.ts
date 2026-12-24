@@ -374,7 +374,7 @@ it.each([
   ['test_regular_grouped_census.py', 8],
   ['test_release_coverage_renumbered_association.py', 7],
   ['test_private_stage_receipt_index.py', 8],
-  ['test_private_qualification_queue.py', 4],
+  ['test_private_qualification_queue.py', 5],
   ['test_private_restored_replacement_runner.py', 3],
 ] as const)('checks bounded source-free qualification fixtures in %s', (pattern, count) => {
   const root = resolve('scripts/python');
