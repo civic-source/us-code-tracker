@@ -3,11 +3,14 @@ import { err, ok, type Result } from '@civic-source/types';
 import { auditInventory, auditSource, requireAuditCommit, acceptedAuditInventory } from './source-audit-input.js';
 import { auditJson, auditSha, freshAuditWriter } from './source-audit-io.js';
 import { auditSourceInventory, type AuditSourceInventory, type AuditSourceRecord } from './source-audit-oracle.js';
-import { auditBatch } from './source-audit-batch.js';
+import { auditBatch,prepareTitleAuditBatch,finishTitleAuditBatch,type PreparedAuditBatch } from './source-audit-batch.js';
+import { auditTitleWitness,TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
+import { privateShardedTitleWriter,SHARDED_REPORT_PROFILE } from './source-audit-sharded-parent.js';
 import { sourceAuditRecipe } from './source-audit-recipe.js';
 import { loadAuditResume } from './source-audit-resume.js';
 import { auditTransport } from './source-audit-transport.js';
 import { auditTitleProducer } from './source-audit-title-producer.js';
+import { materializeAuditMember, STREAM_MEMBER_PROFILE, type RetainedAuditMember } from './source-audit-stream-member.js';
 
 export interface SourceAuditOptions {
   inventory: string; archive: string; dataRepository: string; acceptedRef: string;
@@ -16,9 +19,12 @@ export interface SourceAuditOptions {
   acceptedGitBatch?: true;
   literalCandidateTables?: true;
   literalCandidateOrdinary?: true;
+  streamArchiveStamp?: string;
+  parseOnceTitleWitness?: true;
+  shardedReport?: true;
 }
 type AuditRow = Record<string, unknown> & { candidatePass: boolean; index: number };
-interface AuditSummary { selectedFragmentQualified: boolean; operationalFailures: boolean; manifestSha256: string }
+type AuditSummary = {selectedFragmentQualified:boolean;operationalFailures:boolean}&({manifestSha256:string}|{indexSha256:string;reportSchema:'usct.private-sharded-source-audit/v2'});
 
 function selectedRecords(options: SourceAuditOptions, source: AuditSourceInventory): AuditSourceRecord[] {
   if (options.all) return source.records;
@@ -31,6 +37,9 @@ function selectedRecords(options: SourceAuditOptions, source: AuditSourceInvento
 
 function validateScope(options: SourceAuditOptions): void {
   if(options.acceptedGitBatch!==undefined&&(options.acceptedGitBatch!==true||options.titleProducer!==true||options.all!==true||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined))throw new Error('Accepted Git batch requires cold all-owner title producer');
+  if(options.shardedReport!==undefined&&(options.shardedReport!==true||options.parseOnceTitleWitness!==true))throw new Error('Sharded report requires cold parse-once title witness');
+  if(options.parseOnceTitleWitness!==undefined&&(options.parseOnceTitleWitness!==true||options.streamArchiveStamp===undefined))throw new Error('Parse-once witness requires cold streaming aggregate title audit');
+  if (options.streamArchiveStamp !== undefined && (typeof options.streamArchiveStamp !== 'string' || !options.titleProducer || !options.all || options.sections || options.resumeFrom !== undefined || options.resumeSha256 !== undefined)) throw new Error('Streaming selected member requires cold aggregate all-owner title producer');
   if(options.literalCandidateOrdinary!==undefined&&options.literalCandidateOrdinary!==true)throw new Error('Invalid private literal ordinary candidate profile');
   if(options.literalCandidateTables!==undefined&&options.literalCandidateTables!==true)throw new Error('Invalid private literal candidate table profile');
   if (options.titleProducer && (!options.all || options.sections || options.resumeFrom || options.resumeSha256)) throw new Error('Title producer requires a cold all-owner audit');
@@ -48,18 +57,21 @@ async function initialize(options: SourceAuditOptions) {
   if(options.literalCandidateTables&&source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Literal candidate tables require aggregate audit inventory');
   if (options.titleProducer && source.schemaVersion !== 'usct.retained-source-inventory/v2') throw new Error('Title producer requires aggregate audit inventory');
   await requireAuditCommit(options.dataRepository, options.acceptedRef);
-  const xml = await auditSource(options.archive, source);
+  const streaming = options.streamArchiveStamp !== undefined;
+  const xml = streaming ? undefined : await auditSource(options.archive, source);
   const resume = await loadAuditResume({ ...(options.resumeFrom ? { directory: options.resumeFrom } : {}),
     ...(options.resumeSha256 ? { sha256: options.resumeSha256 } : {}) });
   const writer = await freshAuditWriter(resolve(options.outputDirectory));
-  await writer.write('input.xml', xml);
+  let retained: RetainedAuditMember | undefined;
+  if (streaming) retained = await materializeAuditMember(writer, options.archive, source, options.streamArchiveStamp!);
+  else await writer.write('input.xml', xml!);
   const sourceInventory = await auditSourceInventory(writer, source);
-  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch);
+  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,options.shardedReport ? SHARDED_REPORT_PROFILE : undefined);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
-  return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, selected: selectedRecords(options, sourceInventory) };
+  return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, retained, selected: selectedRecords(options, sourceInventory) };
 }
-type AuditRun = Awaited<ReturnType<typeof initialize>>;
+type AuditRun = Awaited<ReturnType<typeof initialize>> & {titleWitness?:{operationSha256:string;receiptSha256:string}};
 
 async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): Promise<AuditSummary> {
   const { options, writer, source, sourceInventory, recipe, acceptedInventory, selected, resume } = run;
@@ -68,10 +80,12 @@ async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): P
   const selectedFragmentQualified = records.length > 0 && records.every(item => item.candidatePass)
     && (!options.all || acceptedInventory.extraPaths.length === 0);
   const manifest = { schemaVersion: 'usct.source-correction-audit/v1', state: 'renderer-fragment-audit', source, sourceInventory, recipe, acceptedInventory,
-    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}), ...(recipe.acceptedGitReadProfile ? {acceptedGitReadProfile:recipe.acceptedGitReadProfile} : {}) },
+    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}), ...(recipe.candidateOrdinaryTypography ? {candidateOrdinaryTypography:recipe.candidateOrdinaryTypography} : {}), ...(recipe.acceptedGitReadProfile ? {acceptedGitReadProfile:recipe.acceptedGitReadProfile} : {}),
+      ...(run.retained ? {sourceTransportProfile: STREAM_MEMBER_PROFILE, inputMaterializationReceiptSha256:run.retained.receiptSha256} : {}),
+      ...(run.titleWitness?{titleWitnessProfile:TITLE_WITNESS_PROFILE,titleWitnessOperationSha256:run.titleWitness.operationSha256,titleWitnessReceiptSha256:run.titleWitness.receiptSha256}:{}) },
     acceptedRef: options.acceptedRef, generatedAt: options.generatedAt, selectedFragmentQualified, operationalFailures,
     completeInventoryFragmentQualified: Boolean(options.all) && selectedFragmentQualified, publisherAcquisitionVerified: false,
-    dataAccepted: false, buildCompleted: false, deploymentVerified: false, batches, records, transport: await auditTransport(writer.root) };
+    dataAccepted: false, buildCompleted: false, deploymentVerified: false, batches, records, transport: await auditTransport(writer.root,'',undefined,run.retained,run.titleWitness) };
   const bytes = auditJson(manifest);
   if (Buffer.byteLength(bytes) > 32 * 1024 ** 2) throw new Error('Canonical audit manifest exceeds 32 MiB');
   await writer.write('audit-manifest.json', bytes);
@@ -82,18 +96,46 @@ async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): P
 /** Stage independent diagnostics; accepted corpus, checkpoints, tags and publication state remain read-only. */
 export async function auditSourceCorrection(options: SourceAuditOptions): Promise<Result<AuditSummary>> {
   try {
-    const run = await initialize(options);
+    const run:AuditRun = await initialize(options);
     const canonical = run.selected.filter(record => record.identityState === 'canonical_single');
     const titleManifests = options.titleProducer && canonical.length ? await auditTitleProducer(run.writer, run.source, options.generatedAt, canonical) : undefined;
     const records: AuditRow[] = [];
     const batches = [];
+    const prepared:PreparedAuditBatch[]=[];
+    const sharded=options.shardedReport&&run.retained?privateShardedTitleWriter(run.writer,{source:run.source,sourceInventory:run.sourceInventory,recipe:run.recipe,acceptedInventory:run.acceptedInventory,acceptedRef:options.acceptedRef,generatedAt:options.generatedAt,retained:run.retained}):undefined;
+    if(options.shardedReport&&!sharded)throw new Error('Sharded report requires retained input');
+    let completedWindows=0;
     for (let index = 0; index < canonical.length; index += 100) {
       const name = `batch-${String(index / 100).padStart(4, '0')}`;
       const titleProducerManifestSha = titleManifests?.get(name);
       if (titleManifests && !titleProducerManifestSha) throw new Error('Missing completed title producer window');
-      const batch = await auditBatch(run.writer, { ...run, acceptedPaths: run.acceptedInventory.paths,
-        records: canonical.slice(index, index + 100), name, ...(titleProducerManifestSha ? { titleProducerManifestSha } : {}) });
-      records.push(...batch.records); batches.push(batch.manifest);
+      const context={...run,acceptedPaths:run.acceptedInventory.paths,records:canonical.slice(index,index+100),name,...(titleProducerManifestSha?{titleProducerManifestSha}:{})};
+      if(options.parseOnceTitleWitness)prepared.push(await prepareTitleAuditBatch(run.writer,context));
+      else {const batch=await auditBatch(run.writer,context);records.push(...batch.records);batches.push(batch.manifest);}
+    }
+    if(options.parseOnceTitleWitness){
+      if(!run.retained||!prepared.length)throw new Error('Parse-once title witness requires retained input and canonical windows');
+      for await(const item of auditTitleWitness(run.writer,run.source,run.retained,prepared)){
+        const pins={operationSha256:item.operationSha256,receiptSha256:item.receiptSha256};
+        if(run.titleWitness&&JSON.stringify(run.titleWitness)!==JSON.stringify(pins))throw new Error('Title witness receipt closure differs');
+        run.titleWitness=pins;
+        const batch=await finishTitleAuditBatch(run.writer,item.prepared,item.witnesses);
+        if(sharded)await sharded.addCanonical(item.prepared.context.records,batch.manifest,batch.records);
+        else {records.push(...batch.records);batches.push(batch.manifest);}
+        completedWindows++;
+      }
+      if(!run.titleWitness||completedWindows!==prepared.length)throw new Error('Title witness result closure differs');
+      prepared.length=0;
+    }
+    if(sharded){
+      const held=run.selected.filter(record=>record.identityState!=='canonical_single');
+      for(let index=0;index<held.length;index+=100){
+        const expected=held.slice(index,index+100);
+        await sharded.addIdentity(expected,expected.map(record=>({...record,candidatePass:false,storedPass:false,classification:'identity_unresolved'})));
+      }
+      if(!run.titleWitness)throw new Error('Missing sharded title witness terminal');
+      await run.writer.write('audit-operation.json',auditJson({reusedCandidates:run.resume.reusedCandidates,invalidatedCandidates:run.resume.invalidatedCandidates}));
+      return ok(await sharded.finish(run.titleWitness));
     }
     for (const record of run.selected.filter(record => record.identityState !== 'canonical_single')) {
       records.push({ ...record, candidatePass: false, storedPass: false, classification: 'identity_unresolved' });

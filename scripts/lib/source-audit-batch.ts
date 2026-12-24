@@ -255,7 +255,7 @@ function classification(state: { operationallyComplete: boolean; acceptedPathMat
   return state.missingStored ? 'new_source_record_fragment_pass' : 'stored_failure_current_fragment_pass';
 }
 
-async function runAuditBatch(writer: AuditWriter, context: BatchContext, metrics: AuditPhaseMetrics) {
+async function prepareAuditBatch(writer: AuditWriter, context: BatchContext, metrics: AuditPhaseMetrics) {
   const inputs = await recordInputs(context, metrics);
   const stageAt = auditClock();
   const candidate = await stage(writer, context, inputs);
@@ -274,10 +274,13 @@ async function runAuditBatch(writer: AuditWriter, context: BatchContext, metrics
     } else rendered.push(await renderRecord(writer, context, input, candidate, metrics));
   }
   const checks = rendered.flatMap(item => item.checks);
-  const witnessAt = auditClock();
-  const witnesses: Map<string, AuditWitness> = checks.length ? await auditBatchWitnesses(writer, { checks,
-    sourceSha: context.source.member.sha256, batch: context.name, aggregateEditorial: context.source.schemaVersion === 'usct.retained-source-inventory/v2' }) : new Map();
-  metrics.mark('witness', witnessAt);
+  return { rendered, producerHeld, candidate, checks, context, metrics };
+}
+
+export type PreparedAuditBatch = Awaited<ReturnType<typeof prepareAuditBatch>>;
+
+function finishPreparedAuditBatch(prepared: PreparedAuditBatch,witnesses:Map<string,AuditWitness>) {
+  const {rendered,producerHeld,candidate,context}=prepared;
   const records = rendered.map(({ record }) => {
     const current = witnesses.get(`${record.section}-candidate`)!;
     const stored = witnesses.get(`${record.section}-stored`);
@@ -290,6 +293,31 @@ async function runAuditBatch(writer: AuditWriter, context: BatchContext, metrics
       candidateWitness: compactAuditWitness(current), storedWitness: compactAuditWitness(stored) };
   });
   return { records: [...records, ...producerHeld], manifest: { name: context.name, sections: context.records.map(record => record.section!), candidate } };
+}
+
+async function runAuditBatch(writer:AuditWriter,context:BatchContext,metrics:AuditPhaseMetrics) {
+  const prepared=await prepareAuditBatch(writer,context,metrics);
+  const witnessAt=auditClock();
+  const witnesses: Map<string, AuditWitness> = prepared.checks.length ? await auditBatchWitnesses(writer, { checks:prepared.checks,
+    sourceSha: context.source.member.sha256, batch: context.name, aggregateEditorial: context.source.schemaVersion === 'usct.retained-source-inventory/v2' }) : new Map();
+  metrics.mark('witness',witnessAt);
+  return finishPreparedAuditBatch(prepared,witnesses);
+}
+
+/** Cold title profile preserves compact render metadata; never retain old Markdown buffers. */
+export async function prepareTitleAuditBatch(writer:AuditWriter,context:BatchContext):Promise<PreparedAuditBatch> {
+  const metrics=auditPhaseMetrics(context.name,context.options.acceptedGitBatch);
+  try{return await prepareAuditBatch(writer,context,metrics);}
+  catch(error:unknown){try{await metrics.write(writer,false);}catch{/* preserve primary failure */}throw error;}
+}
+
+/** One shared title-witness time is retained in a distinct operation receipt. */
+export async function finishTitleAuditBatch(writer:AuditWriter,prepared:PreparedAuditBatch,witnesses:Map<string,AuditWitness>) {
+  let result:ReturnType<typeof finishPreparedAuditBatch>;
+  try{result=finishPreparedAuditBatch(prepared,witnesses);}
+  catch(error:unknown){try{await prepared.metrics.write(writer,false);}catch{/* preserve primary failure */}throw error;}
+  await prepared.metrics.write(writer,true);
+  return result;
 }
 
 /** Preserve completed or finite failed batch timing separately from canonical evidence. */
