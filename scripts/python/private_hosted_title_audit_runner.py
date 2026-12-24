@@ -1,0 +1,206 @@
+"""Hosted source-free full runner integration. Genuine T7 remains unissued.
+
+Only --invented may run; no publisher network request in this mode. Future
+reviewed activation requires immutable hosted runtime/policy/one-use admission.
+"""
+import hashlib,io,json,os,pathlib,re,selectors,shutil,signal,stat,subprocess,sys,tempfile,time,unicodedata,urllib.request,zipfile,zlib
+from private_hosted_title_audit_seed import clean_env, fixed_capture, capacity, validate_policy, REPO, POLICY_SHA
+from private_hosted_title_custody import checked_stream
+P=pathlib.Path
+OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
+def need(ok):
+    if not ok:raise ValueError("hosted private title held")
+def sha(raw):return hashlib.sha256(raw).hexdigest()
+def wire(value):return (json.dumps(value,indent=2,ensure_ascii=False,allow_nan=False)+"\n").encode()
+def stamp(s):return [str(x) for x in (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)]
+def emit(path,raw):
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
+    try:
+        with os.fdopen(fd,"wb",closefd=False) as f:
+            need(f.write(raw)==len(raw));f.flush();os.fsync(fd)
+        s=os.fstat(fd);need(stamp(s)==stamp(path.lstat()) and s.st_nlink==1 and s.st_size==len(raw))
+    finally:os.close(fd)
+    d=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(d)
+    finally:os.close(d)
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        raise ValueError("publisher redirect held")
+class InventedResponse(io.BytesIO):
+    def __init__(self,raw,url,status=200,length=None,encoding=None):
+        super().__init__(raw);self.url=url;self.status=status
+        self.headers={"Content-Length":str(len(raw) if length is None else length)}
+        if encoding is not None:self.headers["Content-Encoding"]=encoding
+    def geturl(self):return self.url
+class InventedOpener:
+    """Only byte-backed invented transport; no real network constructor."""
+    def __init__(self,raw,final_url=None,status=200,length=None,encoding=None):
+        self.raw=raw;self.final_url=final_url;self.status=status;self.length=length;self.encoding=encoding
+    def open(self,request,timeout):
+        need(timeout==15);return InventedResponse(self.raw,self.final_url or request.full_url,self.status,self.length,self.encoding)
+def acquire_pinned(root,name,pin,opener=None):
+    """Preactivation fixture-only transport. No real opener exists here.
+    Require exact local invented transport before any path or acquisition."""
+    need(type(opener) is InventedOpener)
+    need(name in {"listing.html","aggregate.zip"} and pin["url"] in OFFICIAL)
+    need((name=="listing.html")==pin["url"].endswith("/download.html"))
+    need(root.resolve()==root and stat.S_IMODE(root.lstat().st_mode)==0o700 and root.lstat().st_uid==os.geteuid())
+    cap=1024**2 if name=="listing.html" else 128*1024**2
+    dest=root/name;fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
+    owned=os.fstat(fd)
+    try:
+        deadline=time.monotonic()+120
+        response=opener.open(urllib.request.Request(pin["url"],headers={"Accept-Encoding":"identity"},method="GET"),timeout=15)
+        with response:
+            need(response.geturl()==pin["url"] and response.status==200 and response.headers.get("Content-Encoding","identity")=="identity")
+            declared=response.headers.get("Content-Length")
+            need(declared is None or (re.fullmatch("[0-9]+",declared) and int(declared)==pin["bytes"]))
+            with os.fdopen(fd,"wb",closefd=False) as f:
+                class DeadlineReader:
+                    def read(self,n):
+                        need(time.monotonic()<=deadline);b=response.read(n);need(time.monotonic()<=deadline);return b
+                receipt=checked_stream(DeadlineReader(),f,pin["bytes"],pin["sha256"],cap);f.flush();os.fsync(fd)
+        now=os.fstat(fd);need(now.st_dev==owned.st_dev and now.st_ino==owned.st_ino and now.st_nlink==1 and now.st_size==pin["bytes"] and stamp(now)==stamp(dest.lstat()))
+        rd=os.open(dest,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        try:
+            need(stamp(os.fstat(rd))==stamp(now));h=hashlib.sha256();width=0
+            while True:
+                b=os.read(rd,65536)
+                if not b:break
+                width+=len(b);need(width<=pin['bytes']);h.update(b)
+            need(width==pin['bytes'] and h.hexdigest()==pin['sha256'] and stamp(os.fstat(rd))==stamp(now)==stamp(dest.lstat()))
+        finally:os.close(rd)
+        d=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(d)
+        finally:os.close(d)
+        return {**receipt,"namedStamp":stamp(now),"resolvedUrl":pin["url"],"readbackVerified":True}
+    except Exception:
+        # Remove only the positively owned partial acquisition. No retry.
+        try:
+            n=dest.lstat()
+            if (n.st_dev,n.st_ino)==(owned.st_dev,owned.st_ino):dest.unlink()
+        except FileNotFoundError:pass
+        raise
+    finally:os.close(fd)
+def groups(env):
+    raw,err=fixed_capture(["ps","-o","pid=,pgid=,rss=","-e"],env,2*1024**2,3);need(not err)
+    result={}
+    for line in raw.decode("ascii").splitlines():
+        pid,pgid,rss=map(int,line.split());need(pid>0 and pgid>0 and rss>=0)
+        result.setdefault(pgid,{})[pid]=rss
+    return result
+def owned_capture(argv,root,env,limits):
+    """Fixed caller commands only. Parent reads bounded pipes, never spills
+    unbounded raw logs or uses RLIMIT_FSIZE on large legal artifacts."""
+    p=subprocess.Popen(argv,cwd=REPO,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    sel=selectors.DefaultSelector();buffers={"stdout":bytearray(),"stderr":bytearray()}
+    caps={"stdout":limits["stdoutBytes"],"stderr":limits["stderrBytes"]}
+    start=time.monotonic();peak=0;reason=None;drained=False
+    try:
+        need(p.stdout is not None and p.stderr is not None)
+        for name,stream in (("stdout",p.stdout),("stderr",p.stderr)):
+            os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,name)
+        while True:
+            if time.monotonic()-start>limits["wallSeconds"]:reason="wall-cap";break
+            need(os.getpgid(p.pid)==p.pid and os.getsid(p.pid)==p.pid)
+            members=groups(env).get(p.pid,{});need(p.pid in members)
+            peak=max(peak,sum(members.values()))
+            if peak>limits["sampledRssKiB"]:reason="rss-cap";break
+            if shutil.disk_usage(root).free<limits["reserveBytes"]:reason="disk-reserve";break
+            for key,_ in sel.select(.05):
+                try:b=os.read(key.fileobj.fileno(),65536)
+                except BlockingIOError:continue
+                if not b:sel.unregister(key.fileobj);continue
+                name=key.data
+                if len(buffers[name])+len(b)>caps[name]:reason="stream-cap";break
+                buffers[name].extend(b)
+            if reason:break
+            done=os.waitid(os.P_PID,p.pid,os.WEXITED|os.WNOHANG|os.WNOWAIT)
+            if done is not None and done.si_pid==p.pid and not sel.get_map():
+                final=groups(env).get(p.pid,{});peak=max(peak,sum(final.values()))
+                if set(final)!={p.pid}:reason="residual-group";break
+                if peak>limits["sampledRssKiB"] or time.monotonic()-start>limits["wallSeconds"]:reason="final-resource-cap";break
+                drained=True;break
+    except Exception:reason="ownership-or-sampling-held"
+    finally:
+        if not drained:
+            try:
+                if os.getpgid(p.pid)==p.pid and os.getsid(p.pid)==p.pid:os.killpg(p.pid,signal.SIGKILL)
+                else:os.kill(p.pid,signal.SIGKILL)
+            except OSError:pass
+        sel.close()
+        if p.stdout:p.stdout.close()
+        if p.stderr:p.stderr.close()
+    rc=p.wait(timeout=5)
+    # No receipt on failure; external hosted job teardown remains separate.
+    need(drained and reason is None)
+    return rc,bytes(buffers["stdout"]),bytes(buffers["stderr"]),round((time.monotonic()-start)*1000),peak
+WHEN="2026-12-24T00:00:00.000Z"
+def current_recipe(env):
+    js='import {sourceAuditRecipe} from "./scripts/lib/source-audit-recipe.ts";const i=JSON.parse(process.argv[1]);console.log(JSON.stringify(await sourceAuditRecipe(i,true,true,true,"selected-stream-file/v1","prepared-source-title/v1","sharded-title-report/v2")));'
+    raw,err=fixed_capture(["node","--import","tsx","--input-type=module","-e",js,json.dumps(dict(pythonRuntimeVersion=".".join(map(str,sys.version_info[:3])),normalizationUnicodeVersion=unicodedata.unidata_version))],env,65536,30)
+    need(not err);return json.loads(raw)
+def run_scope(root,source,archive,repo,ref,paths_pin,policy,recipe,env):
+    # Only called by invented-only entry until independent actual hosted issue.
+    limits=policy["limits"];capacity(root,policy)
+    inv=root/"inventory.json";emit(inv,wire(source));s=archive.lstat()
+    need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and archive.resolve()==archive and s.st_size==source["archive"]["byteLength"])
+    astamp=stamp(s);title=source["title"];output=root/"output"
+    argv=["node","--import","tsx","scripts/audit-source-correction.ts","--inventory",str(inv),"--archive",str(archive),"--data-repo",str(repo),"--accepted-ref",ref,"--generated-at",WHEN,"--all","--title-producer","--literal-candidate-tables","--literal-candidate-ordinary","--accepted-git-batch","--stream-archive-stamp",json.dumps(astamp,separators=(",",":")),"--parse-once-title-witness","--sharded-report","--output",str(output)]
+    rc,out,err,elapsed,peak=owned_capture(argv,root,env,limits)
+    need(rc in (0,1) and not err and stamp(archive.lstat())==astamp)
+    summary=json.loads(out)
+    need(set(summary)=={"selectedFragmentQualified","operationalFailures","indexSha256","reportSchema"} and type(summary["selectedFragmentQualified"]) is bool and summary["selectedFragmentQualified"]==(rc==0) and summary["operationalFailures"] is False and summary["reportSchema"]=="usct.private-sharded-source-audit/v2")
+    index=output/"audit-report-v2-index.json";st=index.lstat();need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=1024**2)
+    raw=index.read_bytes();need(len(raw)==st.st_size and sha(raw)==summary["indexSha256"] and stamp(st)==stamp(index.lstat()))
+    expected=dict(root=str(output),indexPin=dict(byteLength=len(raw),sha256=sha(raw)),source=source,recipe=recipe,
+       member=dict(**source["member"],crc32=source["selection"]["memberCrc32"]),title=title,edition=source["releaseLabel"],acceptedRef=ref,generatedAt=WHEN,
+       acceptedPathCount=paths_pin[0],acceptedPathsSha256=paths_pin[1],archiveStamp=astamp,directExit=rc,ownedGroupDrained=True,wallMs=elapsed,sampledGroupRssKiB=peak)
+    control=wire(expected);emit(root/"postflight-control.json",control)
+    rc2,out2,err2,elapsed2,peak2=owned_capture(["node","--import","tsx","scripts/verify-hosted-title-audit.ts",str(root),sha(control)],root,env,limits)
+    need(rc2==0 and not err2 and stamp(archive.lstat())==astamp)
+    proof=json.loads(out2)
+    need(proof["schema"]=="usct.private-hosted-title-diagnostic-readback/v1" and proof["indexPin"]==expected["indexPin"] and proof["directExit"]==rc and proof["ownedGroupDrained"] is True and proof["outerExitObserved"] is False and proof["candidateOnly"] is True and proof["releaseAuthority"] is False)
+    # No body, paths, logs or artifacts. The outer workflow conclusion must be
+    # independently joined before interpreting this finite public receipt.
+    return dict(schema="usct.private-hosted-title-diagnostic-run/v1",inventedOnly=True,recipeSha256=recipe["sha256"],sourceSha256=source["member"]["sha256"],
+        acceptedRef=ref,runExit=rc,runWallMs=elapsed,runPeakKiB=peak,postflightExit=rc2,postflightWallMs=elapsed2,postflightPeakKiB=peak2,runStdoutSha256=sha(out),postflightStdoutSha256=sha(out2),proof=proof,outerExitObserved=False,releaseAuthority=False)
+def invented(policy):
+    root=P(tempfile.mkdtemp(prefix="civic-hosted-title-invented-",dir="/tmp"));env=clean_env()
+    try:
+        title="18";sections="".join(f'<section identifier="/us/usc/t18/s{i}"><num>{i}.</num><heading>Invented heading</heading><content>Invented body.</content></section>' for i in range(1,102))
+        xml=('<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@120-1</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch1"><num>1</num>'+sections+'<section identifier="/us/usc/t18/s102-103"><num>102-103.</num><content>Invented grouped held.</content></section></chapter></title></main></uscDoc>').encode()
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("usc18.xml",xml);z.writestr("usc54.xml",b"invented control")
+        z=buf.getvalue()
+        # Exact same acquisition sink, injected invented bytes, never network.
+        archive=root/"aggregate.zip"
+        archive_capture=acquire_pinned(root,"aggregate.zip",dict(url=policy["archive"]["url"],bytes=len(z),sha256=sha(z)),InventedOpener(z))
+        listing=b"invented listing"
+        listing_capture=acquire_pinned(root,"listing.html",dict(url=policy["listing"]["url"],bytes=len(listing),sha256=sha(listing)),InventedOpener(listing))
+        need(archive_capture["readbackVerified"] and listing_capture["readbackVerified"])
+        source=dict(schemaVersion="usct.retained-source-inventory/v2",title=title,releaseLabel="PL 120-1",
+           archive=dict(url="https://uscode.house.gov/download/releasepoints/us/pl/120/1/xml_uscAll@120-1.zip",sha256=sha(z),byteLength=len(z)),
+           member=dict(name="usc18.xml",sha256=sha(xml),byteLength=len(xml)),listing=dict(url="https://uscode.house.gov/download.html",sha256=sha(b"invented listing"),byteLength=16),selection=dict(archiveEntries=2,memberCrc32=f"{zlib.crc32(xml):08x}"))
+        repo=root/"data";repo.mkdir(mode=0o700)
+        def git(*args):return fixed_capture(["git","-C",str(repo),*args],env,65536,10)[0]
+        git("init","--quiet")
+        paths=["statutes/title-18/chapter-1/section-1.md","statutes/title-18/chapter-1/section-101.md"]
+        for p in paths:
+            dst=repo/p;dst.parent.mkdir(parents=True,exist_ok=True);dst.write_text("---\ncurrent_through: PL 120-1\n---\n# Invented heading\n\nInvented body.\n")
+        git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","--quiet","-m","invented")
+        ref=git("rev-parse","HEAD").decode().strip()
+        result=run_scope(root,source,archive,repo,ref,(len(paths),sha(json.dumps(sorted(paths),separators=(",",":")).encode())),policy,current_recipe(env),env)
+        need(result["proof"]["counts"]["canonical"]==101 and result["proof"]["counts"]["identityHeld"]==1)
+        print(json.dumps(result,separators=(",",":")))
+    finally:
+        # Only this fixed invented scope created the disposable input/output.
+        shutil.rmtree(root)
+def main():
+    policy=validate_policy((REPO/"scripts/python/private_hosted_title_audit_policy.json").read_bytes())
+    need(sys.argv[1:]==["--invented"] and policy["actualRunAuthorized"] is False)
+    invented(policy)
+if __name__=="__main__":
+    try:main()
+    except Exception:sys.exit("hosted private diagnostic held")
