@@ -1,6 +1,8 @@
+import { renderReviewedNotesTables } from '../../apps/web/src/lib/audit-notes-table-renderer.js';
+import type { NotesTableBody, NotesTablePlan } from './source-audit-notes-tables.js';
 import { auditFootnoteProof, type AuditFootnote } from './source-audit-footnote-plan.js';
 import { withSubsectionAnchors, withSourceFootnoteLinks } from '../../apps/web/src/lib/anchored-entry.js';
-import { auditSha, type AuditWriter } from './source-audit-io.js';
+import { auditClock, auditSha, type AuditWriter, type AuditPhaseMetrics } from './source-audit-io.js';
 
 export function auditBody(bytes: Buffer): string {
   const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -20,15 +22,38 @@ export function auditDifference(old: Buffer | null, current: Buffer): string {
 }
 
 export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer,
-  footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }): Promise<string> {
+  footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }, tables?: {scope:NotesTablePlan;raw:Buffer},
+  timing?: { metrics: AuditPhaseMetrics; section: string; lane: 'candidate' | 'stored' }): Promise<string> {
+  const decodedAt = auditClock();
   const body = auditBody(bytes);
+  timing?.metrics.mark('body-decode', decodedAt, timing, bytes.length, Buffer.byteLength(body));
+  async function writeHtml(html: string): Promise<string> {
+    const output = Buffer.byteLength(html);
+    const writeAt = auditClock();
+    await writer.write(name, html);
+    timing?.metrics.mark('html-write', writeAt, timing, output);
+    const hashAt = auditClock();
+    const sha = auditSha(html);
+    timing?.metrics.mark('html-hash', hashAt, timing, output);
+    return sha;
+  }
+  if(tables){
+    if(footnote)throw new Error('Mixed table and footnote render not qualified');
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(tables.raw), value:unknown=JSON.parse(text);
+    if(!Array.isArray(value)||JSON.stringify(value)!==text)throw new Error('Invalid candidate table sidecar');
+    const renderAt = auditClock();
+    const html=await renderReviewedNotesTables({body,tables:value as NotesTableBody['tables']},tables.scope);
+    timing?.metrics.mark('render', renderAt, timing, Buffer.byteLength(body), Buffer.byteLength(html));
+    return writeHtml(html);
+  }
   const entry = { body, rendered: { html: '' } };
   const pin = footnote ? auditFootnoteProof(footnote.scope, body, footnote.edition, footnote.sourceSha) : undefined;
+  const renderAt = auditClock();
   const result = footnote && pin ? await withSourceFootnoteLinks({ ...entry, sourceOwner: footnote.scope.publisherId }, pin.proof, pin.pinned)
     : await withSubsectionAnchors(entry);
   if (!result.ok) throw result.error;
   const html = result.value.rendered.html;
   if (Buffer.byteLength(html) > 16 * 1024 ** 2) throw new Error('Audit HTML exceeds 16 MiB');
-  await writer.write(name, html);
-  return auditSha(html);
+  timing?.metrics.mark('render', renderAt, timing, Buffer.byteLength(body), Buffer.byteLength(html));
+  return writeHtml(html);
 }

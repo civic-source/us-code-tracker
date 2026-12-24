@@ -13,7 +13,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     inventory: { type: 'string' }, archive: { type: 'string' }, 'data-repo': { type: 'string' },
     'accepted-ref': { type: 'string' }, 'generated-at': { type: 'string' }, output: { type: 'string' },
     'resume-from': { type: 'string' }, 'resume-sha256': { type: 'string' },
-    sections: { type: 'string' }, all: { type: 'boolean' }, help: { type: 'boolean' },
+    sections: { type: 'string' }, all: { type: 'boolean' }, 'title-producer': { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (values.help) {
     console.log('Offline fragment audit: --inventory JSON --archive ZIP --data-repo DIR --accepted-ref SHA --generated-at ISO --output NEW_DIR (--sections 31,111 | --all) [--resume-from PRIOR_DIR --resume-sha256 SHA]');
@@ -22,6 +22,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const result = await auditSourceCorrection({ inventory: required(values, 'inventory'), archive: required(values, 'archive'),
     dataRepository: required(values, 'data-repo'), acceptedRef: required(values, 'accepted-ref'),
     generatedAt: required(values, 'generated-at'), outputDirectory: required(values, 'output'),
+    ...(values['title-producer'] ? { titleProducer: true } : {}),
     ...(values['resume-from'] ? { resumeFrom: values['resume-from'] } : {}),
     ...(values['resume-sha256'] ? { resumeSha256: values['resume-sha256'] } : {}),
     ...(values.all ? { all: true, ...(values.sections ? { sections: values.sections.split(',') } : {}) }

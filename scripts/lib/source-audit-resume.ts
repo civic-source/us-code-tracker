@@ -16,6 +16,7 @@ export function auditStagingKey(options: { source: AuditInventory; recipe: Audit
   return auditSha(JSON.stringify({ source: options.source, recipeSha256: options.recipe.sha256,
     generatedAt: options.generatedAt, identifier: options.record.identifier, path: options.record.path,
     ...(options.record.footnote ? { footnote: options.record.footnote } : {}),
+    ...(options.record.notesTables ? { notesTables: options.record.notesTables } : {}),
     acceptedSha256: options.acceptedBytes === null ? null : auditSha(options.acceptedBytes) }));
 }
 
