@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { auditClock, auditPhaseMetrics } from '../lib/source-audit-io.js';
 
 const fixture = new URL('./fixtures/source-audit/pl-119-142-section-31-derived.xml', import.meta.url);
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -67,6 +68,20 @@ describe('bounded source-correction audit CLI', () => {
     await writeFile(inventory, JSON.stringify(value));
   }
 
+  async function replaceAggregateSource(xml: string) {
+    await replaceSource(xml);
+    const source = join(root, 'replacement.xml');
+    const crc = execFileSync('python3', ['-c',
+      'import sys,zipfile\nwith zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as z:\n z.write(sys.argv[1],"usc18.xml")\n z.writestr("usc19.xml","invented second member")\n print(format(z.getinfo("usc18.xml").CRC,"08x"))',
+      source, archive], { encoding: 'utf8' }).trim();
+    const zip = await readFile(archive);
+    await writeFile(inventory, JSON.stringify({ schemaVersion: 'usct.retained-source-inventory/v2', title: '18',
+      releaseLabel: 'PL 119-142', archive: { url: 'https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_uscAll@119-142.zip',
+        sha256: digest(zip), byteLength: zip.length }, member: { name: 'usc18.xml', sha256: digest(xml), byteLength: Buffer.byteLength(xml) },
+      listing: { url: 'https://uscode.house.gov/download.html', sha256: digest('invented listing'), byteLength: 16 },
+      selection: { archiveEntries: 2, memberCrc32: crc } }));
+  }
+
   it('qualifies reconstructed section31 while retaining the stored all-lane failure and immutable Git input', async () => {
     const before = execFileSync('git', ['-C', repository, 'status', '--porcelain'], { encoding: 'utf8' });
     const process = run('audit');
@@ -101,7 +116,20 @@ describe('bounded source-correction audit CLI', () => {
     expect(second.status, second.stdout + second.stderr).toBe(0);
     const one = await readFile(join(root, 'cold-one/audit-manifest.json'), 'utf8');
     expect(one).toBe(await readFile(join(root, 'cold-two/audit-manifest.json'), 'utf8'));
-    const manifest = JSON.parse(one) as { recipe: { files: Record<string, string>; nodeVersion: string } };
+    const manifest = JSON.parse(one) as { recipe: { files: Record<string, string>; nodeVersion: string }; transport: Array<{path:string}> };
+    expect(manifest.transport.some(row => row.path === 'batch-0000-phase-metrics.json')).toBe(false);
+    const metrics = JSON.parse(await readFile(join(root, 'cold-one/batch-0000-phase-metrics.json'), 'utf8')) as {
+      schema: string; completed: boolean; releaseAuthority: boolean;
+      rows: Array<{phase:string; section:string|null; lane:string|null; elapsedMs:number; inputBytes:number|null; outputBytes:number|null}>;
+    };
+    expect(metrics).toMatchObject({schema:'usct.private-source-audit-phase-metrics/v1',completed:true,releaseAuthority:false});
+    expect(metrics.rows.map(row => row.phase)).toEqual(['accepted-git','stage','candidate-read','candidate-hash',
+      'body-decode','render','html-write','html-hash','body-decode','render','html-write','html-hash','witness']);
+    expect(metrics.rows.filter(row=>row.phase==='render').map(row=>[row.section,row.lane])).toEqual([['31','candidate'],['31','stored']]);
+    for (const row of metrics.rows) {
+      expect(Object.keys(row).sort()).toEqual(['elapsedMs','inputBytes','lane','outputBytes','phase','section']);
+      expect(Number.isFinite(row.elapsedMs) && row.elapsedMs >= 0).toBe(true);
+    }
     expect(manifest.recipe.nodeVersion).toBe(process.version);
     expect(manifest.recipe.files['scripts/python/uslm_fidelity.py']).toBe(digest(await readFile('scripts/python/uslm_fidelity.py')));
     expect(manifest.recipe.files['apps/web/src/lib/anchored-entry.ts']).toBe(digest(await readFile('apps/web/src/lib/anchored-entry.ts')));
@@ -118,6 +146,41 @@ describe('bounded source-correction audit CLI', () => {
     const witness = JSON.parse(await readFile(join(root, 'resumed/records/31-candidate-witness.json'), 'utf8')) as { pass: boolean };
     expect(witness.pass).toBe(true);
   }, 30_000);
+
+  it('requires finite operational metrics and holds an otherwise successful diagnostic on write failure', async () => {
+    const metrics = auditPhaseMetrics('batch-0000');
+    const scope = {section:'31',lane:'candidate' as const};
+    const start = auditClock();
+    expect(() => metrics.mark('invalid' as never,start,scope,1,1)).toThrow('Audit phase metrics bound exceeded');
+    expect(() => metrics.mark('render',start,{...scope,lane:'invalid' as never},1,1)).toThrow();
+    expect(() => metrics.mark('render',start,{...scope,section:'31/secret'},1,1)).toThrow();
+    expect(() => metrics.mark('render',start,{...scope,section:'1'.repeat(65)},1,1)).toThrow();
+    expect(() => metrics.mark('candidate-read',start,{...scope,lane:'stored'},undefined,1)).toThrow();
+    expect(() => metrics.mark('render',start,scope,true as never,1)).toThrow();
+    expect(() => metrics.mark('render',start,scope,1,16*1024**2+1)).toThrow();
+    expect(() => metrics.mark('witness',start,scope)).toThrow();
+    expect(() => metrics.mark('render',Number.NaN,scope,1,1)).toThrow();
+    for(let i=0;i<1300;i++) metrics.mark('render',start,scope,1,1);
+    expect(() => metrics.mark('render',start,scope,1,1)).toThrow('Audit phase metrics bound exceeded');
+    const preload=join(root,'metrics-write-failure.mjs');
+    await writeFile(preload,`import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+const open = fs.open; const statfs = fs.statfs;
+fs.open = async (...args) => { if (String(args[0]).endsWith('batch-0000-phase-metrics.json')) throw new Error('metrics-write-held'); return open(...args); };
+fs.statfs = async (...args) => { const value=await statfs(...args); if (process.env.INVENTED_PRIMARY_FAILURE==='1' && process.argv[1]?.endsWith('prepare-source-correction.ts')) return {...value,bavail:(1024n**3n)/value.bsize}; return value; };
+syncBuiltinESMExports();
+`);
+    const env={...process.env,NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`};
+    const held=run('metrics-write-failure',[],env);
+    expect(held.status,held.stdout+held.stderr).toBe(2);
+    expect(held.stderr).toContain('metrics-write-held');
+    await expect(readFile(join(root,'metrics-write-failure/audit-manifest.json'))).rejects.toMatchObject({code:'ENOENT'});
+    const primary=run('metrics-primary-failure',[],{...env,INVENTED_PRIMARY_FAILURE:'1'});
+    expect(primary.status,primary.stdout+primary.stderr).toBe(2);
+    expect(primary.stderr).toContain('Bounded source-correction producer failed');
+    expect(primary.stderr).not.toContain('metrics-write-held');
+    await expect(readFile(join(root,'metrics-primary-failure/audit-manifest.json'))).rejects.toMatchObject({code:'ENOENT'});
+  }, 60_000);
 
   it('keeps the2GiB reserve inside the existing producer worker when space changes between processes', async () => {
     const preload = join(root, 'capacity-boundary.mjs');
@@ -467,16 +530,7 @@ syncBuiltinESMExports();
     expect(run('legacy-signature').status).toBe(1);
     const legacy = JSON.parse(await readFile(join(root, 'legacy-signature/records/31-candidate-witness.json'), 'utf8'));
     expect(legacy.pass).toBe(false);
-    const source = join(root, 'replacement.xml');
-    const crc = execFileSync('python3', ['-c',
-      'import sys,zipfile\nwith zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as z:\n z.write(sys.argv[1],"usc18.xml")\n z.writestr("usc19.xml","invented second member")\n print(format(z.getinfo("usc18.xml").CRC,"08x"))',
-      source, archive], { encoding: 'utf8' }).trim();
-    const zip = await readFile(archive);
-    await writeFile(inventory, JSON.stringify({ schemaVersion: 'usct.retained-source-inventory/v2', title: '18',
-      releaseLabel: 'PL 119-142', archive: { url: 'https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_uscAll@119-142.zip',
-        sha256: digest(zip), byteLength: zip.length }, member: { name: 'usc18.xml', sha256: digest(xml), byteLength: Buffer.byteLength(xml) },
-      listing: { url: 'https://uscode.house.gov/download.html', sha256: digest('invented listing'), byteLength: 16 },
-      selection: { archiveEntries: 2, memberCrc32: crc } }));
+    await replaceAggregateSource(xml);
     const result = run('aggregate-signature', ['--all']);
     expect(result.status, result.stdout + result.stderr).toBe(1);
     const report = JSON.parse(await readFile(join(root, 'aggregate-signature/audit-manifest.json'), 'utf8'));
@@ -487,5 +541,96 @@ syncBuiltinESMExports();
     expect(html.indexOf('Invented Signer')).toBeGreaterThan(html.indexOf('Notes'));
     expect(html).toContain('Invented operative words.');
     expect(html).toContain('Invented editorial text.');
+    const optimized = run('aggregate-signature-title', ['--all', '--title-producer']);
+    expect(optimized.status, optimized.stdout + optimized.stderr).toBe(result.status);
+    expect(await readFile(join(root, 'aggregate-signature-title/audit-manifest.json'), 'utf8')).toBe(
+      await readFile(join(root, 'aggregate-signature/audit-manifest.json'), 'utf8'));
+    expect(await readFile(join(root, 'aggregate-signature-title/records/31-candidate.html'), 'utf8')).toBe(html);
   }, 120_000);
+
+  it('qualifies both independent native footnote placements through the aggregate audit and leaves unsupported pairs held', async () => {
+    const ref = (id: string) => '<ref class="footnoteRef" idref="' + id + '">1</ref><note id="' + id + '" type="footnote"><num>1</num> Invented definition.</note>';
+    const wrap = (num: number, body: string) => '<section id="owner-' + num + '" identifier="/us/usc/t18/s' + num + '"><num>' + num + '.</num><heading>Invented heading</heading>' + body + '</section>';
+    const direct = wrap(31, '<paragraph id="paragraph-31"><num>(a)</num><content>Before ' + ref('fn31') + ' after.</content></paragraph>');
+    const paragraph = (n: number, date: string) => wrap(n, '<content><p class="indent0" style="-uslm-lc:I11">Before ' + ref('fn'+n) + ' on <date date="' + date + '">January 1, 2000</date> (<ref href="/us/stat/1/2">1 Stat. 2</ref>) after.</p></content><notes><note><heading>Other note</heading> preserved.</note></notes>');
+    const xml = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      + direct + paragraph(32,'2000-01-01') + paragraph(33,'2000-02-30') + '</chapter></title></main></uscDoc>';
+    await replaceSource(xml);
+    expect(run('legacy-footnote').status).toBe(1);
+    const old = JSON.parse(await readFile(join(root, 'legacy-footnote/records/31-candidate-witness.json'), 'utf8'));
+    expect(old.pass).toBe(false);
+    await replaceAggregateSource(xml);
+    const result = run('aggregate-footnote', ['--all']);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    const report = JSON.parse(await readFile(join(root, 'aggregate-footnote/audit-manifest.json'), 'utf8'));
+    expect(report.records.map((row: { section: string; candidateWitness: { pass: boolean } }) =>
+      [row.section, row.candidateWitness.pass])).toEqual([['31', true], ['32', true], ['33', false]]);
+    expect(report.sourceInventory.records.filter((row: { footnote?: unknown }) => !!row.footnote)).toHaveLength(2);
+    for (const section of ['31','32']) {
+      const html = await readFile(join(root, 'aggregate-footnote/records/' + section + '-candidate.html'), 'utf8');
+      expect(html.match(/Invented definition/g)).toHaveLength(1);
+      expect(html).toContain('role="doc-noteref"');
+      expect(html).toContain('role="doc-footnote"');
+      expect(html).toContain('role="doc-backlink"');
+      expect(html).toContain('href="#civic-fn-fn' + section + '"');
+      expect(html).toContain('href="#civic-fnref-fn' + section + '"');
+      expect(html.indexOf('Invented definition')).toBeGreaterThan(html.indexOf('Notes'));
+    }
+    const paragraphHtml = await readFile(join(root, 'aggregate-footnote/records/32-candidate.html'), 'utf8');
+    expect(paragraphHtml).toContain('Other note preserved.');
+    expect(paragraphHtml).toContain('January 1, 2000 (1 Stat. 2) after.');
+    const optimized = run('aggregate-footnote-title', ['--all', '--title-producer']);
+    expect(optimized.status, optimized.stdout + optimized.stderr).toBe(result.status);
+    expect(await readFile(join(root, 'aggregate-footnote-title/audit-manifest.json'), 'utf8')).toBe(
+      await readFile(join(root, 'aggregate-footnote/audit-manifest.json'), 'utf8'));
+    expect(await readFile(join(root, 'aggregate-footnote-title/batch-0000-footnotes.json'), 'utf8')).toBe(
+      await readFile(join(root, 'aggregate-footnote/batch-0000-footnotes.json'), 'utf8'));
+    const titlePlan = JSON.parse(await readFile(join(root, 'aggregate-footnote-title/title-producer-plan.json'), 'utf8'));
+    expect(titlePlan.windows[0].footnotesSha256).toBe(digest(await readFile(join(root, 'aggregate-footnote-title/batch-0000-footnotes.json'))));
+    // Actual renderer/witness run again on resumed candidate bytes.
+    const previous = await readFile(join(root, 'aggregate-footnote/audit-manifest.json'));
+    const resumed = run('aggregate-footnote-resumed', ['--all', '--resume-from', join(root, 'aggregate-footnote'), '--resume-sha256', digest(previous)]);
+    expect(resumed.status, resumed.stdout + resumed.stderr).toBe(1);
+    expect(await readFile(join(root, 'aggregate-footnote-resumed/audit-manifest.json'), 'utf8')).toBe(previous.toString('utf8'));
+  }, 120_000);
+
+  it('qualifies independently placed HNR tables in the real aggregate audit, retaining unsupported and ordinary records', async () => {
+    const twoTables="<section identifier=\"/us/usc/t18/s31\" id=\"id00000000-0000-0000-0000-000000000001\"><num>31.</num><heading>Invented heading</heading><content>Invented operative.</content><notes id=\"id00000000-0000-0000-0000-000000000002\" type=\"uscNote\"><note id=\"id00000000-0000-0000-0000-000000000003\" topic=\"historicalAndRevision\"><table xmlns=\"http://www.w3.org/1999/xhtml\" id=\"id00000000-0000-0000-0000-000000000004\" class=\"HNR\" width=\"50%\" style=\"border-collapse:collapse; border-bottom:1px solid black; -uslm-lc:c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80;\"><colgroup><col style=\"min-width:38pt;\"/><col style=\"width:84pt; max-width:84pt;\"/><col style=\"width:84pt; max-width:84pt;\"/></colgroup><thead><tr class=\"title\"><th colspan=\"3\"><p><span style=\"font-variant:small-caps\">Invented title</span></p></th></tr><tr class=\"header\"><th><p><i>First</i></p></th><th><p>Second</p></th><th><p>Third</p></th></tr></thead><tbody><tr><td><p>Before &amp; <a href=\"/us/stat/1/2\">Citation</a><span class=\"date\"></span> tail.</p><p class=\"leaders\">More text.</p></td><td><p><span class=\"date\">Invented date</span></p></td><td/></tr></tbody></table><p>Following original note.</p></note><note id=\"id00000000-0000-0000-0000-000000000005\" topic=\"historicalAndRevision\">Between original notes.</note><note id=\"id00000000-0000-0000-0000-000000000006\" topic=\"historicalAndRevision\"><table xmlns=\"http://www.w3.org/1999/xhtml\" id=\"id00000000-0000-0000-0000-000000000007\" class=\"HNR\" width=\"50%\" style=\"border-collapse:collapse; border-bottom:1px solid black; -uslm-lc:c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80;\"><colgroup><col style=\"min-width:38pt;\"/><col style=\"width:84pt; max-width:84pt;\"/><col style=\"width:84pt; max-width:84pt;\"/></colgroup><thead><tr class=\"title\"><th colspan=\"3\"><p><span style=\"font-variant:small-caps\">Invented title</span></p></th></tr><tr class=\"title\"><th colspan=\"3\"><p>Another invented title</p></th></tr><tr class=\"header\"><th><p><i>First</i></p></th><th><p>Second</p></th><th><p>Third</p></th></tr></thead><tbody><tr><td><p>Before &amp; <a href=\"/us/stat/1/2\">Citation</a> tail.</p><p class=\"leaders\">More text.</p></td><td><p><span class=\"date\">Invented date</span></p></td><td/></tr></tbody></table><p>Final original note.</p></note></notes></section>";
+    const ordinary='<section identifier="/us/usc/t18/s32"><num>32.</num><heading>Plain invented</heading><content>Ordinary unchanged.</content></section>';
+    const unsupported=twoTables.replace('/us/usc/t18/s31','/us/usc/t18/s33').replace('<num>31.</num>','<num>33.</num>')
+      .replace(/id00000000-0000-0000-0000-00000000000([1-7])/g,'id10000000-0000-0000-0000-00000000000$1')
+      .replace(/-uslm-lc:c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80;/g,'');
+    const xml='<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      +twoTables+ordinary+unsupported+'</chapter></title></main></uscDoc>';
+    await replaceSource(xml);
+    const legacy=run('legacy-hnr',['--all']);
+    expect(legacy.status,legacy.stdout+legacy.stderr).toBe(1);
+    const legacyManifest=JSON.parse(await readFile(join(root,'legacy-hnr/audit-manifest.json'),'utf8'));
+    expect(legacyManifest.records.map((row:{candidateWitness:{pass:boolean}})=>row.candidateWitness.pass)).toEqual([false,true,false]);
+    await replaceAggregateSource(xml);
+    const bounded=run('aggregate-hnr',['--all']);
+    expect(bounded.status,bounded.stdout+bounded.stderr).toBe(1);
+    const prior=await readFile(join(root,'aggregate-hnr/audit-manifest.json'));
+    const report=JSON.parse(prior.toString('utf8'));
+    expect(report.records.map((row:{candidateWitness:{pass:boolean}})=>row.candidateWitness.pass)).toEqual([true,true,false]);
+    expect(report.sourceInventory.records.filter((row:{notesTables?:unknown})=>row.notesTables)).toHaveLength(1);
+    expect(report.dataAccepted).toBe(false);
+    expect(report.publisherAcquisitionVerified).toBe(false);
+    const html=await readFile(join(root,'aggregate-hnr/records/31-candidate.html'),'utf8');
+    expect(html.match(/<table /g)).toHaveLength(2);
+    expect(html.indexOf('<table ')).toBeGreaterThan(html.indexOf('Notes'));
+    expect(html).toContain('data-source-locator-sha256="'+digest('/us/stat/1/2')+'"');
+    expect(html).not.toContain('href="/us/stat/1/2"');
+    expect(html).toContain('<span data-source-variant="date"></span> tail.');
+    expect(await readFile(join(root,'aggregate-hnr/records/32-candidate.html'),'utf8')).toBe(await readFile(join(root,'legacy-hnr/records/32-candidate.html'),'utf8'));
+    const fast=run('title-hnr',['--all','--title-producer']);
+    expect(fast.status,fast.stdout+fast.stderr).toBe(1);
+    expect(await readFile(join(root,'title-hnr/audit-manifest.json'),'utf8')).toBe(prior.toString('utf8'));
+    const resumed=run('resumed-hnr',['--all','--resume-from',join(root,'aggregate-hnr'),'--resume-sha256',digest(prior)]);
+    expect(resumed.status,resumed.stdout+resumed.stderr).toBe(1);
+    expect(await readFile(join(root,'resumed-hnr/audit-manifest.json'),'utf8')).toBe(prior.toString('utf8'));
+    const sidecar=join(root,'aggregate-hnr/batch-0000-candidate/statutes/title-18/chapter-2/section-31.md.tables.json');
+    await writeFile(sidecar,(await readFile(sidecar,'utf8'))+' ');
+    expect(run('corrupt-hnr',['--all','--resume-from',join(root,'aggregate-hnr'),'--resume-sha256',digest(prior)]).status).toBe(2);
+  },120_000);
 });

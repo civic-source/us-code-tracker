@@ -133,14 +133,14 @@ function safeId(s: string) {
   return typeof s === 'string' && SAFE_ID.test(s) && s.trim() === s;
 }
 
-function parsePlacement(value: unknown): Placement {
+function parsePlacement(value: unknown, paragraph = false): Placement {
   requireSource(plain(value) && Reflect.ownKeys(value).length === 4, 'placement-envelope');
   const ownerIdentifier = own(value, 'ownerIdentifier');
   const publisherId = own(value, 'publisherId');
   const parentPublisherId = own(value, 'parentPublisherId');
   const path = own(value, 'contentPath');
   requireSource(typeof publisherId === 'string' && typeof parentPublisherId === 'string'
-    && safeId(publisherId) && safeId(parentPublisherId) && publisherId !== parentPublisherId
+    && safeId(publisherId) && safeId(parentPublisherId) && (paragraph ? publisherId === parentPublisherId : publisherId !== parentPublisherId)
     && typeof ownerIdentifier === 'string' && ownerIdentifier.length <= 96
     && /^\/us\/usc\/t[1-9][0-9]?\/s[1-9][0-9]*[a-z]?$/.test(ownerIdentifier)
     && ownerIdentifier.trim() === ownerIdentifier, 'owner-scope');
@@ -155,6 +155,31 @@ function parsePlacement(value: unknown): Placement {
     contentPath.push(slot);
   }
   return { ownerIdentifier, publisherId, parentPublisherId, contentPath };
+}
+
+function pairDefinition(refNode: Native | string | undefined, defNode: Native | string | undefined,
+  inventory: Pick<ReturnType<typeof parseOwner>, 'ids' | 'idrefs' | 'typedRefs' | 'typedDefs'>,
+  expected: Placement) {
+  const { ids, idrefs, typedRefs, typedDefs } = inventory;
+  const ref = role(refNode, 'ref'), note = role(defNode, 'note');
+  attrs(ref, ['@_class', '@_idref']);
+  attrs(note, ['@_id', '@_type']);
+  const id = note.attrs.get('@_id') ?? '';
+  requireSource(safeId(id) && id !== expected.publisherId && id !== expected.parentPublisherId
+    && note.attrs.get('@_type') === 'footnote' && ref.attrs.get('@_class') === 'footnoteRef'
+    && ref.attrs.get('@_idref') === id, 'reference-pair');
+  const target = idrefs.get(id);
+  requireSource(target?.all === 1 && target.typed === 1, 'all-targeting-idrefs');
+  requireSource(ids.get(id) === 1 && typedRefs === 1 && typedDefs === 1, 'closed-pair-inventory');
+  requireSource(ref.children.length === 1 && note.children.length === 2, 'pair-child-count');
+  const marker = literal(ref.children[0]);
+  const num = role(note.children[0], 'num');
+  attrs(num, []);
+  requireSource(/^[0-9]{1,6}$/.test(marker) && marker.trim() === marker && num.children.length === 1
+    && literal(num.children[0]) === marker, 'marker');
+  const body = literal(note.children[1]);
+  requireSource(body.trim(), 'nonblank-authored-tails');
+  return { id, marker, body };
 }
 
 /**
@@ -184,28 +209,68 @@ export function projectReviewedContentFootnote(owner: Element, placement: Placem
   attrs(content, []);
   requireSource(content.children.length === 4, 'content-slot-count');
   const [head, refNode, defNode, tail] = content.children;
-  const ref = role(refNode, 'ref'), note = role(defNode, 'note');
-  attrs(ref, ['@_class', '@_idref']);
-  attrs(note, ['@_id', '@_type']);
-  const id = note.attrs.get('@_id') ?? '';
-  requireSource(safeId(id) && id !== expected.publisherId && id !== expected.parentPublisherId
-    && note.attrs.get('@_type') === 'footnote' && ref.attrs.get('@_class') === 'footnoteRef'
-    && ref.attrs.get('@_idref') === id, 'reference-pair');
-  const target = idrefs.get(id);
-  requireSource(target?.all === 1 && target.typed === 1, 'all-targeting-idrefs');
-  requireSource(ids.get(id) === 1 && typedRefs === 1 && typedDefs === 1, 'closed-pair-inventory');
-  requireSource(ref.children.length === 1 && note.children.length === 2, 'pair-child-count');
-  const marker = literal(ref.children[0]);
-  const num = role(note.children[0], 'num');
-  attrs(num, []);
-  requireSource(/^[0-9]{1,6}$/.test(marker) && marker.trim() === marker && num.children.length === 1
-    && literal(num.children[0]) === marker, 'marker');
-  const body = literal(note.children[1]), after = literal(tail);
-  requireSource(body.trim() && after.trim(), 'nonblank-authored-tails');
+  const { id, marker, body } = pairDefinition(refNode, defNode, { ids, idrefs, typedRefs, typedDefs }, expected);
+  const after = literal(tail);
+  requireSource(after.trim(), 'nonblank-authored-tails');
   return {
     candidateOnly: true, releaseEligible: false, refTail: null,
     operative: [{ kind: 'text', text: literal(head) },
       { kind: 'footnote-reference', id, marker }, { kind: 'text', text: after }],
     definition: { kind: 'footnote-definition', id, marker, text: body },
   };
+}
+
+
+type TextAtom = Readonly<{ kind: 'text'; text: string }>;
+type RefAtom = Readonly<{ kind: 'footnote-reference'; id: string; marker: string }>;
+type DateAtom = Readonly<{ kind: 'date'; date: string; text: string }>;
+type StatAtom = Readonly<{ kind: 'citation'; locator: string; text: string }>;
+export type ReviewedParagraphFootnote = Readonly<{
+  candidateOnly: true;
+  releaseEligible: false;
+  operative: readonly [TextAtom, RefAtom, TextAtom, DateAtom, TextAtom, StatAtom, TextAtom];
+  definition: ReviewedContentFootnote['definition'];
+  refTail: null;
+}>;
+
+function xmlWhitespace(value: Native | string): boolean {
+  return typeof value === 'string' && /^[ \t\r\n]*$/.test(value);
+}
+function strictDate(value: string): boolean {
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) || value.startsWith('0000')) return false;
+  const dt = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === value;
+}
+
+/** One direct section-content paragraph with an adjacent footnote pair and native
+ * authored date/Stat siblings. Explicit independent placement required; no
+ * normalization, Markdown, link authority or alternative guessed geometry. */
+export function projectReviewedParagraphFootnote(owner: Element, placement: Placement): ReviewedParagraphFootnote {
+  const expected = parsePlacement(placement, true);
+  const inventory = parseOwner(owner);
+  const { root, ids } = inventory;
+  requireSource(root.attrs.get('@_identifier') === expected.ownerIdentifier
+    && root.attrs.get('@_id') === expected.publisherId && !root.attrs.has('@_status')
+    && ids.get(expected.publisherId) === 1 && expected.contentPath.length === 2, 'owner-scope');
+  const content = role(root.children.filter((e): e is Native => typeof e !== 'string')[expected.contentPath[0]!], 'content');
+  attrs(content, []);
+  const paragraph = role(content.children.filter((e): e is Native => typeof e !== 'string')[expected.contentPath[1]!], 'p');
+  requireSource(content.children.every(e => e === paragraph || xmlWhitespace(e)), 'single-native-paragraph');
+  attrs(paragraph, ['@_class', '@_style']);
+  requireSource(paragraph.attrs.get('@_class') === 'indent0' && paragraph.attrs.get('@_style') === '-uslm-lc:I11'
+    && paragraph.children.length === 8, 'paragraph-shape');
+  const [head, refNode, defNode, afterNote, dateNode, afterDate, statNode, tail] = paragraph.children;
+  const { id, marker, body } = pairDefinition(refNode, defNode, inventory, expected);
+  const date = role(dateNode, 'date'), stat = role(statNode, 'ref');
+  attrs(date, ['@_date']); attrs(stat, ['@_href']);
+  const dateValue = date.attrs.get('@_date') ?? '', locator = stat.attrs.get('@_href') ?? '';
+  requireSource(strictDate(dateValue) && locator.startsWith('/us/stat/') && /^[1-9][0-9]{0,5}[/][1-9][0-9]{0,5}$/.test(locator.slice(9))
+    && date.children.length === 1 && stat.children.length === 1, 'native-date-stat-shape');
+  const dateText = literal(date.children[0]), statText = literal(stat.children[0]);
+  requireSource(dateText.trim() && statText.trim() && literal(afterNote).trim() && literal(tail).trim(), 'nonblank-authored-tails');
+  return { candidateOnly: true, releaseEligible: false, refTail: null,
+    operative: [{ kind: 'text', text: literal(head) }, { kind: 'footnote-reference', id, marker },
+      { kind: 'text', text: literal(afterNote) }, { kind: 'date', date: dateValue, text: dateText },
+      { kind: 'text', text: literal(afterDate) }, { kind: 'citation', locator, text: statText },
+      { kind: 'text', text: literal(tail) }], definition: { kind: 'footnote-definition', id, marker, text: body } };
 }

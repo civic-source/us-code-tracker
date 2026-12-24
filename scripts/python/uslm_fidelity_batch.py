@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,8 @@ import xml.etree.ElementTree as ET
 from uslm_fidelity import (SOURCE_KNOWN, local, normalized, prepare_source, read_bounded,
                            source_locator, source_text, verify_prepared)
 from uslm_fidelity_inventory import source_inventory
+from uslm_fidelity_notes_tables import observe_notes_tables, table_alias_counts, qualify_reviewed_notes_tables
+from uslm_fidelity_footnotes import derive_single_pair, verify_single_pair_html, pair_alias_counts
 
 
 def require_regular(path: Path) -> None:
@@ -84,7 +87,72 @@ def qualify_aggregate_editorial_signature(source, section_id: str, result: dict)
     return {**result, "issues": issues, "unknown_elements": [], "accepted": not issues}
 
 
-def batch_checks(source, manifest: Path, aggregate_editorial: bool = False) -> dict:
+def inventory_footnotes(source, result: dict) -> None:
+    """Observe source-native selected pair geometry during the existing complete
+    inventory, without authorizing a candidate body or publication."""
+    selected = []
+    for row in result["records"]:
+        if row["identityState"] != "canonical_single":
+            continue
+        try:
+            section = source.section(row["identifier"])
+        except ValueError:
+            # A hidden nested/foreign duplicate can make a single top-level
+            # inventory row unresolved in the existing per-check verifier.
+            # Optional footnote discovery must not stop the entire inventory.
+            continue
+        selected.append((row, section))
+    aliases = pair_alias_counts(source.document, (section for _, section in selected))
+    for row, section in selected:
+        if not any(node.get("class") == "footnoteRef" for node in section.iter()):
+            continue
+        try:
+            pair = derive_single_pair(source.document, section, aliases)
+        except ValueError:
+            continue
+        if not 2 <= len(pair.content_path) <= 8 or any(not 0 <= slot <= 511 for slot in pair.content_path):
+            continue
+        row["footnote"] = {"ownerIdentifier": pair.owner, "publisherId": pair.publisher_id,
+                           "parentPublisherId": pair.parent_publisher_id, "contentPath": list(pair.content_path),
+                           "profile": pair.profile, "noteId": pair.id, "marker": pair.marker,
+                           "occurrenceLocator": pair.occurrence_locator}
+
+
+def inventory_notes_tables(source,result):
+    selected=[]
+    for row in result["records"]:
+        if row["identityState"]!="canonical_single" or "footnote" in row:continue
+        try:section=source.section(row["identifier"])
+        except ValueError:continue
+        if any(local(node)=="signature" or node.get("class")=="footnoteRef" for node in section.iter()):continue
+        if any(local(node)=="table" for node in section.iter()):selected.append((row,section))
+    aliases=table_alias_counts(source.document,(section for _,section in selected))
+    for row,section in selected:
+        try:row["notesTables"]=observe_notes_tables(source.document,section,aliases)
+        except ValueError:continue
+
+
+def qualify_aggregate_footnote(source, section_id: str, path: Path, fragment: bool, result: dict, aliases=None) -> dict:
+    """Remove only the exact paired definition hold after independent DOM proof.
+    Every original source-to-DOM lane and structural issue remains authoritative."""
+    section = source.section(section_id)
+    parents = {child: parent for parent in section.iter() for child in parent}
+    html = read_bounded(path, 16 * 1024 * 1024)
+    if hashlib.sha256(html).hexdigest() != result["html_sha256"]:
+        raise ValueError("Audit footnote HTML differs from original witness")
+    try:
+        pair = verify_single_pair_html(source.document, section, html.decode("utf-8"), fragment, aliases)
+    except ValueError:
+        return result
+    target = {"reason": "table_or_footnote_structure_not_qualified",
+              "nodes": [{"element": "note", "locator": source_locator(pair.note, parents)}]}
+    if result["issues"].count(target) != 1:
+        return result
+    issues = [issue for issue in result["issues"] if issue != target]
+    return {**result, "issues": issues, "accepted": not issues}
+
+
+def batch_checks(source, manifest: Path, aggregate_editorial: bool = False, aggregate_footnotes: bool = False, aggregate_notes_tables: bool = False) -> dict:
     require_regular(manifest)
     value = json.loads(read_bounded(manifest, 1024 * 1024))
     if not isinstance(value, dict) or set(value) != {"schemaVersion", "checks"}:
@@ -108,16 +176,31 @@ def batch_checks(source, manifest: Path, aggregate_editorial: bool = False) -> d
         sections.add(item["section"])
     if len(sections) > 100:
         raise ValueError("Batch exceeds 100 selected source sections")
+    selected = []
+    if aggregate_footnotes or aggregate_notes_tables:
+        for identity in sections:
+            try:
+                selected.append(source.section(identity))
+            except ValueError:
+                pass  # The existing per-check identity refusal is preserved.
+    aliases = pair_alias_counts(source.document, selected) if aggregate_footnotes else None
+    table_aliases=table_alias_counts(source.document,selected) if aggregate_notes_tables else None
     return {"schemaVersion": "usct.fidelity-batch-result/v1", "source_xml_sha256": source.sha256,
-            "checks": [check_page(source, item, manifest.parent, aggregate_editorial) for item in checks]}
+            "checks": [check_page(source, item, manifest.parent, aggregate_editorial, aggregate_footnotes, aliases, aggregate_notes_tables, table_aliases) for item in checks]}
 
 
-def check_page(source, item: dict, directory: Path, aggregate_editorial: bool = False) -> dict:
+def check_page(source, item: dict, directory: Path, aggregate_editorial: bool = False, aggregate_footnotes: bool = False, aliases=None, aggregate_notes_tables: bool = False, table_aliases=None) -> dict:
     try:
         path = transport_html(directory, item["html"])
         result = verify_prepared(source, item["section"], path, item["fragment"])
+        if aggregate_notes_tables and not result['unknown_elements'] and any(issue.get('reason')=='table_or_footnote_structure_not_qualified' for issue in result['issues']):
+            section=source.section(item['section'])
+            if not any(local(node)=='signature' or node.get('class')=='footnoteRef' for node in section.iter()):
+                result=qualify_reviewed_notes_tables(source,item['section'],read_bounded(path,16*1024*1024),item['fragment'],result,table_aliases)
         if aggregate_editorial:
             result = qualify_aggregate_editorial_signature(source, item["section"], result)
+        if aggregate_footnotes and any(issue.get("reason") == "table_or_footnote_structure_not_qualified" for issue in result["issues"]):
+            result = qualify_aggregate_footnote(source, item["section"], path, item["fragment"], result, aliases)
         if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 2 * 1024 ** 2:
             raise ValueError("Independent witness exceeds 2 MiB")
         code = 0 if result["accepted"] else 1
@@ -135,6 +218,8 @@ def main() -> int:
     operation.add_argument("--manifest", type=Path)
     operation.add_argument("--inventory", action="store_true")
     parser.add_argument("--aggregate-editorial", action="store_true")
+    parser.add_argument("--aggregate-footnotes", action="store_true")
+    parser.add_argument("--aggregate-notes-tables",action="store_true")
     parser.add_argument("--title")
     parser.add_argument("--release")
     args = parser.parse_args()
@@ -145,8 +230,12 @@ def main() -> int:
             if args.aggregate_editorial or not args.title or not args.release:
                 raise ValueError("Inventory requires explicit title and release")
             result = source_inventory(source, args.title, args.release)
+            if args.aggregate_footnotes:
+                inventory_footnotes(source, result)
+            if args.aggregate_notes_tables:
+                inventory_notes_tables(source,result)
         else:
-            result = batch_checks(source, args.manifest, args.aggregate_editorial)
+            result = batch_checks(source, args.manifest, args.aggregate_editorial, args.aggregate_footnotes,args.aggregate_notes_tables)
         raw = json.dumps(result, ensure_ascii=False, sort_keys=True)
         if len(raw.encode("utf-8")) > 32 * 1024 ** 2:
             raise ValueError("Fidelity batch result exceeds 32 MiB")
