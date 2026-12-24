@@ -95,6 +95,10 @@ export async function loadAuditResume(options: { directory?: string; sha256?: st
   }
   // Literal bracket projection is cold-only. Reject rewrapped manifests with
   // stripped profile controls but retained producer/row projection metadata.
+  if((object(report.recipe)&&Object.hasOwn(report.recipe,'unqualifiedNotesFallbackProfile'))||(object(report.scope)&&Object.hasOwn(report.scope,'unqualifiedNotesFallbackProfile'))||
+      (Array.isArray(report.records)&&report.records.some(row=>object(row)&&(Object.hasOwn(row,'unqualifiedNotesTableRole')||Object.hasOwn(row,'candidateUnqualifiedNotesFallbackProjection'))))||
+      (object(report.sourceInventory)&&Array.isArray(report.sourceInventory.records)&&report.sourceInventory.records.some(row=>object(row)&&Object.hasOwn(row,'unqualifiedNotesTableRole')))||
+      (Array.isArray(report.batches)&&report.batches.some(batch=>object(batch)&&object(batch.candidate)&&(Object.hasOwn(batch.candidate,'unqualifiedNotesFallbackProfile')||(Array.isArray(batch.candidate.files)&&batch.candidate.files.some(file=>object(file)&&Object.hasOwn(file,'unqualifiedNotesFallbackProjection')))))))throw new Error('Unqualified Notes fallback report is not resumable');
   if((object(report.recipe)&&Object.hasOwn(report.recipe,'literalBracketProjectionProfile'))||
       (object(report.scope)&&Object.hasOwn(report.scope,'literalBracketProjectionProfile'))||
       (Array.isArray(report.records)&&report.records.some(row=>object(row)&&Object.hasOwn(row,'candidateLiteralBracketProjection')))||

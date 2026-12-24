@@ -7,6 +7,7 @@ import { acceptedAuditBytes } from './source-audit-input.js';
 import { auditCommand } from './source-audit-process.js';
 import { auditClock, auditJson, auditPhaseMetrics, auditSha, readAuditInput, type AuditPhaseMetrics, type AuditWriter } from './source-audit-io.js';
 import { auditBody, auditDifference, auditRendered } from './source-audit-record.js';
+import { UNQUALIFIED_NOTES_FALLBACK_PROFILE } from './source-audit-unqualified-notes-table-lane.js';
 import { literalBracketOwnerEligible,LITERAL_BRACKET_PROJECTION_PROFILE } from './source-audit-literal-brackets.js';
 import { auditBatchWitnesses, compactAuditWitness, type AuditCheck, type AuditSourceRecord, type AuditWitness } from './source-audit-oracle.js';
 import type { AuditRecipe } from './source-audit-recipe.js';
@@ -70,11 +71,11 @@ function requireProducerIdentity(candidate: SourceCorrectionCandidate, context: 
     generatedAt: context.options.generatedAt, releaseLabel: context.source.releaseLabel,
     dependencyLockSha256: context.recipe.files['pnpm-lock.yaml'],
     candidateProducerSha256: context.recipe.files['scripts/lib/source-correction-candidate.ts'],
-    compilerDistributions: context.recipe.compilerDistributions, ...(context.recipe.literalBracketProjectionProfile?{literalBracketProfile:context.recipe.literalBracketProjectionProfile}:{}) };
+    compilerDistributions: context.recipe.compilerDistributions, ...(context.recipe.literalBracketProjectionProfile?{literalBracketProfile:context.recipe.literalBracketProjectionProfile}:{}), ...(context.recipe.unqualifiedNotesFallbackProfile?{unqualifiedNotesFallbackProfile:context.recipe.unqualifiedNotesFallbackProfile}:{}) };
   const actual = { schemaVersion: candidate.schemaVersion, state: candidate.state, source: candidate.source,
     title: candidate.title, generatedAt: candidate.generatedAt, releaseLabel: candidate.releaseLabel,
     dependencyLockSha256: candidate.dependencyLockSha256, candidateProducerSha256: candidate.candidateProducerSha256,
-    compilerDistributions: candidate.compilerDistributions, ...(Object.hasOwn(candidate,'literalBracketProfile')?{literalBracketProfile:candidate.literalBracketProfile}:{}) };
+    compilerDistributions: candidate.compilerDistributions, ...(Object.hasOwn(candidate,'literalBracketProfile')?{literalBracketProfile:candidate.literalBracketProfile}:{}), ...(Object.hasOwn(candidate,'unqualifiedNotesFallbackProfile')?{unqualifiedNotesFallbackProfile:candidate.unqualifiedNotesFallbackProfile}:{}) };
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Candidate producer identity differs from the pinned current recipe');
 }
 
@@ -121,6 +122,7 @@ export async function writeAuditBatchOperativeBlanks(writer: AuditWriter, source
 async function freshStage(writer: AuditWriter, context: BatchContext, inputs: RecordInput[]): Promise<SourceCorrectionCandidate> {
   const sections = inputs.map(item => item.sourceRecord.section!);
   if (context.titleProducerManifestSha === undefined) {
+    if(context.recipe.unqualifiedNotesFallbackProfile)throw new Error('Unqualified Notes fallback requires title producer');
     if(context.recipe.literalBracketProjectionProfile)throw new Error('Literal bracket projection requires title producer');
     await writer.reserve((sections.length + 1) * 2 * 1024 ** 2 + inputs.filter(row=>row.sourceRecord.notesTables).length * 256 * 1024);
     const script = fileURLToPath(new URL('../prepare-source-correction.ts', import.meta.url));
@@ -157,7 +159,7 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
     'candidate-timestamp-missing', 'candidate-markdown-too-wide', 'candidate-path-collision']);
   if (!Array.isArray(candidate.files) || !Array.isArray(candidate.heldSections)) throw new Error('Candidate producer scope is incomplete');
   for (const file of candidate.files) {
-    if (!file || Object.keys(file).length !== (3+Number(file.tablesSha256!==undefined)+Number(file.literalBracketProjection!==undefined)) || typeof file.section !== 'string' || !wanted.has(file.section) || covered.has(file.section) ||
+    if (!file || Object.keys(file).length !== (3+Number(file.tablesSha256!==undefined)+Number(file.literalBracketProjection!==undefined)+Number(file.unqualifiedNotesFallbackProjection!==undefined)) || typeof file.section !== 'string' || !wanted.has(file.section) || covered.has(file.section) ||
       typeof file.path !== 'string' || !/^statutes\/title-[\da-z]+\/chapter-[A-Za-z0-9-]+\/section-[A-Za-z0-9-]+\.md$/.test(file.path) ||
       paths.has(file.path) || typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
       throw new Error('Candidate producer file partition differs from requested staging scope');
@@ -170,6 +172,10 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
       Object.keys(projection).length!==4||projection.profile!==LITERAL_BRACKET_PROJECTION_PROFILE||!Number.isSafeInteger(projection.glyphs)||projection.glyphs<1||projection.glyphs>2*1024**2||
       typeof projection.originalBodySha256!=='string'||!/^[a-f0-9]{64}$/.test(projection.originalBodySha256)||typeof projection.projectedBodySha256!=='string'||!/^[a-f0-9]{64}$/.test(projection.projectedBodySha256)||
       projection.originalBodySha256===projection.projectedBodySha256))throw new Error('Candidate literal bracket file projection scope mismatch');
+    const notesProjection=file.unqualifiedNotesFallbackProjection;
+    if(Boolean(sourceRecord?.unqualifiedNotesTableRole)!==Object.hasOwn(file,'unqualifiedNotesFallbackProjection')||
+      (Object.hasOwn(file,'unqualifiedNotesFallbackProjection')&&(!notesProjection||context.recipe.unqualifiedNotesFallbackProfile!==UNQUALIFIED_NOTES_FALLBACK_PROFILE||!sourceRecord?.unqualifiedNotesTableRole||projection||file.tablesSha256||
+        Object.keys(notesProjection).length!==3||notesProjection.profile!==UNQUALIFIED_NOTES_FALLBACK_PROFILE||typeof notesProjection.originalBodySha256!=='string'||!/^[a-f0-9]{64}$/.test(notesProjection.originalBodySha256)||typeof notesProjection.projectedBodySha256!=='string'||!/^[a-f0-9]{64}$/.test(notesProjection.projectedBodySha256)||notesProjection.originalBodySha256===notesProjection.projectedBodySha256)))throw new Error('Unqualified Notes fallback file projection scope mismatch');
     covered.add(file.section); paths.add(file.path);
   }
   for (const hold of candidate.heldSections) {
@@ -237,6 +243,7 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
     const reversed=body.replace(/&#(?:91|93);/g,entity=>{glyphs++;return entity==='&#91;'?'[':']';});
     if(glyphs!==projection.glyphs||auditSha(body)!==projection.projectedBodySha256||auditSha(reversed)!==projection.originalBodySha256)throw new Error('Candidate literal bracket body projection differs');
   }
+  if(entry.unqualifiedNotesFallbackProjection&&auditSha(auditBody(current))!==entry.unqualifiedNotesFallbackProjection.projectedBodySha256)throw new Error('Unqualified Notes fallback staged body differs');
   const sidecarAt = auditClock();
   const tableBytes=entry.tablesSha256?await readAuditInput(join(writer.root,`${context.name}-candidate`,path+'.tables.json'),256*1024):undefined;
   if(Boolean(tableBytes)!==Boolean(sourceRecord.notesTables)||(tableBytes&&auditSha(tableBytes)!==entry.tablesSha256))throw new Error('Candidate table sidecar mismatch');
@@ -254,7 +261,7 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
   const acceptedPathMatches = identityPaths.length <= 1 && identityPaths.every(item => item === path);
   return { record: { ...sourceRecord, ...(ordinaryTypography ? {candidateOrdinaryTypography:ordinaryTypography} : {}), ...(sourceRecord.notesTables&&context.recipe.candidateTableTypography ? {candidateTableTypography:context.recipe.candidateTableTypography} : {}), stagingKey, difference: auditDifference(old, current), acceptedReleaseMatches, acceptedPathMatches,
     storedSha256: old === null ? null : auditSha(old), candidateSha256: auditSha(current),
-    candidatePath: `${context.name}-candidate/${path}`, bodySha256: auditSha(auditBody(current)) }, checks, literalBracketProjection:entry.literalBracketProjection };
+    candidatePath: `${context.name}-candidate/${path}`, bodySha256: auditSha(auditBody(current)) }, checks, literalBracketProjection:entry.literalBracketProjection, unqualifiedNotesFallbackProjection:entry.unqualifiedNotesFallbackProjection };
 }
 
 function classification(state: { operationallyComplete: boolean; acceptedPathMatches: boolean; acceptedReleaseMatches: boolean;
@@ -293,12 +300,13 @@ export type PreparedAuditBatch = Awaited<ReturnType<typeof prepareAuditBatch>>;
 
 function finishPreparedAuditBatch(prepared: PreparedAuditBatch,witnesses:Map<string,AuditWitness>) {
   const {rendered,producerHeld,candidate,context}=prepared;
-  const records = rendered.map(({ record,literalBracketProjection }) => {
+  const records = rendered.map(({ record,literalBracketProjection,unqualifiedNotesFallbackProjection }) => {
     const current = witnesses.get(`${record.section}-candidate`)!;
     const stored = witnesses.get(`${record.section}-stored`);
     const operationallyComplete = current.exitCode !== 2 && stored?.exitCode !== 2;
+    if(unqualifiedNotesFallbackProjection&&current.exitCode!==2&&(current.pass||!Array.isArray(current.report.issues)||!current.report.issues.some(issue=>!!issue&&typeof issue==='object'&&'reason' in issue&&issue.reason==='table_or_footnote_structure_not_qualified')))throw new Error('Unqualified Notes fallback lost independent structural hold');
     const candidatePass = current.pass && record.acceptedReleaseMatches && record.acceptedPathMatches && operationallyComplete;
-    return { ...record, ...(literalBracketProjection&&current.pass&&operationallyComplete?{candidateLiteralBracketProjection:{...literalBracketProjection,independentWitnessPass:true}}:{}), operationallyComplete, storedPass: stored?.pass ?? false, candidatePass,
+    return { ...record, ...(literalBracketProjection&&current.pass&&operationallyComplete?{candidateLiteralBracketProjection:{...literalBracketProjection,independentWitnessPass:true}}:{}), ...(unqualifiedNotesFallbackProjection?{candidateUnqualifiedNotesFallbackProjection:{...unqualifiedNotesFallbackProjection,independentStructureQualified:false}}:{}), operationallyComplete, storedPass: stored?.pass ?? false, candidatePass,
       classification: classification({ operationallyComplete, acceptedPathMatches: record.acceptedPathMatches,
         acceptedReleaseMatches: record.acceptedReleaseMatches, candidatePass, storedPass: stored?.pass ?? false,
         missingStored: record.storedSha256 === null }),

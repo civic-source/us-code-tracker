@@ -12,6 +12,7 @@ import { notesTablePlan } from './source-audit-table-plan.js';
 import { footnotePlan, type AuditFootnote } from './source-audit-footnote-plan.js';
 import { readAuditInput } from './source-audit-io.js';
 import { aggregateSignatureBody } from './source-audit-signature.js';
+import { projectUnqualifiedNotesTableLane,auditUnqualifiedNotesRole,UNQUALIFIED_NOTES_FALLBACK_PROFILE,type UnqualifiedNotesTableRole,type UnqualifiedNotesFallbackProjection } from './source-audit-unqualified-notes-table-lane.js';
 import { projectLiteralBracketBody,LITERAL_BRACKET_PROJECTION_PROFILE,type LiteralBracketProjection } from './source-audit-literal-brackets.js';
 import { normalizeUscTitle } from '@civic-source/shared';
 import { err, ok, type Result } from '@civic-source/types';
@@ -35,7 +36,7 @@ export interface SourceCorrectionOptions {
   /** Selected canonical owners independently proven below native USLM subdivision. */
   nativeSubdivisionSections?: string[];
   /** Independently selected ordinary aggregate owners, cold title path only. */
-  literalBracketSections?:string[];
+  literalBracketSections?:string[]; unqualifiedNotesRoles?:UnqualifiedNotesTableRole[];
 }
 
 export type AuditProducerHoldReason = 'owner-not-emitted' | 'owner-ambiguous' | 'unsafe-candidate-path' |
@@ -52,8 +53,8 @@ export interface SourceCorrectionCandidate {
   compilerDistributions: Record<string, string>;
   dependencyLockSha256: string;
   candidateProducerSha256: string;
-  literalBracketProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE;
-  files: Array<{ path: string; sha256: string; section?: string; tablesSha256?: string; literalBracketProjection?:LiteralBracketProjection }>;
+  literalBracketProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE; unqualifiedNotesFallbackProfile?:typeof UNQUALIFIED_NOTES_FALLBACK_PROFILE;
+  files: Array<{ path: string; sha256: string; section?: string; tablesSha256?: string; literalBracketProjection?:LiteralBracketProjection; unqualifiedNotesFallbackProjection?:UnqualifiedNotesFallbackProjection }>;
   heldSections?: AuditProducerHold[];
 }
 
@@ -80,6 +81,12 @@ function validateOptions(options: SourceCorrectionOptions): void {
       || new Set(subdivision).size !== subdivision.length || subdivision.some(section => typeof section !== 'string' || !options.sections.includes(section))
       || JSON.stringify(options.sections.filter(section => subdivision.includes(section))) !== JSON.stringify(subdivision))) {
     throw new Error('Invalid independently selected native subdivision scope');
+  }
+  if(options.unqualifiedNotesRoles!==undefined){
+    if(options.purpose!=='bounded-audit-aggregate-v2'||options.literalBracketSections!==undefined||!Array.isArray(options.unqualifiedNotesRoles)||options.unqualifiedNotesRoles.length>options.sections.length)throw new Error('Invalid unqualified Notes role scope');
+    const identities=options.unqualifiedNotesRoles.map(role=>{const identity=role?.ownerIdentifier; if(typeof identity!=='string')throw new Error('Missing unqualified Notes owner');auditUnqualifiedNotesRole(role,identity);return identity;});
+    const expected=options.sections.filter(section=>identities.includes(`/us/usc/t${options.title}/s${section}`)).map(section=>`/us/usc/t${options.title}/s${section}`);
+    if(JSON.stringify(identities)!==JSON.stringify(expected)||identities.some(identity=>subdivision?.includes(identity.split('/s').at(-1)!)))throw new Error('Invalid unqualified Notes role owner order');
   }
   if(options.literalBracketSections!==undefined&&(options.purpose!=='bounded-audit-aggregate-v2'||!Array.isArray(options.literalBracketSections)||new Set(options.literalBracketSections).size!==options.literalBracketSections.length||
       options.literalBracketSections.some(section=>typeof section!=='string'||!options.sections.includes(section)||subdivision?.includes(section))||
@@ -194,7 +201,7 @@ function literalAuditOwners(xml: string, options: SourceCorrectionOptions, prepa
 }
 
 function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>, tables: Map<string, NotesTablePlan>, blanks: Map<string, OperativeBlankScope>, deepItems: Map<string, DeepItemPlan>, preparedOwners?: Map<string, AuditOwner[]>): {
-  files: Array<{ path: string; content: string; section?: string; tables?: string; literalBracketProjection?:LiteralBracketProjection }>; heldSections: AuditProducerHold[];
+  files: Array<{ path: string; content: string; section?: string; tables?: string; literalBracketProjection?:LiteralBracketProjection; unqualifiedNotesFallbackProjection?:UnqualifiedNotesFallbackProjection }>; heldSections: AuditProducerHold[];
 } {
   if (!preparedOwners) {
     if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
@@ -204,7 +211,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
   const owners = bounded ? preparedOwners ?? literalAuditOwners(xml, options) : undefined;
   const legacy = bounded ? undefined : new XmlToMarkdownAdapter(options.releaseLabel).transformToFiles(xml);
   if (legacy && !legacy.ok) throw legacy.error;
-  const files: Array<{ path: string; content: string; section?: string; tables?: string; literalBracketProjection?:LiteralBracketProjection }> = [];
+  const files: Array<{ path: string; content: string; section?: string; tables?: string; literalBracketProjection?:LiteralBracketProjection; unqualifiedNotesFallbackProjection?:UnqualifiedNotesFallbackProjection }> = [];
   const heldSections: AuditProducerHold[] = [];
   const subdivisionScope = new Set(options.nativeSubdivisionSections ?? []);
   function hold(section: string, reason: AuditProducerHoldReason, message: string) {
@@ -217,6 +224,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
     const matches: MarkdownFile[] = [];
     let tablePayload: NotesTableBody['tables'] | undefined;
     let literalBracketProjection:LiteralBracketProjection|undefined;
+    let unqualifiedNotesFallbackProjection:UnqualifiedNotesFallbackProjection|undefined;
     if (native) {
       if (native.length > 1) { hold(section, 'owner-ambiguous', 'Selected section is ambiguous'); continue; }
       if (native.length === 1 && native[0]!.supported && native[0]!.subdivision === subdivisionScope.has(section)) {
@@ -260,6 +268,14 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
             if(deep){
               if(body!==undefined||note||table||blank||owner.subdivision)throw new Error('Mixed deep item repair requires separate qualification');
               body=projectReviewedDeepItems(owner.element,deep).body;
+            }
+            const unqualifiedRole=options.unqualifiedNotesRoles?.find(role=>role.ownerIdentifier===identity);
+            if(unqualifiedRole){
+              if(body!==undefined||note||table||blank||deep||owner.subdivision||options.literalBracketSections!==undefined)throw new Error('Mixed unqualified Notes fallback held');
+              const original='\n'+generateSectionBody(owner.children)+'\n';
+              body=projectUnqualifiedNotesTableLane(owner.element,unqualifiedRole);
+              unqualifiedNotesFallbackProjection={profile:UNQUALIFIED_NOTES_FALLBACK_PROFILE,originalBodySha256:sha256(original),projectedBodySha256:sha256('\n'+body+'\n')};
+              if(unqualifiedNotesFallbackProjection.originalBodySha256===unqualifiedNotesFallbackProjection.projectedBodySha256)throw new Error('Unqualified Notes fallback did not change body');
             }
             if(options.literalBracketSections?.includes(section)){
               if(note||table||blank||deep||owner.subdivision)throw new Error('Mixed literal bracket scope held');
@@ -305,7 +321,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
     if (tableWire !== undefined && Buffer.byteLength(tableWire) > 256 * 1024) {
       hold(section, 'candidate-markdown-too-wide', 'Audit table payload exceeds bound'); continue;
     }
-    files.push({ path: file.path, content, ...(bounded ? { section } : {}), ...(tableWire === undefined ? {} : { tables:tableWire }), ...(literalBracketProjection?{literalBracketProjection}:{}) });
+    files.push({ path: file.path, content, ...(bounded ? { section } : {}), ...(tableWire === undefined ? {} : { tables:tableWire }), ...(literalBracketProjection?{literalBracketProjection}:{}), ...(unqualifiedNotesFallbackProjection?{unqualifiedNotesFallbackProjection}:{}) });
   }
   const counts = new Map<string, number>();
   for (const file of files) counts.set(file.path, (counts.get(file.path) ?? 0) + 1);
@@ -333,6 +349,7 @@ function requireSourceRelease(xml: string, release: string, preparedRoot?: Retur
 /** Stage a replayable candidate; validation and publication are separate operations. */
 export async function prepareSourceCorrection(options: SourceCorrectionOptions): Promise<Result<SourceCorrectionCandidate>> {
   try {
+    if(options.unqualifiedNotesRoles!==undefined)throw new Error('Unqualified Notes fallback requires cold title producer');
     if(options.literalBracketSections!==undefined)throw new Error('Literal bracket projection requires cold title producer');
     validateOptions(options);
     const output = resolve(options.outputDirectory);
@@ -387,7 +404,8 @@ async function writeSelected(options: SourceCorrectionOptions, output: string,
       dependencyLockSha256: pins.dependencyLockSha256,
       candidateProducerSha256: pins.candidateProducerSha256,
       ...(options.literalBracketSections!==undefined?{literalBracketProfile:LITERAL_BRACKET_PROJECTION_PROFILE}:{}),
-      files: files.map((file) => ({ path: file.path, sha256: sha256(file.content), ...(file.section === undefined ? {} : { section: file.section }), ...(file.tables === undefined ? {} : { tablesSha256: sha256(file.tables) }), ...(file.literalBracketProjection?{literalBracketProjection:file.literalBracketProjection}:{}) })),
+      ...(options.unqualifiedNotesRoles!==undefined?{unqualifiedNotesFallbackProfile:UNQUALIFIED_NOTES_FALLBACK_PROFILE}:{}),
+      files: files.map((file) => ({ path: file.path, sha256: sha256(file.content), ...(file.section === undefined ? {} : { section: file.section }), ...(file.tables === undefined ? {} : { tablesSha256: sha256(file.tables) }), ...(file.literalBracketProjection?{literalBracketProjection:file.literalBracketProjection}:{}), ...(file.unqualifiedNotesFallbackProjection?{unqualifiedNotesFallbackProjection:file.unqualifiedNotesFallbackProjection}:{}) })),
       ...(options.purpose !== undefined ? { heldSections } : {}),
     };
     const manifest = `${JSON.stringify(candidate, null, 2)}\n`;
@@ -410,9 +428,9 @@ async function writeSelected(options: SourceCorrectionOptions, output: string,
     return { candidate, bytes: required, manifestSha256: sha256(manifest) };
 }
 
-export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string; nativeSubdivisionSections?: string[]; operativeBlanksSha256?: string; deepItemsSha256?: string; literalBracketSections?:string[] }
-export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan' | 'nativeSubdivisionSections' | 'operativeBlankPlan' | 'deepItemPlan' | 'literalBracketSections'> {
-  root: string; windows: AuditProducerWindow[]; maxCandidateBytes: number; sourceBytes: number; literalBracketProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE;
+export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string; nativeSubdivisionSections?: string[]; operativeBlanksSha256?: string; deepItemsSha256?: string; literalBracketSections?:string[]; unqualifiedNotesRoles?:UnqualifiedNotesTableRole[] }
+export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan' | 'nativeSubdivisionSections' | 'operativeBlankPlan' | 'deepItemPlan' | 'literalBracketSections' | 'unqualifiedNotesRoles'> {
+  root: string; windows: AuditProducerWindow[]; maxCandidateBytes: number; sourceBytes: number; literalBracketProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE; unqualifiedNotesFallbackProfile?:typeof UNQUALIFIED_NOTES_FALLBACK_PROFILE;
 }
 const TITLE_WINDOW_CAP = 256;
 const TITLE_OUTPUT_CAP = 16 * 1024 ** 3;
@@ -430,14 +448,16 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
     throw new Error('Invalid private title producer scope');
   }
   if(options.literalBracketProfile!==undefined&&options.literalBracketProfile!==LITERAL_BRACKET_PROJECTION_PROFILE)throw new Error('Invalid literal bracket title profile');
+  if((options.unqualifiedNotesFallbackProfile!==undefined&&options.unqualifiedNotesFallbackProfile!==UNQUALIFIED_NOTES_FALLBACK_PROFILE)||(options.unqualifiedNotesFallbackProfile&&options.literalBracketProfile))throw new Error('Invalid unqualified Notes fallback title profile');
   const all = new Set<string>();
   const windows = options.windows.map((window, index) => {
-    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined) + Number(window.nativeSubdivisionSections !== undefined) + Number(window.operativeBlanksSha256 !== undefined) + Number(window.deepItemsSha256 !== undefined) + Number(window.literalBracketSections !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
-      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256','nativeSubdivisionSections','operativeBlanksSha256','deepItemsSha256','literalBracketSections'].includes(key))
+    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined) + Number(window.nativeSubdivisionSections !== undefined) + Number(window.operativeBlanksSha256 !== undefined) + Number(window.deepItemsSha256 !== undefined) + Number(window.literalBracketSections !== undefined) + Number(window.unqualifiedNotesRoles !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
+      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256','nativeSubdivisionSections','operativeBlanksSha256','deepItemsSha256','literalBracketSections','unqualifiedNotesRoles'].includes(key))
       || (window.footnotesSha256 !== undefined && (typeof window.footnotesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.footnotesSha256)))) throw new Error('Invalid title producer window');
     if (window.tablesSha256 !== undefined && (typeof window.tablesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.tablesSha256))) throw new Error('Invalid title table plan');
     if(window.deepItemsSha256!==undefined&&(typeof window.deepItemsSha256!=='string'||!/^[a-f0-9]{64}$/.test(window.deepItemsSha256)))throw new Error('Invalid title deep item plan');
     if(window.operativeBlanksSha256!==undefined&&(typeof window.operativeBlanksSha256!=='string'||!/^[0-9a-f]{64}$/.test(window.operativeBlanksSha256)))throw new Error('Invalid title operative blank plan');
+    if((window.unqualifiedNotesRoles!==undefined)!==(options.unqualifiedNotesFallbackProfile!==undefined))throw new Error('Unqualified Notes profile/window mismatch');
     if((window.literalBracketSections!==undefined)!==(options.literalBracketProfile!==undefined))throw new Error('Literal bracket profile/window mismatch');
     const scope: SourceCorrectionOptions = { sourceXml: options.sourceXml, expectedSha256: options.expectedSha256,
       title: options.title, sections: window.sections, releaseLabel: options.releaseLabel, generatedAt: options.generatedAt,
@@ -447,7 +467,7 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
       ...(window.deepItemsSha256 ? {deepItemPlan:{path:join(root,window.name+'-deep-items.json'),sha256:window.deepItemsSha256}} : {}),
       ...(window.operativeBlanksSha256 ? {operativeBlankPlan:{path:join(root,window.name+'-operative-blanks.json'),sha256:window.operativeBlanksSha256}} : {}),
       ...(window.nativeSubdivisionSections === undefined ? {} : { nativeSubdivisionSections: window.nativeSubdivisionSections }),
-      ...(window.literalBracketSections===undefined?{}:{literalBracketSections:window.literalBracketSections}) };
+      ...(window.literalBracketSections===undefined?{}:{literalBracketSections:window.literalBracketSections}), ...(window.unqualifiedNotesRoles===undefined?{}:{unqualifiedNotesRoles:window.unqualifiedNotesRoles}) };
     validateOptions(scope);
     for (const section of window.sections) { if (all.has(section)) throw new Error('Duplicate title producer section'); all.add(section); }
     return scope;
@@ -463,6 +483,8 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
     blanksByWindow.push(await readOperativeBlankPlan(scope));
     deepItemsByWindow.push(await readDeepItemPlan(scope));
     const i=deepItemsByWindow.length-1;
+    for(const role of scope.unqualifiedNotesRoles??[]){const identity=role.ownerIdentifier;
+      if(footnotesByWindow[i]!.has(identity)||tablesByWindow[i]!.has(identity)||blanksByWindow[i]!.has(identity)||deepItemsByWindow[i]!.has(identity))throw new Error('Unqualified Notes scope intersects independent special plan');}
     for(const section of scope.literalBracketSections??[]){const identity=`/us/usc/t${scope.title}/s${section}`;
       if(footnotesByWindow[i]!.has(identity)||tablesByWindow[i]!.has(identity)||blanksByWindow[i]!.has(identity)||deepItemsByWindow[i]!.has(identity))throw new Error('Literal bracket scope intersects independent special plan');}
   }

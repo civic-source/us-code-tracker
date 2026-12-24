@@ -13,16 +13,17 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     inventory: { type: 'string' }, archive: { type: 'string' }, 'data-repo': { type: 'string' },
     'accepted-ref': { type: 'string' }, 'generated-at': { type: 'string' }, output: { type: 'string' },
     'resume-from': { type: 'string' }, 'resume-sha256': { type: 'string' },
-    sections: { type: 'string' }, all: { type: 'boolean' }, 'title-producer': { type: 'boolean' }, 'accepted-git-batch': { type: 'boolean' }, 'literal-candidate-tables': {type:'boolean'}, 'literal-candidate-ordinary': {type:'boolean'}, 'literal-source-brackets':{type:'boolean'}, 'stream-archive-stamp': {type:'string'}, 'parse-once-title-witness':{type:'boolean'}, 'sharded-report':{type:'boolean'}, help: { type: 'boolean' },
+    sections: { type: 'string' }, all: { type: 'boolean' }, 'title-producer': { type: 'boolean' }, 'accepted-git-batch': { type: 'boolean' }, 'literal-candidate-tables': {type:'boolean'}, 'literal-candidate-ordinary': {type:'boolean'}, 'literal-source-brackets':{type:'boolean'}, 'unqualified-notes-fallback':{type:'boolean'}, 'stream-archive-stamp': {type:'string'}, 'parse-once-title-witness':{type:'boolean'}, 'sharded-report':{type:'boolean'}, help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Offline fragment audit: --inventory JSON --archive ZIP --data-repo DIR --accepted-ref SHA --generated-at ISO --output NEW_DIR (--sections 31,111 | --all) [--literal-candidate-tables] [--literal-candidate-ordinary] [--literal-source-brackets] [--title-producer --accepted-git-batch] [--stream-archive-stamp JSON (all + title-producer, cold aggregate)] [--parse-once-title-witness] [--sharded-report] [--resume-from PRIOR_DIR --resume-sha256 SHA]');
+    console.log('Offline fragment audit: --inventory JSON --archive ZIP --data-repo DIR --accepted-ref SHA --generated-at ISO --output NEW_DIR (--sections 31,111 | --all) [--literal-candidate-tables] [--literal-candidate-ordinary] [--literal-source-brackets] [--unqualified-notes-fallback] [--title-producer --accepted-git-batch] [--stream-archive-stamp JSON (all + title-producer, cold aggregate)] [--parse-once-title-witness] [--sharded-report] [--resume-from PRIOR_DIR --resume-sha256 SHA]');
     return 0;
   }
   const result = await auditSourceCorrection({ inventory: required(values, 'inventory'), archive: required(values, 'archive'),
     dataRepository: required(values, 'data-repo'), acceptedRef: required(values, 'accepted-ref'),
     generatedAt: required(values, 'generated-at'), outputDirectory: required(values, 'output'),
     ...(values['literal-source-brackets']?{literalSourceBrackets:true}:{}),
+    ...(values['unqualified-notes-fallback']?{unqualifiedNotesFallback:true}:{}),
     ...(values['literal-candidate-ordinary'] ? {literalCandidateOrdinary:true} : {}),
     ...(values['literal-candidate-tables'] ? {literalCandidateTables:true} : {}),
     ...(values['sharded-report']?{shardedReport:true}:{}),
