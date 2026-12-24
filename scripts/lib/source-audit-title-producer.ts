@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { AuditInventory } from './source-audit-input.js';
 import type { AuditSourceRecord } from './source-audit-oracle.js';
 import { auditJson, auditSha, readAuditInput, type AuditWriter } from './source-audit-io.js';
-import { writeAuditBatchFootnotes, writeAuditBatchTables } from './source-audit-batch.js';
+import { writeAuditBatchFootnotes, writeAuditBatchTables, writeAuditBatchOperativeBlanks, writeAuditBatchDeepItems } from './source-audit-batch.js';
 import { auditCommand } from './source-audit-process.js';
 
 const PLAN_CAP = 1024 * 1024;
@@ -25,7 +25,11 @@ export async function auditTitleProducer(writer: AuditWriter, source: AuditInven
     const records = canonical.slice(i,i+100);
     const footnotesSha256 = await writeAuditBatchFootnotes(writer, source, records, name);
     const tablesSha256=await writeAuditBatchTables(writer,source,records,name);
-    windows.push({ name, sections: records.map(row=>row.section!), ...(footnotesSha256 ? { footnotesSha256 } : {}), ...(tablesSha256 ? {tablesSha256}: {}) });
+    const deepItemsSha256=await writeAuditBatchDeepItems(writer,source,records,name);
+    const operativeBlanksSha256=await writeAuditBatchOperativeBlanks(writer,source,records,name);
+    const nativeSubdivisionSections = records.filter(row=>row.nativeSubdivision === true).map(row=>row.section!);
+    windows.push({ name, sections: records.map(row=>row.section!), ...(footnotesSha256 ? { footnotesSha256 } : {}), ...(tablesSha256 ? {tablesSha256}: {}),
+      ...(nativeSubdivisionSections.length ? {nativeSubdivisionSections} : {}), ...(operativeBlanksSha256 ? {operativeBlanksSha256} : {}), ...(deepItemsSha256 ? {deepItemsSha256} : {}) });
   }
   const maxCandidateBytes = writer.remaining() - 2*PLAN_CAP - 2*LOG_CAP;
   if (maxCandidateBytes < 1) throw new Error('Title producer quota unavailable');

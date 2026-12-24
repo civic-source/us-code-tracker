@@ -75,6 +75,26 @@ export async function writeAuditBatchTables(writer: AuditWriter, source: AuditIn
   return auditSha(raw);
 }
 
+export async function writeAuditBatchDeepItems(writer:AuditWriter,source:AuditInventory,records:AuditSourceRecord[],name:string):Promise<string|undefined>{
+  const rows=records.flatMap(record=>record.deepItems?[record.deepItems]:[]);
+  if(!rows.length)return undefined;
+  if(source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Deep item plan outside aggregate source scope');
+  const raw=auditJson({schemaVersion:'usct.audit-deep-items-plan/v1',sourceSha:source.member.sha256,edition:source.releaseLabel,rows});
+  if(Buffer.byteLength(raw)>256*1024)throw new Error('Deep item plan exceeds bound');
+  await writer.write(`${name}-deep-items.json`,raw);
+  return auditSha(raw);
+}
+
+export async function writeAuditBatchOperativeBlanks(writer: AuditWriter, source: AuditInventory, records: AuditSourceRecord[], name: string): Promise<string | undefined> {
+  const rows=records.flatMap(record=>record.operativeBlank ? [record.operativeBlank] : []);
+  if(!rows.length)return undefined;
+  if(source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Operative blank plan outside aggregate source scope');
+  const raw=auditJson({schemaVersion:'usct.audit-operative-blank-plan/v1',sourceSha:source.member.sha256,edition:source.releaseLabel,rows});
+  if(Buffer.byteLength(raw)>128*1024)throw new Error('Operative blank plan exceeds bound');
+  await writer.write(`${name}-operative-blanks.json`,raw);
+  return auditSha(raw);
+}
+
 async function freshStage(writer: AuditWriter, context: BatchContext, inputs: RecordInput[]): Promise<SourceCorrectionCandidate> {
   const sections = inputs.map(item => item.sourceRecord.section!);
   if (context.titleProducerManifestSha === undefined) {
@@ -82,12 +102,18 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
     const script = fileURLToPath(new URL('../prepare-source-correction.ts', import.meta.url));
     const footnoteSha = await writeAuditBatchFootnotes(writer, context.source, inputs.map(input => input.sourceRecord), context.name);
     const tableSha=await writeAuditBatchTables(writer, context.source, inputs.map(input=>input.sourceRecord), context.name);
+    const deepSha=await writeAuditBatchDeepItems(writer,context.source,inputs.map(input=>input.sourceRecord),context.name);
+    const deepArgs=deepSha?['--deep-items',join(writer.root,`${context.name}-deep-items.json`),'--deep-items-sha256',deepSha]:[];
+    const blankSha=await writeAuditBatchOperativeBlanks(writer,context.source,inputs.map(input=>input.sourceRecord),context.name);
+    const blankArgs=blankSha?['--operative-blanks',join(writer.root,`${context.name}-operative-blanks.json`),'--operative-blanks-sha256',blankSha]:[];
     const tableArgs=tableSha?['--tables',join(writer.root,`${context.name}-tables.json`),'--tables-sha256',tableSha]:[];
     const footnoteArgs = footnoteSha ? ['--footnotes', join(writer.root, `${context.name}-footnotes.json`), '--footnotes-sha256', footnoteSha] : [];
+    const subdivisions = inputs.filter(input => input.sourceRecord.nativeSubdivision === true).map(input => input.sourceRecord.section!);
+    const subdivisionArgs = subdivisions.length ? ['--native-subdivision-sections',subdivisions.join(',')] : [];
     const result = await auditCommand(process.execPath, ['--max-old-space-size=2048', '--import', 'tsx', script,
       '--xml', join(writer.root, 'input.xml'), '--sha256', context.source.member.sha256, '--title', context.source.title,
       '--sections', sections.join(','), '--release', context.source.releaseLabel, '--generated-at', context.options.generatedAt,
-      '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit', ...footnoteArgs, ...tableArgs]);
+      '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit', ...footnoteArgs, ...tableArgs, ...subdivisionArgs, ...blankArgs, ...deepArgs]);
     await writer.adopt(`${context.name}-candidate`);
     await writer.write(`${context.name}-producer.stdout.txt`, result.stdout);
     await writer.write(`${context.name}-producer.stderr.txt`, result.stderr);
@@ -184,14 +210,14 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
   const checks: AuditCheck[] = [{ id: `${section}-candidate`, identity: sourceRecord.identifier!,
     html: `records/${section}-candidate.html`, htmlSha256: await auditRendered(writer, `records/${section}-candidate.html`, current,
       sourceRecord.footnote ? { scope: sourceRecord.footnote, edition: context.source.releaseLabel, sourceSha: context.source.member.sha256 } : undefined,
-      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes}:undefined, timing) }];
+      sourceRecord.notesTables && tableBytes ? {scope:sourceRecord.notesTables,raw:tableBytes,...(context.recipe.candidateTableTypography ? {typography:context.recipe.candidateTableTypography} : {})}:undefined, timing) }];
   if (old !== null) checks.push({ id: `${section}-stored`, identity: sourceRecord.identifier!,
     html: `records/${section}-stored.html`, htmlSha256: await auditRendered(writer, `records/${section}-stored.html`, old, undefined, undefined, {metrics,section,lane:'stored'}) });
   const label = old?.toString('utf8').match(/^current_through: (.+)$/m)?.[1];
   const acceptedReleaseMatches = old === null || label === context.source.releaseLabel || label === JSON.stringify(context.source.releaseLabel);
   const identityPaths = context.acceptedPaths.filter(path => path.endsWith(`/section-${section}.md`));
   const acceptedPathMatches = identityPaths.length <= 1 && identityPaths.every(item => item === path);
-  return { record: { ...sourceRecord, stagingKey, difference: auditDifference(old, current), acceptedReleaseMatches, acceptedPathMatches,
+  return { record: { ...sourceRecord, ...(sourceRecord.notesTables&&context.recipe.candidateTableTypography ? {candidateTableTypography:context.recipe.candidateTableTypography} : {}), stagingKey, difference: auditDifference(old, current), acceptedReleaseMatches, acceptedPathMatches,
     storedSha256: old === null ? null : auditSha(old), candidateSha256: auditSha(current),
     candidatePath: `${context.name}-candidate/${path}`, bodySha256: auditSha(auditBody(current)) }, checks };
 }

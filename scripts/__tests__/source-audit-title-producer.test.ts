@@ -138,8 +138,18 @@ describe('one-title opt-in producer exact per-window bytes',()=>{
     expect(out.planSha256).toBe(auditSha(plan));expect(out.candidateOnly).toBe(true);expect(out.releaseAuthority).toBe(false);
     expect(out.windows[0].manifestSha256).toBe(hash(await readFile(join(options.root,'batch-0000-candidate/candidate-manifest.json'))));
   });
-  it.each([2,102])('actual cold aggregate CLI parity (%i invented distinct sections)',async(count)=>{
-    const options=await fixture(Buffer.from(xml(count,count>100?101:undefined).toString().replace(/<num value="(\d+)">(\d+)<\/num>/g,'<num value="$1">$2.</num>')));
+  it.each([4,102])('actual cold aggregate CLI parity (%i invented distinct sections)',async(count)=>{
+    let raw=xml(count,count>100?101:undefined).toString().replace(/<num value="(\d+)">(\d+)<\/num>/g,'<num value="$1">$2.</num>');
+    const pub='id00000000-0000-0000-0000-000000000001';
+    const plain='Signed ____name_ end.';
+    if(count===4){
+      raw=raw.replace('id="owner1"',`id="${pub}"`).replace('Invented body 1.',plain);
+      for(const [n,label] of [[2,'32A'],[3,'34AB'],[4,'0']] as const){
+        raw=raw.replace(`<section identifier="/us/usc/t18/s${n}" id="owner${n}"><num value="${n}">${n}.</num>`,
+          `<section identifier="/us/usc/t18/s${label}" id="owner${n}"><num value="${label}">${label}.</num>`);
+      }
+    }
+    const options=await fixture(Buffer.from(raw));
     const archive=join(options.root,'archive.zip');
     const crc=execFileSync('python3',['-c','import sys,zipfile,zlib\nb=open(sys.argv[1],"rb").read()\nwith zipfile.ZipFile(sys.argv[2],"x") as z:z.writestr("usc18.xml",b);z.writestr("usc54.xml",b"invented control")\nprint(f"{zlib.crc32(b):08x}")',options.sourceXml,archive],{encoding:'utf8'}).trim();
     const zip=await readFile(archive);
@@ -153,10 +163,10 @@ describe('one-title opt-in producer exact per-window bytes',()=>{
     execFileSync('git',['init','--quiet',repo]);
     execFileSync('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--allow-empty','--quiet','-m','invented empty fixture']);
     const ref=execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
-    function run(name:string,opt:boolean) {
+    function run(name:string,opt:boolean,extra:string[]=[]) {
       return spawnSync(process.execPath,['--import','tsx',resolve('scripts/audit-source-correction.ts'),
         '--inventory',inventory,'--archive',archive,'--data-repo',repo,'--accepted-ref',ref,'--generated-at',generatedAt,
-        '--output',join(options.root,name),'--all',...(opt?['--title-producer']:[])],
+        '--output',join(options.root,name),'--all',...(opt?['--title-producer']:[]),...extra],
         {encoding:'utf8',timeout:120000,maxBuffer:2*1024**2});
     }
     const old=run('old',false),next=run('next',true);
@@ -176,6 +186,39 @@ describe('one-title opt-in producer exact per-window bytes',()=>{
     const receipt=JSON.parse(await readFile(join(options.root,'next/title-producer-result/receipt.json'),'utf8'));
     expect(receipt.windows).toHaveLength(manifest.batches.length);
     expect(await readFile(join(options.root,'next/title-producer.stdout.txt'),'utf8')).toContain('"component":"parser"');
+    if(count===4){
+      const row=manifest.records.find((r:{section:string})=>r.section==='1');
+      expect(row).toMatchObject({candidatePass:true,candidateWitness:{pass:true},operativeBlank:{ownerIdentifier:'/us/usc/t18/s1',publisherId:pub,path:[2],textSha256:hash(plain),blankWidths:[4,1]}});
+      for(const label of ['32A','34AB','0'])expect(manifest.records.find((r:{section:string})=>r.section===label)).toMatchObject({candidatePass:true});
+      expect(manifest.records.filter((r:{operativeBlank?:unknown})=>r.operativeBlank)).toHaveLength(1);
+      expect(await readFile(join(options.root,'next/records/1-candidate.html'),'utf8')).toContain(plain);
+      const blankPlan=await readFile(join(options.root,'next/batch-0000-operative-blanks.json'),'utf8');
+      const plan=JSON.parse(blankPlan);
+      expect(plan.rows).toEqual([row.operativeBlank]);
+      const titlePlan=JSON.parse(await readFile(join(options.root,'next/title-producer-plan.json'),'utf8'));
+      expect(titlePlan.windows[0].operativeBlanksSha256).toBe(hash(blankPlan));
+      const resumed=run('resumed',false,['--resume-from',join(options.root,'old'),'--resume-sha256',hash(prior)]);
+      expect(resumed.status,resumed.stderr).toBe(0);
+      expect(await readFile(join(options.root,'resumed/audit-manifest.json'),'utf8')).toBe(prior.toString('utf8'));
+      expect(JSON.parse(await readFile(join(options.root,'resumed/audit-operation.json'),'utf8')).reusedCandidates).toBe(4);
+      const direct={...options,sections:['1'],purpose:'bounded-audit-aggregate-v2' as const,outputDirectory:join(options.root,'no-plan')};
+      const uncorrected=await prepareSourceCorrection(direct);expect(uncorrected.ok).toBe(true);
+      if(uncorrected.ok)expect(await readFile(join(direct.outputDirectory,uncorrected.value.files[0]!.path),'utf8')).toContain(plain);
+      const foreign=auditJson({...plan,rows:[{...row.operativeBlank,ownerIdentifier:'/us/usc/t18/s2'}]});
+      const badPath=join(options.root,'foreign-plan.json');await writeFile(badPath,foreign,{flag:'wx'});
+      const wrong=await prepareSourceCorrection({...direct,outputDirectory:join(options.root,'wrong'),operativeBlankPlan:{path:badPath,sha256:hash(foreign)}});
+      expect(wrong.ok).toBe(false);
+      const stale=await prepareSourceCorrection({...direct,outputDirectory:join(options.root,'stale'),operativeBlankPlan:{path:join(options.root,'next/batch-0000-operative-blanks.json'),sha256:'0'.repeat(64)}});
+      expect(stale.ok).toBe(false);
+      for(const [label,altered] of [['status',raw.replace(`id="${pub}"`,`id="${pub}" status="active"`)],['mixed',raw.replace('</content></section>','</content><notes><note>Other _ text.</note></notes></section>')]] as const){
+        const held=await fixture(Buffer.from(altered));
+        const coherent=auditJson({...plan,sourceSha:held.expectedSha256});
+        const path=join(held.root,'plan.json');await writeFile(path,coherent,{flag:'wx'});
+        const candidate=await prepareSourceCorrection({...held,sections:['1'],purpose:'bounded-audit-aggregate-v2',outputDirectory:join(held.root,label),operativeBlankPlan:{path,sha256:hash(coherent)}});
+        expect(candidate.ok).toBe(true);
+        if(candidate.ok)expect(candidate.value.heldSections).toEqual([{section:'1',reason:'owner-not-emitted'}]);
+      }
+    }
     expect(execFileSync('git',['-C',repo,'status','--porcelain'],{encoding:'utf8'})).toBe('');
   },260000);
 });

@@ -371,6 +371,7 @@ it('checks invented-only serial tranche orchestration and stop/quarantine isolat
 it.each([
   ['test_private_restored_replacement_measurement.py', 3],
   ['test_uslm_fidelity_footnotes.py', 7],
+  ['test_uslm_fidelity_operative_blanks.py', 4],
   ['test_private_owned_namespace_teardown.py', 10],
   ['test_regular_grouped_census.py', 8],
   ['test_release_coverage_renumbered_association.py', 7],

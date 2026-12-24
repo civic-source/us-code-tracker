@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, generateSectionBody, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
 import { generateReviewedSinglePairFootnoteBody } from './source-audit-footnote-body.js';
 import { generateReviewedNotesTableBody, type NotesTablePlan, type NotesTableBody } from './source-audit-notes-tables.js';
+import { projectReviewedDeepItems, deepItemBatchPlan, type DeepItemPlan } from './source-audit-deep-items.js';
+import { generateReviewedOperativeBlankBody, operativeBlankPlan, type OperativeBlankScope } from './source-audit-operative-blanks.js';
 import { notesTablePlan } from './source-audit-table-plan.js';
 import { footnotePlan, type AuditFootnote } from './source-audit-footnote-plan.js';
 import { readAuditInput } from './source-audit-io.js';
@@ -27,6 +29,10 @@ export interface SourceCorrectionOptions {
   purpose?: 'bounded-audit' | 'bounded-audit-aggregate-v2';
   footnotePlan?: { path: string; sha256: string };
   tablePlan?: { path: string; sha256: string };
+  deepItemPlan?: {path:string;sha256:string};
+  operativeBlankPlan?: { path: string; sha256: string };
+  /** Selected canonical owners independently proven below native USLM subdivision. */
+  nativeSubdivisionSections?: string[];
 }
 
 export type AuditProducerHoldReason = 'owner-not-emitted' | 'owner-ambiguous' | 'unsafe-candidate-path' |
@@ -53,6 +59,8 @@ function sha256(bytes: string | Buffer): string {
 
 function validateOptions(options: SourceCorrectionOptions): void {
   if (options.purpose !== undefined && options.purpose !== 'bounded-audit' && options.purpose !== 'bounded-audit-aggregate-v2') throw new Error('Unknown source-correction purpose');
+  if (options.deepItemPlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[a-f0-9]{64}$/.test(options.deepItemPlan.sha256))) throw new Error('Invalid aggregate audit deep items plan');
+  if (options.operativeBlankPlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.operativeBlankPlan.sha256))) throw new Error('Invalid aggregate audit operative blank plan');
   if (options.tablePlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.tablePlan.sha256))) throw new Error('Invalid aggregate audit table plan');
   if (options.footnotePlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.footnotePlan.sha256))) throw new Error('Invalid aggregate audit footnote plan');
   if (!/^[0-9a-f]{64}$/.test(options.expectedSha256)) throw new Error('Expected XML SHA-256 is required');
@@ -61,6 +69,13 @@ function validateOptions(options: SourceCorrectionOptions): void {
     || options.sections.some((s) => !/^\d+[A-Za-z0-9-]*$/.test(s))
     || new Set(options.sections).size !== options.sections.length) {
     throw new Error('Scope must contain 1–100 distinct whole section identifiers');
+  }
+  const subdivision = options.nativeSubdivisionSections;
+  if (subdivision !== undefined && (options.purpose !== 'bounded-audit-aggregate-v2'
+      || !Array.isArray(subdivision) || subdivision.length < 1 || subdivision.length > options.sections.length
+      || new Set(subdivision).size !== subdivision.length || subdivision.some(section => typeof section !== 'string' || !options.sections.includes(section))
+      || JSON.stringify(options.sections.filter(section => subdivision.includes(section))) !== JSON.stringify(subdivision))) {
+    throw new Error('Invalid independently selected native subdivision scope');
   }
   if (!/^PL \d+-\d+(?:not\d+)*$/.test(options.releaseLabel)) throw new Error('Publisher release label is required');
   const date = new Date(options.generatedAt);
@@ -121,7 +136,7 @@ async function requireFreshOutput(output: string): Promise<void> {
   throw new Error('Output already exists; choose a fresh candidate directory');
 }
 
-type AuditOwner = { chapter: string; children: unknown[]; element: ReturnType<typeof findElements>[number]; supported: boolean };
+type AuditOwner = { chapter: string; children: unknown[]; element: ReturnType<typeof findElements>[number]; supported: boolean; subdivision: boolean };
 const AUDIT_CONTAINERS = new Set<string>([
   USLM_ELEMENTS.subtitle, USLM_ELEMENTS.part, USLM_ELEMENTS.subpart,
   USLM_ELEMENTS.chapter, USLM_ELEMENTS.subchapter, USLM_ELEMENTS.division,
@@ -147,29 +162,31 @@ function literalAuditOwners(xml: string, options: SourceCorrectionOptions, prepa
     throw new Error('Audit publisher title identity is missing or ambiguous');
   }
   const selected = new Map(options.sections.map(section => [`/us/usc/t${options.title}/s${section}`, [] as AuditOwner[]]));
-  function walk(nodes: unknown[], chapter: string, supported: boolean): void {
+  function walk(nodes: unknown[], chapter: string, supported: boolean, subdivision: boolean): void {
     for (const node of nodes) {
       const tag = getElementName(node);
       if (!tag) continue;
       const element = findElements([node], tag)[0];
       if (!element) continue;
       if (tag === USLM_ELEMENTS.section) {
-        selected.get(element.attrs['@_identifier'] ?? '')?.push({ chapter, children: element.children, element, supported });
+        selected.get(element.attrs['@_identifier'] ?? '')?.push({ chapter, children: element.children, element, supported, subdivision });
       } else {
         const number = tag === USLM_ELEMENTS.chapter
           ? /(\d+[\w-]*)$/.exec(element.attrs['@_identifier'] ?? '')?.[1]
             ?? extractTextFromNodes(findElements(element.children, USLM_ELEMENTS.num)[0]?.children ?? []).replace(/[^0-9a-zA-Z-]/g, '') : chapter;
         // Count all top-level literal owners, even under unsupported containers.
         // Do not descend into a section; nested section markup is not an owner.
-        walk(element.children, number || chapter, supported && AUDIT_CONTAINERS.has(tag));
+        const nativeSubdivision = tag === 'subdivision' && options.purpose === 'bounded-audit-aggregate-v2';
+        walk(element.children, number || chapter, supported && (AUDIT_CONTAINERS.has(tag) || nativeSubdivision),
+          subdivision || nativeSubdivision);
       }
     }
   }
-  walk(titles[0]!.children, '0', true);
+  walk(titles[0]!.children, '0', true, false);
   return selected;
 }
 
-function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>, tables: Map<string, NotesTablePlan>, preparedOwners?: Map<string, AuditOwner[]>): {
+function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>, tables: Map<string, NotesTablePlan>, blanks: Map<string, OperativeBlankScope>, deepItems: Map<string, DeepItemPlan>, preparedOwners?: Map<string, AuditOwner[]>): {
   files: Array<{ path: string; content: string; section?: string; tables?: string }>; heldSections: AuditProducerHold[];
 } {
   if (!preparedOwners) {
@@ -182,6 +199,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
   if (legacy && !legacy.ok) throw legacy.error;
   const files: Array<{ path: string; content: string; section?: string; tables?: string }> = [];
   const heldSections: AuditProducerHold[] = [];
+  const subdivisionScope = new Set(options.nativeSubdivisionSections ?? []);
   function hold(section: string, reason: AuditProducerHoldReason, message: string) {
     if (!bounded) throw new Error(message);
     heldSections.push({ section, reason });
@@ -193,7 +211,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
     let tablePayload: NotesTableBody['tables'] | undefined;
     if (native) {
       if (native.length > 1) { hold(section, 'owner-ambiguous', 'Selected section is ambiguous'); continue; }
-      if (native.length === 1 && native[0]!.supported) {
+      if (native.length === 1 && native[0]!.supported && native[0]!.subdivision === subdivisionScope.has(section)) {
         const owner = native[0]!;
         try {
           const file = generateMarkdownForSection(owner.children, options.title, owner.chapter, section, options.releaseLabel);
@@ -213,10 +231,27 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
             }
             const table = tables.get(identity);
             if (table) {
-              if (body !== undefined || note) throw new Error('Mixed table repair requires separate qualification');
-              const projected = generateReviewedNotesTableBody(owner.element, table);
+              if (note) throw new Error('Mixed table and footnote repair requires separate qualification');
+              // Both independent projections use the same native owner. Apply
+              // the table marker edit first; then repair the signature fallback
+              // on that exact edited tree, preserving the complete Notes lane.
+              const projected = generateReviewedNotesTableBody(owner.element, table, body === undefined ? undefined : children => {
+                const repaired=aggregateSignatureBody(children);
+                if(repaired===undefined)throw new Error('Mixed table and signature projection changed shape');
+                return repaired;
+              });
               body = projected.body;
               tablePayload = projected.tables;
+            }
+            const blank=blanks.get(identity);
+            if(blank){
+              if(body!==undefined||note||table||owner.subdivision)throw new Error('Mixed operative blank repair requires separate qualification');
+              body=generateReviewedOperativeBlankBody(owner.element,blank);
+            }
+            const deep=deepItems.get(identity);
+            if(deep){
+              if(body!==undefined||note||table||blank||owner.subdivision)throw new Error('Mixed deep item repair requires separate qualification');
+              body=projectReviewedDeepItems(owner.element,deep).body;
             }
             if (body !== undefined) {
               const original = '\n' + generateSectionBody(owner.children) + '\n';
@@ -286,7 +321,7 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
     const bytes = await readPinnedXml(options);
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const footnotes = await readFootnotePlan(options);
-    const { files, heldSections } = selectedFiles(xml, options, footnotes, await readTablePlan(options));
+    const { files, heldSections } = selectedFiles(xml, options, footnotes, await readTablePlan(options), await readOperativeBlankPlan(options), await readDeepItemPlan(options));
     return ok((await writeSelected(options, output, { sha256: sha256(bytes), byteLength: bytes.byteLength },
       await candidatePins(), { files, heldSections })).candidate);
   } catch (error: unknown) {
@@ -298,6 +333,16 @@ async function readFootnotePlan(options: SourceCorrectionOptions) {
   return options.footnotePlan ? footnotePlan(await readAuditInput(options.footnotePlan.path, 128 * 1024),
     options.footnotePlan.sha256, { sourceSha: options.expectedSha256, edition: options.releaseLabel,
       owners: options.sections.map(section => `/us/usc/t${options.title}/s${section}`) }) : new Map<string, AuditFootnote>();
+}
+
+async function readDeepItemPlan(options:SourceCorrectionOptions){
+  return options.deepItemPlan ? deepItemBatchPlan(await readAuditInput(options.deepItemPlan.path,256*1024),options.deepItemPlan.sha256,{sourceSha:options.expectedSha256,edition:options.releaseLabel,owners:options.sections.map(section=>`/us/usc/t${options.title}/s${section}`)}) : new Map<string,DeepItemPlan>();
+}
+
+async function readOperativeBlankPlan(options: SourceCorrectionOptions) {
+  return options.operativeBlankPlan ? operativeBlankPlan(await readAuditInput(options.operativeBlankPlan.path,128*1024),
+    options.operativeBlankPlan.sha256,{sourceSha:options.expectedSha256,edition:options.releaseLabel,
+      owners:options.sections.map(section=>`/us/usc/t${options.title}/s${section}`)}) : new Map<string,OperativeBlankScope>();
 }
 
 async function readTablePlan(options: SourceCorrectionOptions) {
@@ -345,8 +390,8 @@ async function writeSelected(options: SourceCorrectionOptions, output: string,
     return { candidate, bytes: required, manifestSha256: sha256(manifest) };
 }
 
-export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string }
-export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan'> {
+export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string; nativeSubdivisionSections?: string[]; operativeBlanksSha256?: string; deepItemsSha256?: string }
+export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan' | 'nativeSubdivisionSections' | 'operativeBlankPlan' | 'deepItemPlan'> {
   root: string; windows: AuditProducerWindow[]; maxCandidateBytes: number; sourceBytes: number;
 }
 const TITLE_WINDOW_CAP = 256;
@@ -366,25 +411,34 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
   }
   const all = new Set<string>();
   const windows = options.windows.map((window, index) => {
-    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
-      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256'].includes(key))
+    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined) + Number(window.nativeSubdivisionSections !== undefined) + Number(window.operativeBlanksSha256 !== undefined) + Number(window.deepItemsSha256 !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
+      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256','nativeSubdivisionSections','operativeBlanksSha256','deepItemsSha256'].includes(key))
       || (window.footnotesSha256 !== undefined && (typeof window.footnotesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.footnotesSha256)))) throw new Error('Invalid title producer window');
     if (window.tablesSha256 !== undefined && (typeof window.tablesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.tablesSha256))) throw new Error('Invalid title table plan');
+    if(window.deepItemsSha256!==undefined&&(typeof window.deepItemsSha256!=='string'||!/^[a-f0-9]{64}$/.test(window.deepItemsSha256)))throw new Error('Invalid title deep item plan');
+    if(window.operativeBlanksSha256!==undefined&&(typeof window.operativeBlanksSha256!=='string'||!/^[0-9a-f]{64}$/.test(window.operativeBlanksSha256)))throw new Error('Invalid title operative blank plan');
     const scope: SourceCorrectionOptions = { sourceXml: options.sourceXml, expectedSha256: options.expectedSha256,
       title: options.title, sections: window.sections, releaseLabel: options.releaseLabel, generatedAt: options.generatedAt,
       outputDirectory: join(root, window.name + '-candidate'), purpose: 'bounded-audit-aggregate-v2',
       ...(window.footnotesSha256 ? { footnotePlan: { path: join(root, window.name + '-footnotes.json'), sha256: window.footnotesSha256 } } : {}),
-      ...(window.tablesSha256 ? { tablePlan: { path: join(root, window.name + '-tables.json'), sha256: window.tablesSha256 } } : {}) };
+      ...(window.tablesSha256 ? { tablePlan: { path: join(root, window.name + '-tables.json'), sha256: window.tablesSha256 } } : {}),
+      ...(window.deepItemsSha256 ? {deepItemPlan:{path:join(root,window.name+'-deep-items.json'),sha256:window.deepItemsSha256}} : {}),
+      ...(window.operativeBlanksSha256 ? {operativeBlankPlan:{path:join(root,window.name+'-operative-blanks.json'),sha256:window.operativeBlanksSha256}} : {}),
+      ...(window.nativeSubdivisionSections === undefined ? {} : { nativeSubdivisionSections: window.nativeSubdivisionSections }) };
     validateOptions(scope);
     for (const section of window.sections) { if (all.has(section)) throw new Error('Duplicate title producer section'); all.add(section); }
     return scope;
   });
   const footnotesByWindow = [];
   const tablesByWindow = [];
+  const blanksByWindow = [];
+  const deepItemsByWindow = [];
   for (const scope of windows) {
     await requireFreshOutput(scope.outputDirectory);
     footnotesByWindow.push(await readFootnotePlan(scope));
     tablesByWindow.push(await readTablePlan(scope));
+    blanksByWindow.push(await readOperativeBlankPlan(scope));
+    deepItemsByWindow.push(await readDeepItemPlan(scope));
   }
   // Limit the lifetime of the raw buffer and decoded XML to this initialization.
   const prepared = await (async () => {
@@ -409,7 +463,7 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
       throw new Error('Title producer window capacity unavailable');
     }
     const result = await writeSelected(scope, scope.outputDirectory, prepared.source, pins,
-      selectedFiles('', scope, footnotesByWindow[results.length]!, tablesByWindow[results.length]!, prepared.owners), remaining);
+      selectedFiles('', scope, footnotesByWindow[results.length]!, tablesByWindow[results.length]!, blanksByWindow[results.length]!, deepItemsByWindow[results.length]!, prepared.owners), remaining);
     remaining -= result.bytes;
     results.push({ name: options.windows[results.length]!.name, manifestSha256: result.manifestSha256, bytes: result.bytes });
   }

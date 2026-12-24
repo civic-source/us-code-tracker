@@ -6,7 +6,7 @@ export interface AuditFootnote {
   publisherId: string;
   parentPublisherId: string;
   contentPath: number[];
-  profile: 'direct-content' | 'paragraph-date-stat';
+  profile: 'direct-content' | 'paragraph-date-stat' | 'paragraph-plain';
   noteId: string;
   marker: string;
   occurrenceLocator: string;
@@ -22,10 +22,11 @@ export function auditFootnote(value: unknown, owner?: string): AuditFootnote {
       owner !== undefined && value.ownerIdentifier !== owner ||
       !id(value.publisherId) || !id(value.parentPublisherId) || !id(value.noteId) ||
       value.noteId === value.publisherId || value.noteId === value.parentPublisherId ||
-      value.profile !== 'direct-content' && value.profile !== 'paragraph-date-stat' ||
-      (value.profile === 'paragraph-date-stat') !== (value.publisherId === value.parentPublisherId) ||
+      value.profile !== 'direct-content' && value.profile !== 'paragraph-date-stat' && value.profile !== 'paragraph-plain' ||
+      value.profile !== 'paragraph-plain' && (value.profile === 'paragraph-date-stat') !== (value.publisherId === value.parentPublisherId) ||
       !Array.isArray(value.contentPath) || value.contentPath.length < 2 || value.contentPath.length > 8 ||
       value.profile === 'paragraph-date-stat' && value.contentPath.length !== 2 ||
+      value.profile === 'paragraph-plain' && ((value.publisherId === value.parentPublisherId) !== (value.contentPath.length === 2) || value.contentPath.at(-1)!==0) ||
       !value.contentPath.every(i => Number.isSafeInteger(i) && i >= 0 && i <= 511) ||
       typeof value.marker !== 'string' || !/^[0-9]{1,6}$/.test(value.marker) ||
       typeof value.occurrenceLocator !== 'string' || value.occurrenceLocator.length > 512 ||
@@ -37,6 +38,9 @@ export function auditFootnote(value: unknown, owner?: string): AuditFootnote {
   const slots = [...value.occurrenceLocator.matchAll(/\[([1-9][0-9]*)\]/g)].map(m => Number(m[1]) - 1);
   if (slots.length !== value.contentPath.length + 1 || slots.at(-1) !== 0 ||
       value.contentPath.some((slot,i) => slot !== slots[i])) throw new Error('Independent audit footnote slot mismatch');
+  if (value.profile === 'paragraph-plain' && !/^(?:(?:subsection|paragraph|subparagraph|clause|subclause)\[[1-9][0-9]*\]\/)*content\[[1-9][0-9]*\]\/p\[1\]\/ref\[1\]$/.test(value.occurrenceLocator.slice(value.ownerIdentifier.length+1))) {
+    throw new Error('Independent plain paragraph footnote lineage mismatch');
+  }
   return value as unknown as AuditFootnote;
 }
 

@@ -1,4 +1,4 @@
-import { renderReviewedNotesTables } from '../../apps/web/src/lib/audit-notes-table-renderer.js';
+import { renderReviewedNotesTables, type LiteralCandidateTableProfile } from '../../apps/web/src/lib/audit-notes-table-renderer.js';
 import type { NotesTableBody, NotesTablePlan } from './source-audit-notes-tables.js';
 import { auditFootnoteProof, type AuditFootnote } from './source-audit-footnote-plan.js';
 import { withSubsectionAnchors, withSourceFootnoteLinks } from '../../apps/web/src/lib/anchored-entry.js';
@@ -22,7 +22,7 @@ export function auditDifference(old: Buffer | null, current: Buffer): string {
 }
 
 export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer,
-  footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }, tables?: {scope:NotesTablePlan;raw:Buffer},
+  footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }, tables?: {scope:NotesTablePlan;raw:Buffer;typography?:LiteralCandidateTableProfile},
   timing?: { metrics: AuditPhaseMetrics; section: string; lane: 'candidate' | 'stored' }): Promise<string> {
   const decodedAt = auditClock();
   const body = auditBody(bytes);
@@ -38,11 +38,12 @@ export async function auditRendered(writer: AuditWriter, name: string, bytes: Bu
     return sha;
   }
   if(tables){
+    if(tables.typography!==undefined&&timing?.lane!=='candidate')throw new Error('Literal table typography outside candidate lane');
     if(footnote)throw new Error('Mixed table and footnote render not qualified');
     const text=new TextDecoder('utf-8',{fatal:true}).decode(tables.raw), value:unknown=JSON.parse(text);
     if(!Array.isArray(value)||JSON.stringify(value)!==text)throw new Error('Invalid candidate table sidecar');
     const renderAt = auditClock();
-    const html=await renderReviewedNotesTables({body,tables:value as NotesTableBody['tables']},tables.scope);
+    const html=await renderReviewedNotesTables({body,tables:value as NotesTableBody['tables']},tables.scope,tables.typography);
     timing?.metrics.mark('render', renderAt, timing, Buffer.byteLength(body), Buffer.byteLength(html));
     return writeHtml(html);
   }

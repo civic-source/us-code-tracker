@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { auditClock, auditPhaseMetrics } from '../lib/source-audit-io.js';
+import { auditFootnote } from '../lib/source-audit-footnote-plan.js';
 
 const fixture = new URL('./fixtures/source-audit/pl-119-142-section-31-derived.xml', import.meta.url);
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -633,4 +634,131 @@ syncBuiltinESMExports();
     await writeFile(sidecar,(await readFile(sidecar,'utf8'))+' ');
     expect(run('corrupt-hnr',['--all','--resume-from',join(root,'aggregate-hnr'),'--resume-sha256',digest(prior)]).status).toBe(2);
   },120_000);
+
+  it('composes the existing native signature and HNR table witnesses for the same owner without laundering mixed holds', async()=>{
+    const valid="<section identifier=\"/us/usc/t18/s31\" id=\"id00000000-0000-0000-0000-000000000001\"><num>31.</num><heading>Invented heading</heading><content>Invented operative.</content><notes id=\"id00000000-0000-0000-0000-000000000002\" type=\"uscNote\"><note id=\"id00000000-0000-0000-0000-000000000003\" topic=\"historicalAndRevision\"><table xmlns=\"http://www.w3.org/1999/xhtml\" id=\"id00000000-0000-0000-0000-000000000004\" class=\"HNR\" width=\"50%\" style=\"border-collapse:collapse; border-bottom:1px solid black; -uslm-lc:c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80;\"><colgroup><col style=\"min-width:38pt;\"/><col style=\"width:84pt; max-width:84pt;\"/><col style=\"width:84pt; max-width:84pt;\"/></colgroup><thead><tr class=\"title\"><th colspan=\"3\"><p><span style=\"font-variant:small-caps\">Invented title</span></p></th></tr><tr class=\"header\"><th><p><i>First</i></p></th><th><p>Second</p></th><th><p>Third</p></th></tr></thead><tbody><tr><td><p>Before &amp; <a href=\"/us/stat/1/2\">Citation</a><span class=\"date\"></span> tail.</p><p class=\"leaders\">More text.</p></td><td><p><span class=\"date\">Invented date</span></p></td><td/></tr></tbody></table><p>Following original note.</p></note><note id=\"id00000000-0000-0000-0000-000000000005\" topic=\"historicalAndRevision\">Between original notes.</note><note id=\"id00000000-0000-0000-0000-000000000006\" topic=\"historicalAndRevision\"><table xmlns=\"http://www.w3.org/1999/xhtml\" id=\"id00000000-0000-0000-0000-000000000007\" class=\"HNR\" width=\"50%\" style=\"border-collapse:collapse; border-bottom:1px solid black; -uslm-lc:c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80;\"><colgroup><col style=\"min-width:38pt;\"/><col style=\"width:84pt; max-width:84pt;\"/><col style=\"width:84pt; max-width:84pt;\"/></colgroup><thead><tr class=\"title\"><th colspan=\"3\"><p><span style=\"font-variant:small-caps\">Invented title</span></p></th></tr><tr class=\"title\"><th colspan=\"3\"><p>Another invented title</p></th></tr><tr class=\"header\"><th><p><i>First</i></p></th><th><p>Second</p></th><th><p>Third</p></th></tr></thead><tbody><tr><td><p>Before &amp; <a href=\"/us/stat/1/2\">Citation</a> tail.</p><p class=\"leaders\">More text.</p></td><td><p><span class=\"date\">Invented date</span></p></td><td/></tr></tbody></table><p>Final original note.</p></note><note id=\"id00000000-0000-0000-0000-000000000008\" style=\"-uslm-lc:I86\" topic=\"executiveOrder\"><p>Invented editorial signature note.</p><signature><name>Invented Mixed Signer</name></signature></note></notes></section>";
+    const distinct=(n:number)=>valid.replace('/us/usc/t18/s31','/us/usc/t18/s'+n).replace('<num>31.</num>','<num>'+n+'.</num>')
+      .replace(/id00000000-0000-0000-0000-00000000000([1-8])/g,'id'+n+'000000-0000-0000-0000-00000000000$1');
+    const wrongTopic=distinct(32).replace('topic="executiveOrder"','topic="general"');
+    const duplicate=distinct(33).replace('</notes>','<note ID="ID33000000-0000-0000-0000-000000000008" topic="historicalAndRevision"><p>Shadow identity.</p></note></notes>');
+    const otherUnknown=distinct(34).replace('</signature>','</signature><unsupported>Unknown authored content.</unsupported>');
+    const xml='<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      +valid+wrongTopic+duplicate+otherUnknown+'</chapter></title></main></uscDoc>';
+    await replaceSource(xml);
+    expect(run('legacy-mixed-hnr-signature',['--all']).status).toBe(1);
+    const legacy=JSON.parse(await readFile(join(root,'legacy-mixed-hnr-signature/audit-manifest.json'),'utf8'));
+    expect(legacy.records.every((row:{candidateWitness:{pass:boolean}})=>!row.candidateWitness.pass)).toBe(true);
+    await replaceAggregateSource(xml);
+    const result=run('mixed-hnr-signature',['--all']);
+    expect(result.status,result.stdout+result.stderr).toBe(1);
+    const prior=await readFile(join(root,'mixed-hnr-signature/audit-manifest.json'));
+    const report=JSON.parse(prior.toString('utf8'));
+    expect(report.records.map((row:{section:string;candidateWitness:{pass:boolean}})=>[row.section,row.candidateWitness.pass]))
+      .toEqual([['31',true],['32',false],['33',false],['34',false]]);
+    expect(report.sourceInventory.records.filter((row:{notesTables?:unknown})=>!!row.notesTables)).toHaveLength(1);
+    expect(report.dataAccepted).toBe(false);
+    const html=await readFile(join(root,'mixed-hnr-signature/records/31-candidate.html'),'utf8');
+    expect(html.match(/Invented Mixed Signer/g)).toHaveLength(1);
+    expect(html.match(/<table /g)).toHaveLength(2);
+    expect(html.indexOf('Invented Mixed Signer')).toBeGreaterThan(html.indexOf('Notes'));
+    expect(html.indexOf('<table ')).toBeGreaterThan(html.indexOf('Notes'));
+    expect(html).toContain('data-source-locator-sha256="'+digest('/us/stat/1/2')+'"');
+    // Actual independent original-source/HTML witness for each coherent
+    // mixed-role mutation, in both Python modes. No generated expectation
+    // substitutes for the original authored fixture.
+    const firstTable=html.indexOf('<table '),tableEnd=html.indexOf('</table>',firstTable)+8;
+    const mutations=[html, html.replace('Invented Mixed Signer','Other Mixed Signer'),
+      html.replace('colspan="3"','colspan="2"'),
+      html.replace('data-source-locator-sha256="','data-source-locator-sha256="0'),
+      html.slice(0,firstTable)+html.slice(firstTable,tableEnd)+html.slice(firstTable),
+      html.slice(0,firstTable)+html.slice(tableEnd)+html.slice(firstTable,tableEnd)];
+    const mutationRoot=join(root,'mixed-hnr-signature-mutations');await mkdir(mutationRoot);
+    const checks=[];
+    for(const [index,variant] of mutations.entries()){
+      const page='case-'+index+'.html';expect(index===0||variant!==html).toBe(true);
+      await writeFile(join(mutationRoot,page),variant);
+      checks.push({id:'case-'+index,section:'/us/usc/t18/s31',html:page,fragment:true});
+    }
+    const checkFile=join(mutationRoot,'checks.json');
+    await writeFile(checkFile,JSON.stringify({schemaVersion:'usct.fidelity-batch/v1',checks}));
+    for(const mode of ['-B','-BO']){
+      const witness=spawnSync('python3',[mode,resolve('scripts/python/uslm_fidelity_batch.py'),'--xml',join(root,'replacement.xml'),
+        '--expected-source-sha256',digest(xml),'--manifest',checkFile,'--aggregate-editorial','--aggregate-notes-tables'],
+        {encoding:'utf8',timeout:10000,maxBuffer:2*1024**2});
+      expect(witness.status,witness.stdout+witness.stderr).toBe(1);
+      expect(JSON.parse(witness.stdout).checks.map((row:{exitCode:number})=>row.exitCode)).toEqual([0,1,1,1,1,1]);
+    }
+    const fast=run('mixed-hnr-signature-title',['--all','--title-producer']);
+    expect(fast.status,fast.stdout+fast.stderr).toBe(1);
+    expect(await readFile(join(root,'mixed-hnr-signature-title/audit-manifest.json'),'utf8')).toBe(prior.toString('utf8'));
+  },120_000);
+  it('qualifies one native plain content paragraph pair direct or nested, not foreign or mixed owners',async()=>{
+    const pair=(n:number)=>'<ref class="footnoteRef" idref="plain-fn'+n+'">1</ref><note id="plain-fn'+n+'" type="footnote"><num>1</num> Invented definition.</note>';
+    const p=(n:number,attrs='')=>'<p'+attrs+'>Before '+pair(n)+' after.</p>';
+    const wrap=(n:number,body:string,attrs='')=>'<section id="plain-owner-'+n+'" identifier="/us/usc/t18/s'+n+'"'+attrs+'><num>'+n+'.</num><heading>Invented heading</heading>'+body+'</section>';
+    const direct=(n:number,attrs='')=>wrap(n,'<content>'+p(n,attrs)+'</content>');
+    const nested=(n:number)=>wrap(n,'<subsection id="plain-sub-'+n+'"><num>(a)</num><paragraph id="plain-par-'+n+'"><num>(1)</num><content>'+p(n,' class="indent0" style="-uslm-lc:I11"')+'</content></paragraph></subsection>');
+    const xml='<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0" xmlns:f="urn:invented:foreign"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      +direct(31)+nested(32)
+      +wrap(33,'<content>'+p(33).replace('<p>','<f:p>').replace('</p>','</f:p>')+'</content>')
+      +wrap(34,'<chapeau>'+p(34)+'</chapeau>')
+      +wrap(35,'<content>'+p(35)+'<p>Extra invented paragraph.</p></content>')
+      +direct(36,' class="unsupported"')
+      +direct(37)+direct(43)
+      +wrap(38,'<content>'+p(38).replace(' after.</p>',' after. '+pair(39)+' tail.</p>')+'</content>')
+      +wrap(40,'<content>'+p(40)+'</content>',' f:status="active"')
+      +wrap(41,'<content>'+p(41).replace('<num>1</num>','<num>2</num>')+'</content>')
+      +wrap(42,'<content>'+p(42).replace(' after.</p>',' after. <ref href="/us/stat/1/2">Citation</ref></p>')+'</content>')
+      +wrap(44,'<content>'+p(44)+'</content>',' f:id="other-owner" f:identifier="/us/usc/t18/s98"')
+      +nested(45).replace('<paragraph id="plain-par-45"','<paragraph f:id="other-parent" f:identifier="/us/usc/t18/s99" id="plain-par-45"')
+      +'</chapter><f:chapter identifier="/us/usc/t18/ch3">'+direct(46)+'</f:chapter>'
+      +'<chapter identifier="/us/usc/t19/ch3">'+direct(47)+'</chapter>'
+      +'<f:division><chapter identifier="/us/usc/t18/ch4">'+direct(48)+'</chapter></f:division>'
+      +'</title><f:shadow f:ID=" PLAIN-FN37 " f:IDREF=" PLAIN-FN43 "/></main></uscDoc>';
+    await replaceSource(xml);
+    expect(run('legacy-plain-paragraph',['--all']).status).toBe(1);
+    const legacy=JSON.parse(await readFile(join(root,'legacy-plain-paragraph/audit-manifest.json'),'utf8'));
+    expect(legacy.records.filter((r:{section:string})=>['31','32'].includes(r.section)).every((r:{candidateWitness:{pass:boolean}})=>!r.candidateWitness.pass)).toBe(true);
+    await replaceAggregateSource(xml);
+    const result=run('plain-paragraph',['--all']);
+    expect(result.status,result.stdout+result.stderr).toBe(1);
+    const raw=await readFile(join(root,'plain-paragraph/audit-manifest.json'));
+    const report=JSON.parse(raw.toString('utf8'));
+    expect(report.sourceInventory.records.filter((r:{footnote?:unknown})=>!!r.footnote).map((r:{section:string;footnote:{profile:string}})=>[r.section,r.footnote.profile]))
+      .toEqual([['31','paragraph-plain'],['32','paragraph-plain']]);
+    const scope=report.sourceInventory.records.find((r:{section:string})=>r.section==='32').footnote;
+    expect(()=>auditFootnote({...scope,contentPath:[...scope.contentPath.slice(0,-1),1]})).toThrow();
+    expect(()=>auditFootnote({...scope,occurrenceLocator:scope.occurrenceLocator.replace('/content[','/heading[')})).toThrow();
+    expect(()=>auditFootnote({...scope,parentPublisherId:scope.publisherId})).toThrow();
+    expect(report.records.filter((r:{section:string})=>['31','32'].includes(r.section)).map((r:{candidateWitness:{pass:boolean}})=>r.candidateWitness.pass)).toEqual([true,true]);
+    expect(report.records.filter((r:{section:string})=>!['31','32'].includes(r.section)).every((r:{candidatePass:boolean})=>!r.candidatePass)).toBe(true);
+    expect(report).toMatchObject({dataAccepted:false,buildCompleted:false,deploymentVerified:false,publisherAcquisitionVerified:false});
+    const html=await readFile(join(root,'plain-paragraph/records/32-candidate.html'),'utf8');
+    expect(html).toContain('href="#civic-fn-plain-fn32"');expect(html).toContain('role="doc-backlink"');expect(html.match(/Invented definition/g)).toHaveLength(1);
+    const mutations=[html,html.replace('href="#civic-fn-plain-fn32"','href="#civic-fn-other"'),
+      html.replace('role="doc-noteref"','role="link"'),html.replace('Invented definition.','Other definition.'),
+      html.replace('aria-label="Back to reference 1"','aria-label="Back to reference 2"')];
+    const mutationRoot=join(root,'plain-paragraph-mutations');await mkdir(mutationRoot);
+    const checks=[];
+    for(const [i,variant] of mutations.entries()){
+      const page='case-'+i+'.html';expect(i===0||variant!==html).toBe(true);
+      await writeFile(join(mutationRoot,page),variant);
+      checks.push({id:'case-'+i,section:'/us/usc/t18/s32',html:page,fragment:true});
+    }
+    const checkFile=join(mutationRoot,'checks.json');
+    await writeFile(checkFile,JSON.stringify({schemaVersion:'usct.fidelity-batch/v1',checks}));
+    for(const mode of ['-B','-BO']){
+      const witness=spawnSync('python3',[mode,resolve('scripts/python/uslm_fidelity_batch.py'),'--xml',join(root,'replacement.xml'),
+        '--expected-source-sha256',digest(xml),'--manifest',checkFile,'--aggregate-footnotes'],
+        {encoding:'utf8',timeout:10000,maxBuffer:2*1024**2});
+      expect(witness.status,witness.stdout+witness.stderr).toBe(1);
+      expect(JSON.parse(witness.stdout).checks.map((row:{exitCode:number})=>row.exitCode)).toEqual([0,1,1,1,1]);
+    }
+    const fast=run('plain-paragraph-title',['--all','--title-producer']);
+    expect(fast.status,fast.stdout+fast.stderr).toBe(1);
+    expect(await readFile(join(root,'plain-paragraph-title/audit-manifest.json'),'utf8')).toBe(raw.toString('utf8'));
+    expect(await readFile(join(root,'plain-paragraph-title/batch-0000-footnotes.json'),'utf8')).toBe(
+      await readFile(join(root,'plain-paragraph/batch-0000-footnotes.json'),'utf8'));
+  },120_000);
+
 });

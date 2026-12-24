@@ -13,6 +13,7 @@ export interface SourceAuditOptions {
   inventory: string; archive: string; dataRepository: string; acceptedRef: string;
   generatedAt: string; outputDirectory: string; sections?: string[]; all?: boolean; resumeFrom?: string; resumeSha256?: string;
   titleProducer?: boolean;
+  literalCandidateTables?: true;
 }
 type AuditRow = Record<string, unknown> & { candidatePass: boolean; index: number };
 interface AuditSummary { selectedFragmentQualified: boolean; operationalFailures: boolean; manifestSha256: string }
@@ -27,6 +28,7 @@ function selectedRecords(options: SourceAuditOptions, source: AuditSourceInvento
 }
 
 function validateScope(options: SourceAuditOptions): void {
+  if(options.literalCandidateTables!==undefined&&options.literalCandidateTables!==true)throw new Error('Invalid private literal candidate table profile');
   if (options.titleProducer && (!options.all || options.sections || options.resumeFrom || options.resumeSha256)) throw new Error('Title producer requires a cold all-owner audit');
   if (Boolean(options.all) === Boolean(options.sections)) throw new Error('Choose exactly one of explicit sections or all inventory');
   if (options.sections && (!options.sections.length || new Set(options.sections).size !== options.sections.length
@@ -38,6 +40,7 @@ function validateScope(options: SourceAuditOptions): void {
 async function initialize(options: SourceAuditOptions) {
   validateScope(options);
   const source = await auditInventory(options.inventory);
+  if(options.literalCandidateTables&&source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Literal candidate tables require aggregate audit inventory');
   if (options.titleProducer && source.schemaVersion !== 'usct.retained-source-inventory/v2') throw new Error('Title producer requires aggregate audit inventory');
   await requireAuditCommit(options.dataRepository, options.acceptedRef);
   const xml = await auditSource(options.archive, source);
@@ -46,7 +49,7 @@ async function initialize(options: SourceAuditOptions) {
   const writer = await freshAuditWriter(resolve(options.outputDirectory));
   await writer.write('input.xml', xml);
   const sourceInventory = await auditSourceInventory(writer, source);
-  const recipe = await sourceAuditRecipe(sourceInventory);
+  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
   return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, selected: selectedRecords(options, sourceInventory) };
@@ -60,7 +63,7 @@ async function finish(run: AuditRun, records: AuditRow[], batches: unknown[]): P
   const selectedFragmentQualified = records.length > 0 && records.every(item => item.candidatePass)
     && (!options.all || acceptedInventory.extraPaths.length === 0);
   const manifest = { schemaVersion: 'usct.source-correction-audit/v1', state: 'renderer-fragment-audit', source, sourceInventory, recipe, acceptedInventory,
-    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier) },
+    scope: { mode: options.all ? 'all' : 'explicit', identifiers: selected.map(record => record.identifier), ...(recipe.candidateTableTypography ? {candidateTableTypography:recipe.candidateTableTypography} : {}) },
     acceptedRef: options.acceptedRef, generatedAt: options.generatedAt, selectedFragmentQualified, operationalFailures,
     completeInventoryFragmentQualified: Boolean(options.all) && selectedFragmentQualified, publisherAcquisitionVerified: false,
     dataAccepted: false, buildCompleted: false, deploymentVerified: false, batches, records, transport: await auditTransport(writer.root) };

@@ -1,7 +1,8 @@
 """Independent exact single-pair current aggregate footnote witness.
 
 No publication or source authority. Supports native direct nested content and
-one section-content paragraph with a dated Stat sibling sequence. Callers
+one section-content paragraph with a dated Stat sibling sequence, plus a
+plain single-pair native paragraph under direct or nested content. Callers
 must still compare all original text lanes and structural list placement.
 """
 from __future__ import annotations
@@ -45,14 +46,64 @@ def global_alias_count(document,attribute,target):
                if k.rsplit("}",1)[-1].casefold()==attribute and v.strip(" \t\r\n").casefold()==target.casefold())
 
 
+def identity_alias(element):
+    return any(k.rsplit("}",1)[-1].casefold() in {"id","identifier"} and k not in {"id","identifier"}
+               for k in element.attrib)
+
+
+def native_plain_lineages(document, sections):
+    """Independent exact native title/chapter ancestry, no foreign same-local role.
+    Existing private plain-paragraph profile excludes subdivision combinations.
+    Walk native containers once, without scanning source text or adding parent maps."""
+    result=set()
+    if document.tag!=NS+"uscDoc":return result
+    mains=[e for e in document if e.tag.rsplit("}",1)[-1]=="main"]
+    if len(mains)!=1 or mains[0].tag!=NS+"main":return result
+    titles=[e for e in mains[0] if e.tag.rsplit("}",1)[-1]=="title"]
+    title_counts={}
+    for e in titles:
+        key=e.get("identifier","").strip(" \t\r\n").casefold()
+        title_counts[key]=title_counts.get(key,0)+1
+    containers={NS+k for k in ("subtitle","part","subpart","chapter","subchapter","division")}
+    for title in titles:
+        identifier=title.get("identifier","")
+        match=re.fullmatch(r"/us/usc/t([1-9][0-9]?)",identifier)
+        if title.tag!=NS+"title" or not match or identity_alias(title) or title_counts.get(identifier)!=1:
+            continue
+        number=match.group(1)
+        stack=[(e,False) for e in title]
+        while stack:
+            element,chapter=stack.pop()
+            if element.tag==NS+"section":
+                if (chapter and element in sections and not identity_alias(element)
+                        and re.fullmatch(r"/us/usc/t"+number+r"/s[1-9][0-9]*[a-z]?",element.get("identifier",""))):
+                    result.add(element)
+                continue
+            if element.tag not in containers or identity_alias(element):continue
+            if element.tag==NS+"chapter":
+                # The full identifier must name this title, not a suffix or
+                # a foreign same-local chapter. Do not coerce unsupported nesting.
+                if chapter or not re.fullmatch(r"/us/usc/t"+number+r"/(?:[A-Za-z0-9-]+/)*ch[A-Za-z0-9-]+",element.get("identifier","")):
+                    continue
+                chapter=True
+            stack.extend((child,chapter) for child in element)
+    return result
+
+
 def pair_alias_counts(document, sections):
     """Collect only potentially relevant bounded native identity strings,
     then count their folded aliases in one document walk (saturating at 2).
     Never turn a partial scan into uniqueness evidence."""
     targets = set()
+    identifiers = set()
+    selected = set()
     for section in sections:
         if not any(node.get("class") == "footnoteRef" for node in section.iter()):
             continue
+        selected.add(section)
+        owner=section.get("identifier","")
+        if re.fullmatch(r"/us/usc/t[1-9][0-9]?/s[1-9][0-9]*[a-z]?",owner):
+            identifiers.add(owner.casefold())
         for element in section.iter():
             for key, value in element.attrib.items():
                 if key.rsplit("}", 1)[-1].casefold() in {"id", "idref"}:
@@ -65,12 +116,13 @@ def pair_alias_counts(document, sections):
     for element in document.iter():
         for key, value in element.attrib.items():
             attribute = key.rsplit("}", 1)[-1].casefold()
-            if attribute not in {"id", "idref"}:
-                continue
             folded = value.strip(" \t\r\n").casefold()
-            if folded in targets:
+            if (attribute in {"id", "idref"} and folded in targets
+                    or attribute == "identifier" and folded in identifiers):
                 item = (attribute, folded)
                 counts[item] = min(2, counts.get(item, 0) + 1)
+    for section in native_plain_lineages(document,selected):
+        counts[("native-plain-lineage",section.get("identifier").casefold())]=1
     return counts
 
 
@@ -129,6 +181,34 @@ def derive_single_pair(document,section,alias_counts=None):
         parent_id=containing.get("id")
         need(parent_id not in (owner_id,note_id) and count("id",parent_id)==1)
         profile="direct-content";content_path=slot_path(section,parent,parents)
+    elif parent.tag==NS+"p" and len(children)==2:
+        # Distinct plain paragraph profile. Native role/namespace and ancestor,
+        # single paragraph, no optional inline or date/Stat siblings.
+        need(parent.attrib in ({},{"class":"indent0","style":"-uslm-lc:I11"})
+             and parent in parents and not alias_value(section,"status") and not identity_alias(section)
+             and count("identifier",section.get("identifier"))==1)
+        need(section in native_plain_lineages(document,{section}) if alias_counts is None else
+             alias_counts.get(("native-plain-lineage",section.get("identifier").casefold()),0)==1)
+        need(all(e.tag.startswith(NS) and e.tag.rsplit("}",1)[-1] not in
+                 {"table","signature","item","subitem","subdivision"} and
+                 (e is section or e.tag!=NS+"section") for e in section.iter()))
+        content=parents[parent]
+        need(content.tag==NS+"content" and not content.attrib and list(content)==[parent]
+             and xml_s(content.text) and xml_s(parent.tail) and content in parents)
+        containing=parents[content]
+        need((containing is section or containing.tag in STRUCTURAL)
+             and sum(c.tag.rsplit("}",1)[-1] in {"content","chapeau"} for c in containing)==1)
+        ancestor=containing
+        while ancestor is not section:
+            need(ancestor.tag in STRUCTURAL and ancestor in parents and not alias_value(ancestor,"status")
+                 and not identity_alias(ancestor))
+            ancestor=parents[ancestor]
+        parent_id=containing.get("id","")
+        need(ID.fullmatch(parent_id) and parent_id!=note_id and count("id",parent_id)==1
+             and (containing is section)==(parent_id==owner_id))
+        content_path=slot_path(section,parent,parents)
+        need(2<=len(content_path)<=8 and all(0<=i<=511 for i in content_path))
+        profile="paragraph-plain"
     else:
         need(parent.tag==NS+"p" and parent.attrib=={"class":"indent0","style":"-uslm-lc:I11"} and
              parent in parents and len(children)==4)

@@ -13,7 +13,9 @@ const hash = (x: string) => createHash('sha256').update(x).digest('hex');
 const id = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ws = /^[\t\r\n ]*$/;
 const markerPrefix = 'CIVIC-NOTES-TABLE-';
+const twoColumnLayout='c2,L2,tp7,s10,xls80,xs80';
 const layouts = new Set([
+  twoColumnLayout,
   'c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80',
   'c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90',
   'c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75',
@@ -75,30 +77,33 @@ function rawAttrs(e:Element, tag:string):Record<string,string>{
   return attrs;
 }
 
-function model(raw:unknown,tag:string,state:{nodes:number;bytes:number},depth=0):TableNode{
+function model(raw:unknown,tag:string,state:{nodes:number;bytes:number},depth=0,columns:2|3=3):TableNode{
   need(depth<=8&&++state.nodes<=256);
   const e=element(raw,tag), a=rawAttrs(e,tag), style=css(tag,a.style), roles=roleRoster(e.children);
   state.bytes+=Buffer.byteLength(JSON.stringify(a));need(state.bytes<=32*1024);
-  if(tag==='table')need(exact(a,['class','id','style','width'])&&a.class==='HNR'&&id.test(a.id!)&&a.width==='50%'&&style.has('-uslm-lc')&&roles.join()==='colgroup,thead,tbody');
-  else if(tag==='colgroup')need(roles.join()==='col,col,col');
+  if(tag==='table'){
+    need(exact(a,['class','id','style','width'])&&a.class==='HNR'&&id.test(a.id!)&&a.width==='50%'&&style.has('-uslm-lc')&&roles.join()==='colgroup,thead,tbody');
+    columns=style.get('-uslm-lc')===twoColumnLayout?2:3;
+  }
+  else if(tag==='colgroup')need(roles.length===columns&&roles.every(r=>r==='col'));
   else if(tag==='col')need(!roles.length);
   else if(tag==='thead'){
-    need(roles.length>=2&&roles.length<=3&&roles.every(r=>r==='tr'));
+    need(roles.length>=2&&roles.length<=(columns===2?2:3)&&roles.every(r=>r==='tr'));
     const rr=elementNodes(e.children).map(n=>element(n,'tr'));
     for(const [i,row] of rr.entries()){
       const cells=elementNodes(row.children);
-      if(i<rr.length-1)need(cells.length===1&&getElementName(cells[0])==='th'&&element(cells[0],'th').attrs['@_colspan']==='3');
+      if(i<rr.length-1)need(cells.length===1&&getElementName(cells[0])==='th'&&element(cells[0],'th').attrs['@_colspan']===String(columns));
       else {
-        need(cells.length===3&&cells.every(n=>getElementName(n)==='th'&&!Object.hasOwn(element(n,'th').attrs,'@_colspan')));
+        need(cells.length===columns&&cells.every(n=>getElementName(n)==='th'&&!Object.hasOwn(element(n,'th').attrs,'@_colspan')));
         for(const [column,cell] of cells.entries()){
           const paragraphs=roleRoster(element(cell,'th').children).join();
-          need(paragraphs==='p'||(rr.length===2&&column===0&&paragraphs==='p,p'));
+          need(paragraphs==='p'||(columns===3&&rr.length===2&&column===0&&paragraphs==='p,p'));
         }
       }
     }
-  }else if(tag==='tbody')need(roles.length>=1&&roles.length<=3&&roles.every(r=>r==='tr')&&elementNodes(e.children).every(n=>roleRoster(element(n,'tr').children).join()==='td,td,td'));
-  else if(tag==='tr'){need(['th','th,th,th','td,td,td'].includes(roles.join()));need(a.class===undefined||['title','header'].includes(a.class));}
-  else if(tag==='th')need((roles.join()==='p'&&(a.colspan===undefined||a.colspan==='3'))||(roles.join()==='p,p'&&a.colspan===undefined));
+  }else if(tag==='tbody')need(roles.length>=1&&roles.length<=(columns===2?1:12)&&roles.every(r=>r==='tr')&&elementNodes(e.children).every(n=>roleRoster(element(n,'tr').children).join()===Array(columns).fill('td').join()));
+  else if(tag==='tr'){need(['th',Array(columns).fill('th').join(),Array(columns).fill('td').join()].includes(roles.join()));need(a.class===undefined||['title','header'].includes(a.class));}
+  else if(tag==='th')need((roles.join()==='p'&&(a.colspan===undefined||a.colspan===String(columns)))||(columns===3&&roles.join()==='p,p'&&a.colspan===undefined));
   else if(tag==='td')need(roles.length<=16&&roles.every(r=>r==='p'));
   else if(tag==='p'){need(roles.length<=16&&roles.every(r=>['i','span','a'].includes(r)));need(!a.class||a.class==='leaders');}
   else if(tag==='span'){need(!roles.length&&(!a.class||a.class==='date')&&!(a.class&&a.style));}
@@ -117,7 +122,7 @@ function model(raw:unknown,tag:string,state:{nodes:number;bytes:number},depth=0)
   const children:TableNode[]=[];
   for(const child of e.children){
     const role=getElementName(child);
-    if(role)children.push(model(child,role,state,depth+1));
+    if(role)children.push(model(child,role,state,depth+1,columns));
     else if(inline){
       const value=text(child);state.bytes+=Buffer.byteLength(value);need(state.bytes<=32*1024);
       const previous=children.at(-1);
@@ -143,7 +148,8 @@ function counts(children:unknown[],depth=0):number {
   for(const node of children){const tag=getElementName(node);if(!tag)continue;n+=Number(tag==='table')+counts(element(node,tag).children,depth+1);}
   return n;
 }
-export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePlan):NotesTableBody {
+export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePlan,
+  projectBody: (children:unknown[])=>string = generateSectionBody):NotesTableBody {
   need(exact(plan as unknown as Record<string,unknown>,['ownerIdentifier','publisherId','tables'])&&
     /^\/us\/usc\/t[1-9][0-9]?\/s[1-9][0-9]*[a-z]?$/.test(plan.ownerIdentifier)&&id.test(plan.publisherId)&&
     owner.attrs['@_identifier']===plan.ownerIdentifier&&owner.attrs['@_id']===plan.publisherId&&
@@ -164,6 +170,8 @@ export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePla
       roleRoster(note.children)[0]==='table'&&roleRoster(note.children).slice(1).every(r=>r==='p')&&layout(note.children));
     const raw=at(note.children,0);
     need(element(raw,'table').attrs['@_id']===scope.tableId);
+    const twoColumn=css('table',element(raw,'table').attrs['@_style'] as string|undefined).get('-uslm-lc')===twoColumnLayout;
+    need(!twoColumn||plan.tables.length===1);
     const node=model(raw,'table',{nodes:0,bytes:0});
     need('tag' in node);
     node.attrs={'data-editorial-note':scope.noteId,'data-source-table':scope.tableId};
@@ -171,7 +179,7 @@ export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePla
     const marker=markerPrefix+scope.tableId+'-TOKEN';
     updated=replaceAt(updated,scope.path,{'#text':marker});output.push({marker,node});
   }
-  let body=generateSectionBody(updated);
+  let body=projectBody(updated);
   const notes=body.indexOf('\n## Notes\n');need(notes>=0&&body.lastIndexOf('\n## Notes\n')===notes);
   for(const {marker} of output){
     const pos=body.indexOf(marker);

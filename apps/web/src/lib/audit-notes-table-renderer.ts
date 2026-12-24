@@ -5,6 +5,12 @@ import sourceCreditLinks from './source-credit-links.js';
 import subsectionAnchors from './subsection-anchors.js';
 import type { NotesTableBody, NotesTablePlan, TableNode } from '../../../../scripts/lib/source-audit-notes-tables.js';
 
+/** Same closed punctuation mode as the current reader's #695 profile, but
+ * this private aggregate table pipeline has its own explicit scope. Omission
+ * retains the existing legacy Markdown behavior. */
+export const LITERAL_CANDIDATE_TABLE_PROFILE = 'publisher-literal-punctuation/v1' as const;
+export type LiteralCandidateTableProfile = typeof LITERAL_CANDIDATE_TABLE_PROFILE;
+
 interface TreeNode { type:string;tagName?:string;value?:string;properties?:Record<string,unknown>;children?:TreeNode[] }
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const id=/^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -26,8 +32,8 @@ function safeHast(node:TableNode,state:{n:number},depth=0):TreeNode{
       : key==='data-source-role' ? node.tag==='span'&&value==='inert-citation'
       : key==='data-source-locator-sha256' ? node.tag==='span'&&/^[a-f0-9]{64}$/.test(value)
       : key==='data-source-variant' ? (node.tag==='p'&&value==='leaders'||node.tag==='span'&&['small-caps','date'].includes(value))
-      : key==='colspan' ? node.tag==='th'&&value==='3' : false;
-    need(ok&&Object.hasOwn(map,key));props[map[key]!] = key==='colspan'?3:value;
+      : key==='colspan' ? node.tag==='th'&&(value==='2'||value==='3') : false;
+    need(ok&&Object.hasOwn(map,key));props[map[key]!] = key==='colspan'?Number(value):value;
   }
   if(node.tag==='table')need(exact(node.attrs,['data-editorial-note','data-source-table']));
   if(node.attrs['data-source-role']||node.attrs['data-source-locator-sha256'])need(exact(node.attrs,['data-source-role','data-source-locator-sha256']));
@@ -37,7 +43,8 @@ function safeHast(node:TableNode,state:{n:number},depth=0):TreeNode{
 /** Actual standalone Markdown pipeline, but only the private reviewed audit
  * table adapter supplies closed semantic HAST after normal sanitization.
  * Raw publisher HTML and arbitrary source attributes never enter HAST. */
-export async function renderReviewedNotesTables(candidate:NotesTableBody, plan:NotesTablePlan):Promise<string>{
+export async function renderReviewedNotesTables(candidate:NotesTableBody, plan:NotesTablePlan, typography?:LiteralCandidateTableProfile):Promise<string>{
+  need(typography===undefined||typography===LITERAL_CANDIDATE_TABLE_PROFILE);
   need(candidate.tables.length===plan.tables.length&&candidate.tables.length>=1&&candidate.tables.length<=2);
   const replacements=new Map<string,TreeNode>();
   for(const [i,t] of candidate.tables.entries()){
@@ -67,7 +74,7 @@ export async function renderReviewedNotesTables(candidate:NotesTableBody, plan:N
       need(seen.size===replacements.size);
     };
   }
-  const md=unified({rehypePlugins:[rehypeSanitize,sourceCreditLinks,subsectionAnchors,insertTables]});
+  const md=unified({...(typography===LITERAL_CANDIDATE_TABLE_PROFILE ? {smartypants:false} : {}),rehypePlugins:[rehypeSanitize,sourceCreditLinks,subsectionAnchors,insertTables]});
   const html=(await (await md.createRenderer({})).render(candidate.body)).code;
   need(!html.includes('CIVIC-NOTES-TABLE-')&&Buffer.byteLength(html)<=16*1024*1024);
   return html;
