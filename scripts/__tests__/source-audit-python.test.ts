@@ -375,6 +375,8 @@ it.each([
   ['test_release_coverage_renumbered_association.py', 7],
   ['test_private_stage_receipt_index.py', 8],
   ['test_private_qualification_queue.py', 5],
+  ['test_private_pages_change_classifier.py', 4],
+  ['test_pages_build_identity.py', 5],
   ['test_private_restored_replacement_runner.py', 3],
   ['test_private_audit_input_roster.py', 4],
 ] as const)('checks bounded source-free qualification fixtures in %s', (pattern, count) => {

@@ -1,15 +1,10 @@
 name: Deploy Site
 
 on:
-  # Triggered when us-code data changes are pushed
+  # Main pushes run the conservative eligibility check; uncertainty builds normally.
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - 'apps/web/**'
-      - 'packages/**'
-      - 'scripts/**'
-      - '.gitmodules'
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -24,7 +19,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  change-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    outputs:
+      full: ${{ steps.check.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify deployed build identity and exact offsite delta
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          full=true
+          if timeout --kill-after=2s 45s python3 -ISB -c 'import sys,runpy; sys.path.insert(0,"scripts/python"); sys.argv=["pages", "gate"]; runpy.run_module("pages_build_identity",run_name="__main__")'; then
+            full=false
+            echo 'No site change: existing live build identity verified; no new deployment.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Full Pages pipeline required (default or proof unavailable).' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: change-gate
+    if: ${{ !cancelled() && needs.change-gate.outputs.full != 'false' }}
+    outputs:
+      build-identity-sha: ${{ steps.build-identity.outputs.sha }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -80,6 +106,14 @@ jobs:
       - name: Build site
         id: site-build
         run: pnpm --filter @civic-source/web... build
+
+      - name: Declare exact staged Pages build identity
+        id: build-identity
+        shell: bash
+        run: |
+          sha="$(python3 -ISB -c 'import sys,runpy; sys.path.insert(0,"scripts/python"); sys.argv=["pages","write","apps/web/dist"]; runpy.run_module("pages_build_identity",run_name="__main__")')"
+          [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Report artifact size
         id: disk-report
@@ -212,6 +246,15 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify live build identity and publication receipt
+        env:
+          EXPECTED_BUILD_IDENTITY: ${{ needs.build.outputs.build-identity-sha }}
+        shell: bash
+        run: |
+          timeout --kill-after=2s 60s python3 -ISB -c 'import sys,runpy; sys.path.insert(0,"scripts/python"); sys.argv=["pages","readback",sys.argv[1]]; runpy.run_module("pages_build_identity",run_name="__main__")' "$EXPECTED_BUILD_IDENTITY"
 
   lighthouse:
     needs: deploy
