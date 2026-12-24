@@ -5,21 +5,21 @@ from private_restored_documentary_recovery import documentary_recovery
 H=lambda c:c*64
 
 
-def fixture(known=True):
+def fixture(known=True,generation='invented'):
     member='usc02.xml';listing=b'invented listing';stamp=[1,2,33188,1,1000,1000,1,2]
     row=dict(filename=member,family='regular',uncompressedBytes=100,crc32='12345678',
              memberSha256=None,memberPayloadVerified=False,censusState='unknown',releaseAuthority=False,
              flags=8,compressionMethod=8,compressedBytes=80,headerOffset=10)
     inv=wire(dict(schema='usct.private-fresh-generation-source-inventory-proposal/v1',
-      candidateOnly=True,censusAuthority=False,releaseAuthority=False,generation='invented',
+      candidateOnly=True,censusAuthority=False,releaseAuthority=False,generation=generation,
       edition='Online@120-1',aggregate={'sha256':H('a'),'bytes':1000,'centralDirectoryEntries':2,'stamp':stamp},
       publisherListing=dict(bytes=len(listing),sha256=digest(listing)),members=[row,dict(row,filename='usc03.xml')]))
     s=dict(archiveSha256=H('a'),edition='Online@120-1',member=member,memberBytes=100,
            memberCrc32='12345678',inventorySha256=digest(inv),listingSha256=digest(listing))
     plan=wire(dict(schema='usct.private-fresh-member-measurement-plan/v1',archiveBytes=1000,archiveEntries=2,
-                   archiveStamp=stamp,generation='invented',measurementOnly=True,
+                   archiveStamp=stamp,generation=generation,measurementOnly=True,
                    **{k:v for k,v in s.items() if k!='edition'}))
-    restriction=wire(dict(schema='usct.private-fresh-generation-measurement-restrictions/v1',generation='invented',
+    restriction=wire(dict(schema='usct.private-fresh-generation-measurement-restrictions/v1',generation=generation,
        measurementOnly=True,inventorySha256=digest(inv),listingSha256=digest(listing),stopMembers=['usc01.xml','usc05a.xml']))
     policy=wire(dict(schema='usct.private-fresh-member-measurement-policy/v1',inventorySha256=digest(inv),
         listingSha256=digest(listing),planSha256=digest(plan),allowedMember=member,stopMembers=json.loads(restriction)['stopMembers'],
@@ -58,8 +58,8 @@ def repin(r,inputs,k,value):
     inputs[k]=wire(value);r['pins'][k]=digest(inputs[k])
 
 
-def distinct_fixture():
-    r,x=fixture(False)
+def distinct_fixture(generation='invented'):
+    r,x=fixture(False,generation)
     # Exact prior method and partial executable identities are attested by
     # the separately pinned historical observation, not inferred from prose.
     old=dict(actorSha256=H('c'),pilotSha256=H('d'),launcherSha256=H('e'),archiveReaderSha256=None,
@@ -81,7 +81,77 @@ def distinct_fixture():
     return r,x
 
 
+def checkpoint_fixture():
+    r,x=distinct_fixture('fresh-2026-12-21-recovery')
+    obs=json.loads(x['observation']);obs.pop('observedAtUnixNs')
+    obs['schema']='usct.private-restored-documentary-observation/v2'
+    obs['documentPath']='/agent_notes/civic-source-latest-admission-next-dec20-2213.md'
+    e=obs['oldExecutableEvidence'];e['manifestPath']=None;e['manifestBytes']=467
+    record=f"manifest467 SHA{e['manifestSha256']} actual {e['resultSha256']} bundle {e['bundleSha256']}".encode('ascii')
+    x['oldDocument']=b'ACTIVE Dec20 22:13 UTC. Invented metadata only\n'+record+b'\n'
+    r['pins']['oldDocument']=digest(x['oldDocument']);obs['documentSha256']=r['pins']['oldDocument']
+    obs['observedAt']=dict(precision='documented-checkpoint-utc-minute',utcMinute='2026-12-20T22:13Z',
+                           recordLine=2,recordSha256=digest(record))
+    checkpoint_repin(r,x,obs)
+    return r,x
+
+
+def checkpoint_repin(r,x,obs):
+    repin(r,x,'observation',obs)
+    q=json.loads(x['recovery']);q['observationSha256']=r['pins']['observation'];q['checkedAtUnixNs']=2000000000*10**9
+    repin(r,x,'recovery',q)
+    m=json.loads(x['methodEvidence']);m['observationSha256']=r['pins']['observation']
+    m['recoverySha256']=r['pins']['recovery'];m['oldExecutableEvidence']=obs['oldExecutableEvidence']
+    repin(r,x,'methodEvidence',m)
+
+
 class DocumentaryTest(unittest.TestCase):
+    def test_documented_checkpoint_observation_has_no_invented_manifest_path_or_epoch(self):
+        r,x=checkpoint_fixture();o=go(r,x)
+        prior,original=distinct_fixture()
+        self.assertEqual(o['replacementKey'],go(prior,original)['replacementKey'])
+        self.assertEqual(o['state'],'documentary-distinct-method-review-only')
+        self.assertIsNone(o['oldClaimSha256']);self.assertIsNone(o['oldTerminalSha256'])
+        self.assertFalse(o['executionAuthorized'])
+        self.assertTrue(all(v is False for k,v in o.items() if k.endswith('Authority')))
+        obs=json.loads(x['observation'])
+        x['oldDocument']=x['oldDocument'].replace(b'manifest467',b'Manifest467')
+        r['pins']['oldDocument']=digest(x['oldDocument']);obs['documentSha256']=r['pins']['oldDocument']
+        obs['observedAt']['recordSha256']=digest(x['oldDocument'].split(b'\n')[1])
+        checkpoint_repin(r,x,obs)
+        self.assertEqual(o['replacementKey'],go(r,x)['replacementKey'])
+    def test_checkpoint_coherent_repin_holds_unproved_locator_date_manifest(self):
+        for k,v in [('precision','event-nanosecond'),('utcMinute','2026-12-20T22:13:00Z'),
+                    ('utcMinute','2025-12-20T22:13Z'),('utcMinute','2026-12-20T22:12Z'),
+                    ('utcMinute','2026-02-30T22:13Z'),('recordLine',True),('recordLine',1),
+                    ('recordLine',3),('recordSha256',H('0'))]:
+            r,x=checkpoint_fixture();obs=json.loads(x['observation']);obs['observedAt'][k]=v
+            checkpoint_repin(r,x,obs)
+            with self.assertRaises(ValueError):go(r,x)
+        for k,v in [('manifestPath','/invented/manifest.json'),('manifestBytes',True),
+                    ('manifestBytes',467.0),('manifestBytes',468),('manifestSha256',H('a')),
+                    ('resultSha256',H('a')),('bundleSha256',H('a'))]:
+            r,x=checkpoint_fixture();obs=json.loads(x['observation']);obs['oldExecutableEvidence'][k]=v
+            checkpoint_repin(r,x,obs)
+            with self.assertRaises(ValueError):go(r,x)
+        r,x=checkpoint_fixture();obs=json.loads(x['observation']);obs['documentPath']='/agent_notes/other.md'
+        checkpoint_repin(r,x,obs)
+        with self.assertRaises(ValueError):go(r,x)
+        r,x=checkpoint_fixture();obs=json.loads(x['observation'])
+        x['oldDocument']=x['oldDocument'].replace(b'ACTIVE Dec20 22:13 UTC.',b'ACTIVE Dec20 22:12 UTC.')
+        r['pins']['oldDocument']=digest(x['oldDocument']);obs['documentSha256']=r['pins']['oldDocument']
+        checkpoint_repin(r,x,obs)
+        with self.assertRaises(ValueError):go(r,x)
+    def test_checkpoint_recovery_must_follow_full_minute_and_no_legacy_relaxation(self):
+        r,x=checkpoint_fixture();q=json.loads(x['recovery']);q['checkedAtUnixNs']=1
+        repin(r,x,'recovery',q);m=json.loads(x['methodEvidence']);m['recoverySha256']=r['pins']['recovery'];repin(r,x,'methodEvidence',m)
+        with self.assertRaises(ValueError):go(r,x)
+        r,x=distinct_fixture();obs=json.loads(x['observation']);obs['oldExecutableEvidence']['manifestPath']=None
+        checkpoint_repin(r,x,obs)
+        with self.assertRaises(ValueError):go(r,x)
+        r,x=fixture(False);obs=json.loads(x['observation']);obs['schema']='usct.private-restored-documentary-observation/v2'
+        repin(r,x,'observation',obs)
+        with self.assertRaises(ValueError):go(r,x)
     def test_distinct_actual_recipe_known_review_only(self):
         r,inputs=fixture();out=go(r,inputs)
         self.assertEqual(out['state'],'documentary-review-only')
