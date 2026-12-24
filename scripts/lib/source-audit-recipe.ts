@@ -6,20 +6,29 @@ import { LITERAL_CANDIDATE_TABLE_PROFILE, type LiteralCandidateTableProfile } fr
 import { compilerDistributions } from './source-correction-candidate.js';
 import { auditSha } from './source-audit-io.js';
 import type { AuditSourceInventory } from './source-audit-oracle.js';
+import { STREAM_MEMBER_PROFILE } from './source-audit-stream-member.js';
+import { TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
+import { SHARDED_REPORT_PROFILE } from './source-audit-sharded-parent.js';
 
 export interface AuditRecipe {
   schemaVersion: 'usct.source-audit-recipe/v1'; nodeVersion: string; pythonVersion: string; unicodeVersion: string;
   candidateTableTypography?: LiteralCandidateTableProfile;
   candidateOrdinaryTypography?: typeof LITERAL_CURRENT_PROFILE;
   acceptedGitReadProfile?: 'git-object-batch/v1';
+  sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE;
+  titleWitnessProfile?: typeof TITLE_WITNESS_PROFILE;
+  reportProfile?:typeof SHARDED_REPORT_PROFILE;
   files: Record<string, string>; compilerDistributions: Record<string, string>; sha256: string;
 }
 
 /** Pin every acceptance and staging dependency rather than trusting a cached acceptance flag. */
-export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?: true): Promise<AuditRecipe> {
+export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?:true,sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE,titleWitnessProfile?:typeof TITLE_WITNESS_PROFILE,reportProfile?:typeof SHARDED_REPORT_PROFILE): Promise<AuditRecipe> {
   if(acceptedGitBatch!==undefined&&acceptedGitBatch!==true)throw new Error('Invalid accepted Git batch recipe profile');
   if(literalCandidateOrdinary!==undefined&&literalCandidateOrdinary!==true)throw new Error('Invalid literal ordinary candidate recipe profile');
   if(literalCandidateTables!==undefined&&literalCandidateTables!==true)throw new Error('Invalid literal candidate table recipe profile');
+  if(sourceTransportProfile!==undefined && sourceTransportProfile!==STREAM_MEMBER_PROFILE)throw new Error('Invalid private selected member transport profile');
+  if(titleWitnessProfile!==undefined&&(titleWitnessProfile!==TITLE_WITNESS_PROFILE||sourceTransportProfile!==STREAM_MEMBER_PROFILE))throw new Error('Invalid private title witness profile');
+  if(reportProfile!==undefined&&(reportProfile!==SHARDED_REPORT_PROFILE||titleWitnessProfile!==TITLE_WITNESS_PROFILE))throw new Error('Invalid private sharded title report profile');
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const paths = ['pnpm-lock.yaml', 'scripts/audit-source-correction.ts', 'scripts/prepare-source-correction.ts', 'scripts/prepare-source-correction-windows.ts',
     'scripts/lib/source-correction-candidate.ts', 'scripts/lib/olrc-archive-member.ts', 'scripts/python/olrc_archive_member.py',
@@ -31,6 +40,9 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalC
       'source-audit-process', 'source-audit-record', 'source-audit-recipe', 'source-audit-resume',
       'source-audit-transport', 'source-audit-signature', 'source-audit-footnote-plan', 'source-audit-footnote-body', 'source-audit-title-producer','source-audit-table-plan','source-audit-notes-tables','source-audit-operative-blanks','source-audit-deep-items'].map(name => `scripts/lib/${name}.ts`)];
   if(acceptedGitBatch)paths.push('scripts/lib/source-audit-accepted-batch.ts');
+  paths.push('scripts/lib/source-audit-stream-member.ts','scripts/lib/source-audit-title-witness.ts','scripts/lib/source-audit-sharded-parent.ts','scripts/lib/source-audit-sharded-report.ts');
+  if(titleWitnessProfile===TITLE_WITNESS_PROFILE)paths.push('scripts/python/private_audit_title_witness.py');
+  if(sourceTransportProfile===STREAM_MEMBER_PROFILE)paths.push('scripts/python/private_audit_member_materialize.py');
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = auditSha(await readFile(join(root, path)));
   const recipe = { schemaVersion: 'usct.source-audit-recipe/v1' as const, nodeVersion: process.version,
@@ -38,6 +50,9 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalC
     ...(literalCandidateOrdinary ? {candidateOrdinaryTypography:LITERAL_CURRENT_PROFILE} : {}),
     ...(literalCandidateTables ? {candidateTableTypography:LITERAL_CANDIDATE_TABLE_PROFILE} : {}),
     ...(acceptedGitBatch ? {acceptedGitReadProfile:'git-object-batch/v1' as const} : {}),
+    ...(sourceTransportProfile ? {sourceTransportProfile} : {}),
+    ...(titleWitnessProfile ? {titleWitnessProfile} : {}),
+    ...(reportProfile ? {reportProfile} : {}),
     files, compilerDistributions: await compilerDistributions() };
   return { ...recipe, sha256: auditSha(JSON.stringify(recipe)) };
 }

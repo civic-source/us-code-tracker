@@ -122,12 +122,22 @@ function witness(value: unknown, check: AuditCheck, sourceSha: string): AuditWit
   return { pass, exitCode: value.exitCode, report };
 }
 
-export async function auditBatchWitnesses(writer: AuditWriter, options: { checks: AuditCheck[]; sourceSha: string; batch: string; aggregateEditorial?: boolean }) {
+export interface AuditBatchWitnessOptions { checks: AuditCheck[]; sourceSha: string; batch: string; aggregateEditorial?: boolean }
+export async function writeAuditBatchChecks(writer: AuditWriter, options: AuditBatchWitnessOptions) {
   const manifest = `${options.batch}-checks.json`;
   await writer.write(manifest, auditJson({ schemaVersion: 'usct.fidelity-batch/v1', checks: options.checks.map(check => ({
     id: check.id, section: check.identity, html: check.html, fragment: true })) }));
+  return manifest;
+}
+
+export async function auditBatchWitnesses(writer: AuditWriter, options: AuditBatchWitnessOptions) {
+  const manifest=await writeAuditBatchChecks(writer,options);
   const run = await auditCommand('python3', ['-B', helper, '--xml', join(writer.root, 'input.xml'),
     '--expected-source-sha256', options.sourceSha, '--manifest', join(writer.root, manifest), ...(options.aggregateEditorial ? ['--aggregate-editorial', '--aggregate-footnotes', '--aggregate-notes-tables'] : [])], { maxBuffer: 32 * 1024 ** 2 });
+  return consumeAuditBatchWitnesses(writer,options,run);
+}
+
+export async function consumeAuditBatchWitnesses(writer:AuditWriter,options:AuditBatchWitnessOptions,run:{stdout:Buffer;stderr:Buffer;code:number|null}) {
   await writer.write(`${options.batch}.stdout.json`, run.stdout);
   await writer.write(`${options.batch}.stderr.txt`, run.stderr);
   const value: unknown = JSON.parse(run.stdout.toString('utf8'));

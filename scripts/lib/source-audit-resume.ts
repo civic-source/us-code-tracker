@@ -99,6 +99,10 @@ export async function loadAuditResume(options: { directory?: string; sha256?: st
       (object(report.scope)&&Object.hasOwn(report.scope,'acceptedGitReadProfile'))) {
     throw new Error('Accepted Git batch report is not resumable');
   }
+  if ((object(report.recipe)&&(Object.hasOwn(report.recipe,'sourceTransportProfile')||Object.hasOwn(report.recipe,'titleWitnessProfile')||Object.hasOwn(report.recipe,'reportProfile'))) ||
+      (object(report.scope)&&(Object.hasOwn(report.scope,'sourceTransportProfile')||Object.hasOwn(report.scope,'inputMaterializationReceiptSha256')||Object.hasOwn(report.scope,'titleWitnessProfile')||Object.hasOwn(report.scope,'titleWitnessReceiptSha256')||Object.hasOwn(report.scope,'titleWitnessOperationSha256')||Object.hasOwn(report.scope,'reportProfile')))) {
+    throw new Error('Streaming or unknown materialization resume is not yet supported');
+  }
   const actual = await auditTransport(root);
   if (JSON.stringify(actual) !== JSON.stringify(report.transport)) throw new Error('Resume transport is missing, corrupt or has unexpected payloads');
   return { ...empty, candidates: resumeCandidates(root, report) };

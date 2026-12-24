@@ -61,7 +61,7 @@ export async function freshAuditWriter(root: string): Promise<AuditWriter> {
     await capacity(root, bytes);
   };
   return { root, reserve: reserveBytes, remaining: () => quota - written, async adopt(path) {
-    if (!/^[A-Za-z0-9_-]+$/.test(path) || adopted.has(path)) throw new Error('Invalid or duplicate audit worker adoption');
+    if ((!/^[A-Za-z0-9_-]+$/.test(path) && path !== 'input.xml') || adopted.has(path)) throw new Error('Invalid or duplicate audit worker adoption');
     try { await lstat(join(root, path)); }
     catch (error: unknown) { if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return; throw error; }
     const bytes = await childUsage(join(root, path));
