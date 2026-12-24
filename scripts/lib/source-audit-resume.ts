@@ -93,6 +93,13 @@ export async function loadAuditResume(options: { directory?: string; sha256?: st
   if (!object(report) || report.schemaVersion !== 'usct.source-correction-audit/v1' || !Array.isArray(report.transport)) {
     throw new Error('Unsupported resume audit manifest');
   }
+  // Literal bracket projection is cold-only. Reject rewrapped manifests with
+  // stripped profile controls but retained producer/row projection metadata.
+  if((object(report.recipe)&&Object.hasOwn(report.recipe,'literalBracketProjectionProfile'))||
+      (object(report.scope)&&Object.hasOwn(report.scope,'literalBracketProjectionProfile'))||
+      (Array.isArray(report.records)&&report.records.some(row=>object(row)&&Object.hasOwn(row,'candidateLiteralBracketProjection')))||
+      (Array.isArray(report.batches)&&report.batches.some(batch=>object(batch)&&object(batch.candidate)&&
+        (Object.hasOwn(batch.candidate,'literalBracketProfile')||(Array.isArray(batch.candidate.files)&&batch.candidate.files.some(file=>object(file)&&Object.hasOwn(file,'literalBracketProjection')))))))throw new Error('Literal bracket projection report is not resumable');
   // The opt-in Git window profile is cold-only in both directions. A normal
   // resume cannot import its records even if a recipe/staging pin is rewrapped.
   if ((object(report.recipe)&&Object.hasOwn(report.recipe,'acceptedGitReadProfile')) ||
