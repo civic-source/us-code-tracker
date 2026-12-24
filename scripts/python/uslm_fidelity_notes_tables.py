@@ -13,7 +13,9 @@ X="{http://www.w3.org/1999/xhtml}"
 ID=re.compile(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PT=re.compile(r"(?:[0-9]{1,3})(?:\.[0-9]{1,3})?pt")
 LOC=re.compile(r"/us/(?:act|stat|pl|usc)(?:/[A-Za-z0-9][A-Za-z0-9-]*){1,10}")
+TWO_COLUMN_LAYOUT="c2,L2,tp7,s10,xls80,xs80"
 LAYOUTS={
+ TWO_COLUMN_LAYOUT,
  "c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80",
  "c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90",
  "c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75",
@@ -80,7 +82,7 @@ def css(element,tag):
     return values
 
 
-def html_model(element,depth=0,budget=None):
+def html_model(element,depth=0,budget=None,columns=3):
     """Independent source-to-semantic model, not a candidate model reader."""
     if budget is None:budget=[0,0]
     budget[0]+=1
@@ -97,22 +99,23 @@ def html_model(element,depth=0,budget=None):
         need(set(element.attrib)=={"class","id","style","width"} and element.get("class")=="HNR"
              and ID.fullmatch(element.get("id","")) and element.get("width")=="50%"
              and "-uslm-lc" in style and roles==[X+"colgroup",X+"thead",X+"tbody"])
-    elif tag=="colgroup":need(roles==[X+"col"]*3)
+        columns=2 if style["-uslm-lc"]==TWO_COLUMN_LAYOUT else 3
+    elif tag=="colgroup":need(roles==[X+"col"]*columns)
     elif tag=="col":need(not roles)
     elif tag=="thead":
-        need(2<=len(element)<=3 and roles==[X+"tr"]*len(element))
+        need(2<=len(element)<=(2 if columns==2 else 3) and roles==[X+"tr"]*len(element))
         for row in element[:-1]:
-            need(len(row)==1 and row[0].tag==X+"th" and row[0].get("colspan")=="3")
-        need(tags(element[-1])==[X+"th"]*3 and all("colspan" not in c.attrib for c in element[-1]))
+            need(len(row)==1 and row[0].tag==X+"th" and row[0].get("colspan")==str(columns))
+        need(tags(element[-1])==[X+"th"]*columns and all("colspan" not in c.attrib for c in element[-1]))
         for column,cell in enumerate(element[-1]):
             paragraphs=tags(cell)
-            need(paragraphs==[X+"p"] or (len(element)==2 and column==0 and paragraphs==[X+"p"]*2))
+            need(paragraphs==[X+"p"] or (columns==3 and len(element)==2 and column==0 and paragraphs==[X+"p"]*2))
     elif tag=="tbody":
-        need(1<=len(element)<=12 and roles==[X+"tr"]*len(element)
-             and all(tags(row)==[X+"td"]*3 for row in element))
+        need(1<=len(element)<=(1 if columns==2 else 12) and roles==[X+"tr"]*len(element)
+             and all(tags(row)==[X+"td"]*columns for row in element))
     elif tag=="tr":
-        need(roles in ([X+"th"],[X+"th"]*3,[X+"td"]*3) and element.get("class") in (None,"title","header"))
-    elif tag=="th":need((roles==[X+"p"] and element.get("colspan") in (None,"3")) or (roles==[X+"p"]*2 and "colspan" not in element.attrib))
+        need(roles in ([X+"th"],[X+"th"]*columns,[X+"td"]*columns) and element.get("class") in (None,"title","header"))
+    elif tag=="th":need((roles==[X+"p"] and element.get("colspan") in (None,str(columns))) or (columns==3 and roles==[X+"p"]*2 and "colspan" not in element.attrib))
     elif tag=="td":need(len(element)<=16 and all(role==X+"p" for role in roles))
     elif tag=="p":need(len(element)<=16 and all(role in {X+"i",X+"span",X+"a"} for role in roles)
                         and element.get("class") in (None,"leaders"))
@@ -137,7 +140,7 @@ def html_model(element,depth=0,budget=None):
             else:children.append({"text":value})
     if inline:add_text(element.text)
     for child in element:
-        children.append(html_model(child,depth+1,budget))
+        children.append(html_model(child,depth+1,budget,columns))
         if inline:add_text(child.tail)
     return {"tag":"span" if tag=="a" else tag,"attrs":attrs,"children":children}
 
@@ -181,6 +184,7 @@ def source_models(document,section,aliases=None):
         identity_targets.update((wid.casefold(),nid.casefold(),tid.casefold()))
         path=[list(section).index(wrapper),list(wrapper).index(note),0]
         need(all(0<=i<=511 for i in path))
+        need(css(table,"table").get("-uslm-lc")!=TWO_COLUMN_LAYOUT or len(tables)==1)
         model=html_model(table);model["attrs"]={"data-editorial-note":nid,"data-source-table":tid}
         found.append((table,{"wrapperId":wid,"noteId":nid,"tableId":tid,"path":path,"modelSha256":sha(wire(model))},model))
     need(len({item[1]["tableId"] for item in found})==len(found))

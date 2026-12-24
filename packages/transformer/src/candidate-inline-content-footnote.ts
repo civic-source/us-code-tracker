@@ -133,14 +133,14 @@ function safeId(s: string) {
   return typeof s === 'string' && SAFE_ID.test(s) && s.trim() === s;
 }
 
-function parsePlacement(value: unknown, paragraph = false): Placement {
+function parsePlacement(value: unknown, paragraph: boolean | 'plain' = false): Placement {
   requireSource(plain(value) && Reflect.ownKeys(value).length === 4, 'placement-envelope');
   const ownerIdentifier = own(value, 'ownerIdentifier');
   const publisherId = own(value, 'publisherId');
   const parentPublisherId = own(value, 'parentPublisherId');
   const path = own(value, 'contentPath');
   requireSource(typeof publisherId === 'string' && typeof parentPublisherId === 'string'
-    && safeId(publisherId) && safeId(parentPublisherId) && (paragraph ? publisherId === parentPublisherId : publisherId !== parentPublisherId)
+    && safeId(publisherId) && safeId(parentPublisherId) && (paragraph === 'plain' || (paragraph ? publisherId === parentPublisherId : publisherId !== parentPublisherId))
     && typeof ownerIdentifier === 'string' && ownerIdentifier.length <= 96
     && /^\/us\/usc\/t[1-9][0-9]?\/s[1-9][0-9]*[a-z]?$/.test(ownerIdentifier)
     && ownerIdentifier.trim() === ownerIdentifier, 'owner-scope');
@@ -273,4 +273,49 @@ export function projectReviewedParagraphFootnote(owner: Element, placement: Plac
       { kind: 'text', text: literal(afterNote) }, { kind: 'date', date: dateValue, text: dateText },
       { kind: 'text', text: literal(afterDate) }, { kind: 'citation', locator, text: statText },
       { kind: 'text', text: literal(tail) }], definition: { kind: 'footnote-definition', id, marker, text: body } };
+}
+
+/** One native content/p pair, direct or beneath existing structural owners.
+ * Existing source-walk caps and independent ET scope are mandatory. */
+export function projectReviewedPlainParagraphFootnote(owner: Element, placement: Placement): ReviewedContentFootnote {
+  const expected = parsePlacement(placement, 'plain');
+  const inventory = parseOwner(owner);
+  const {root, ids} = inventory;
+  const noStatus=(node:Native)=>![...node.attrs.keys()].some(key=>key.toLowerCase()==='@_status');
+  const noIdentityAlias=(node:Native)=>![...node.attrs.keys()].some(key=>['@_id','@_identifier'].includes(key.toLowerCase()) && key!==key.toLowerCase());
+  requireSource(root.attrs.get('@_identifier')===expected.ownerIdentifier && root.attrs.get('@_id')===expected.publisherId
+    && noStatus(root) && noIdentityAlias(root) && ids.get(expected.publisherId)===1 && ids.get(expected.parentPublisherId)===1
+    && (expected.publisherId===expected.parentPublisherId)===(expected.contentPath.length===2), 'owner-scope');
+  // Mixed repair families and nested section owners are held, not composed.
+  function plainOwner(node:Native):void {
+    for(const child of node.children) if(typeof child!=='string'){
+      requireSource(!['table','signature','item','subitem','subdivision','section'].includes(child.kind),'plain-paragraph-mixed-role');
+      plainOwner(child);
+    }
+  }
+  plainOwner(root);
+  let containing=root;
+  for(const slot of expected.contentPath.slice(0,-2)){
+    const next=containing.children.filter((entry):entry is Native=>typeof entry!=='string')[slot];
+    requireSource(next && OWNER_ROLES.has(next.kind) && noStatus(next) && noIdentityAlias(next),'operative-ancestry');
+    containing=next;
+  }
+  requireSource(containing.attrs.get('@_id')===expected.parentPublisherId
+    && containing.children.filter(e=>typeof e!=='string' && ['content','chapeau'].includes(e.kind)).length===1,'content-placement');
+  const content=role(containing.children.filter((entry):entry is Native=>typeof entry!=='string')[expected.contentPath.at(-2)!],'content');
+  attrs(content,[]);
+  const paragraph=role(content.children.filter((entry):entry is Native=>typeof entry!=='string')[expected.contentPath.at(-1)!],'p');
+  requireSource(content.children.every(e=>e===paragraph||xmlWhitespace(e)), 'single-native-paragraph');
+  if(paragraph.attrs.size) {
+    attrs(paragraph,['@_class','@_style']);
+    requireSource(paragraph.attrs.get('@_class')==='indent0' && paragraph.attrs.get('@_style')==='-uslm-lc:I11','paragraph-shape');
+  }
+  requireSource(paragraph.children.length===4,'paragraph-shape');
+  const [head,refNode,defNode,tail]=paragraph.children;
+  const {id,marker,body}=pairDefinition(refNode,defNode,inventory,expected);
+  const before=literal(head),after=literal(tail);
+  requireSource(before.trim() && after.trim(),'nonblank-authored-tails');
+  return {candidateOnly:true,releaseEligible:false,refTail:null,operative:[
+    {kind:'text',text:before},{kind:'footnote-reference',id,marker},{kind:'text',text:after}],
+    definition:{kind:'footnote-definition',id,marker,text:body}};
 }

@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, generateSectionBody, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
 import { generateReviewedSinglePairFootnoteBody } from './source-audit-footnote-body.js';
 import { generateReviewedNotesTableBody, type NotesTablePlan, type NotesTableBody } from './source-audit-notes-tables.js';
+import { projectReviewedDeepItems, deepItemBatchPlan, type DeepItemPlan } from './source-audit-deep-items.js';
+import { generateReviewedOperativeBlankBody, operativeBlankPlan, type OperativeBlankScope } from './source-audit-operative-blanks.js';
 import { notesTablePlan } from './source-audit-table-plan.js';
 import { footnotePlan, type AuditFootnote } from './source-audit-footnote-plan.js';
 import { readAuditInput } from './source-audit-io.js';
@@ -27,6 +29,8 @@ export interface SourceCorrectionOptions {
   purpose?: 'bounded-audit' | 'bounded-audit-aggregate-v2';
   footnotePlan?: { path: string; sha256: string };
   tablePlan?: { path: string; sha256: string };
+  deepItemPlan?: {path:string;sha256:string};
+  operativeBlankPlan?: { path: string; sha256: string };
   /** Selected canonical owners independently proven below native USLM subdivision. */
   nativeSubdivisionSections?: string[];
 }
@@ -55,6 +59,8 @@ function sha256(bytes: string | Buffer): string {
 
 function validateOptions(options: SourceCorrectionOptions): void {
   if (options.purpose !== undefined && options.purpose !== 'bounded-audit' && options.purpose !== 'bounded-audit-aggregate-v2') throw new Error('Unknown source-correction purpose');
+  if (options.deepItemPlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[a-f0-9]{64}$/.test(options.deepItemPlan.sha256))) throw new Error('Invalid aggregate audit deep items plan');
+  if (options.operativeBlankPlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.operativeBlankPlan.sha256))) throw new Error('Invalid aggregate audit operative blank plan');
   if (options.tablePlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.tablePlan.sha256))) throw new Error('Invalid aggregate audit table plan');
   if (options.footnotePlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.footnotePlan.sha256))) throw new Error('Invalid aggregate audit footnote plan');
   if (!/^[0-9a-f]{64}$/.test(options.expectedSha256)) throw new Error('Expected XML SHA-256 is required');
@@ -180,7 +186,7 @@ function literalAuditOwners(xml: string, options: SourceCorrectionOptions, prepa
   return selected;
 }
 
-function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>, tables: Map<string, NotesTablePlan>, preparedOwners?: Map<string, AuditOwner[]>): {
+function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>, tables: Map<string, NotesTablePlan>, blanks: Map<string, OperativeBlankScope>, deepItems: Map<string, DeepItemPlan>, preparedOwners?: Map<string, AuditOwner[]>): {
   files: Array<{ path: string; content: string; section?: string; tables?: string }>; heldSections: AuditProducerHold[];
 } {
   if (!preparedOwners) {
@@ -236,6 +242,16 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes:
               });
               body = projected.body;
               tablePayload = projected.tables;
+            }
+            const blank=blanks.get(identity);
+            if(blank){
+              if(body!==undefined||note||table||owner.subdivision)throw new Error('Mixed operative blank repair requires separate qualification');
+              body=generateReviewedOperativeBlankBody(owner.element,blank);
+            }
+            const deep=deepItems.get(identity);
+            if(deep){
+              if(body!==undefined||note||table||blank||owner.subdivision)throw new Error('Mixed deep item repair requires separate qualification');
+              body=projectReviewedDeepItems(owner.element,deep).body;
             }
             if (body !== undefined) {
               const original = '\n' + generateSectionBody(owner.children) + '\n';
@@ -305,7 +321,7 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
     const bytes = await readPinnedXml(options);
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const footnotes = await readFootnotePlan(options);
-    const { files, heldSections } = selectedFiles(xml, options, footnotes, await readTablePlan(options));
+    const { files, heldSections } = selectedFiles(xml, options, footnotes, await readTablePlan(options), await readOperativeBlankPlan(options), await readDeepItemPlan(options));
     return ok((await writeSelected(options, output, { sha256: sha256(bytes), byteLength: bytes.byteLength },
       await candidatePins(), { files, heldSections })).candidate);
   } catch (error: unknown) {
@@ -317,6 +333,16 @@ async function readFootnotePlan(options: SourceCorrectionOptions) {
   return options.footnotePlan ? footnotePlan(await readAuditInput(options.footnotePlan.path, 128 * 1024),
     options.footnotePlan.sha256, { sourceSha: options.expectedSha256, edition: options.releaseLabel,
       owners: options.sections.map(section => `/us/usc/t${options.title}/s${section}`) }) : new Map<string, AuditFootnote>();
+}
+
+async function readDeepItemPlan(options:SourceCorrectionOptions){
+  return options.deepItemPlan ? deepItemBatchPlan(await readAuditInput(options.deepItemPlan.path,256*1024),options.deepItemPlan.sha256,{sourceSha:options.expectedSha256,edition:options.releaseLabel,owners:options.sections.map(section=>`/us/usc/t${options.title}/s${section}`)}) : new Map<string,DeepItemPlan>();
+}
+
+async function readOperativeBlankPlan(options: SourceCorrectionOptions) {
+  return options.operativeBlankPlan ? operativeBlankPlan(await readAuditInput(options.operativeBlankPlan.path,128*1024),
+    options.operativeBlankPlan.sha256,{sourceSha:options.expectedSha256,edition:options.releaseLabel,
+      owners:options.sections.map(section=>`/us/usc/t${options.title}/s${section}`)}) : new Map<string,OperativeBlankScope>();
 }
 
 async function readTablePlan(options: SourceCorrectionOptions) {
@@ -364,8 +390,8 @@ async function writeSelected(options: SourceCorrectionOptions, output: string,
     return { candidate, bytes: required, manifestSha256: sha256(manifest) };
 }
 
-export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string; nativeSubdivisionSections?: string[] }
-export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan' | 'nativeSubdivisionSections'> {
+export interface AuditProducerWindow { name: string; sections: string[]; footnotesSha256?: string; tablesSha256?: string; nativeSubdivisionSections?: string[]; operativeBlanksSha256?: string; deepItemsSha256?: string }
+export interface AuditTitleProducerOptions extends Omit<SourceCorrectionOptions, 'sections' | 'outputDirectory' | 'purpose' | 'footnotePlan' | 'tablePlan' | 'nativeSubdivisionSections' | 'operativeBlankPlan' | 'deepItemPlan'> {
   root: string; windows: AuditProducerWindow[]; maxCandidateBytes: number; sourceBytes: number;
 }
 const TITLE_WINDOW_CAP = 256;
@@ -385,15 +411,19 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
   }
   const all = new Set<string>();
   const windows = options.windows.map((window, index) => {
-    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined) + Number(window.nativeSubdivisionSections !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
-      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256','nativeSubdivisionSections'].includes(key))
+    if (!window || Object.keys(window).length !== (2 + Number(window.footnotesSha256 !== undefined) + Number(window.tablesSha256 !== undefined) + Number(window.nativeSubdivisionSections !== undefined) + Number(window.operativeBlanksSha256 !== undefined) + Number(window.deepItemsSha256 !== undefined)) || window.name !== `batch-${String(index).padStart(4, '0')}`
+      || !Array.isArray(window.sections) || Object.keys(window).some(key => !['name','sections','footnotesSha256','tablesSha256','nativeSubdivisionSections','operativeBlanksSha256','deepItemsSha256'].includes(key))
       || (window.footnotesSha256 !== undefined && (typeof window.footnotesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.footnotesSha256)))) throw new Error('Invalid title producer window');
     if (window.tablesSha256 !== undefined && (typeof window.tablesSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(window.tablesSha256))) throw new Error('Invalid title table plan');
+    if(window.deepItemsSha256!==undefined&&(typeof window.deepItemsSha256!=='string'||!/^[a-f0-9]{64}$/.test(window.deepItemsSha256)))throw new Error('Invalid title deep item plan');
+    if(window.operativeBlanksSha256!==undefined&&(typeof window.operativeBlanksSha256!=='string'||!/^[0-9a-f]{64}$/.test(window.operativeBlanksSha256)))throw new Error('Invalid title operative blank plan');
     const scope: SourceCorrectionOptions = { sourceXml: options.sourceXml, expectedSha256: options.expectedSha256,
       title: options.title, sections: window.sections, releaseLabel: options.releaseLabel, generatedAt: options.generatedAt,
       outputDirectory: join(root, window.name + '-candidate'), purpose: 'bounded-audit-aggregate-v2',
       ...(window.footnotesSha256 ? { footnotePlan: { path: join(root, window.name + '-footnotes.json'), sha256: window.footnotesSha256 } } : {}),
       ...(window.tablesSha256 ? { tablePlan: { path: join(root, window.name + '-tables.json'), sha256: window.tablesSha256 } } : {}),
+      ...(window.deepItemsSha256 ? {deepItemPlan:{path:join(root,window.name+'-deep-items.json'),sha256:window.deepItemsSha256}} : {}),
+      ...(window.operativeBlanksSha256 ? {operativeBlankPlan:{path:join(root,window.name+'-operative-blanks.json'),sha256:window.operativeBlanksSha256}} : {}),
       ...(window.nativeSubdivisionSections === undefined ? {} : { nativeSubdivisionSections: window.nativeSubdivisionSections }) };
     validateOptions(scope);
     for (const section of window.sections) { if (all.has(section)) throw new Error('Duplicate title producer section'); all.add(section); }
@@ -401,10 +431,14 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
   });
   const footnotesByWindow = [];
   const tablesByWindow = [];
+  const blanksByWindow = [];
+  const deepItemsByWindow = [];
   for (const scope of windows) {
     await requireFreshOutput(scope.outputDirectory);
     footnotesByWindow.push(await readFootnotePlan(scope));
     tablesByWindow.push(await readTablePlan(scope));
+    blanksByWindow.push(await readOperativeBlankPlan(scope));
+    deepItemsByWindow.push(await readDeepItemPlan(scope));
   }
   // Limit the lifetime of the raw buffer and decoded XML to this initialization.
   const prepared = await (async () => {
@@ -429,7 +463,7 @@ export async function prepareAuditTitleWindows(options: AuditTitleProducerOption
       throw new Error('Title producer window capacity unavailable');
     }
     const result = await writeSelected(scope, scope.outputDirectory, prepared.source, pins,
-      selectedFiles('', scope, footnotesByWindow[results.length]!, tablesByWindow[results.length]!, prepared.owners), remaining);
+      selectedFiles('', scope, footnotesByWindow[results.length]!, tablesByWindow[results.length]!, blanksByWindow[results.length]!, deepItemsByWindow[results.length]!, prepared.owners), remaining);
     remaining -= result.bytes;
     results.push({ name: options.windows[results.length]!.name, manifestSha256: result.manifestSha256, bytes: result.bytes });
   }

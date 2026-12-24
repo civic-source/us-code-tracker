@@ -11,7 +11,7 @@ export function safeAuditRelative(path: string): boolean {
 function operational(path: string): boolean {
   return ['audit-manifest.json', 'audit-operation.json', 'inventory.stderr.txt', 'title-producer-plan.json', 'title-producer.stdout.txt', 'title-producer.stderr.txt', 'title-producer-result/receipt.json'].includes(path)
     || /^batch-\d{4}(?:-producer\.(?:stdout|stderr)|\.stderr)\.txt$/.test(path)
-    || /^batch-\d{4}-(?:candidate\/candidate-manifest|footnotes|tables|phase-metrics)\.json$/.test(path);
+    || /^batch-\d{4}-(?:candidate\/candidate-manifest|footnotes|tables|operative-blanks|deep-items|phase-metrics)\.json$/.test(path);
 }
 
 async function requireDirectory(path: string): Promise<void> {

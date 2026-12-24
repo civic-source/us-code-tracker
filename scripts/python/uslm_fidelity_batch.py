@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 from uslm_fidelity import (SOURCE_KNOWN, local, normalized, prepare_source, read_bounded,
                            source_locator, source_text, verify_prepared)
 from uslm_fidelity_inventory import source_inventory
+from uslm_fidelity_deep_items import inventory_deep_items, exclusive_deep_items, qualify_reviewed_deep_items
+from uslm_fidelity_operative_blanks import inventory_operative_blanks
 from uslm_fidelity_notes_tables import observe_notes_tables, table_alias_counts, qualify_reviewed_notes_tables
 from uslm_fidelity_footnotes import derive_single_pair, verify_single_pair_html, pair_alias_counts
 
@@ -202,6 +204,15 @@ def check_page(source, item: dict, directory: Path, aggregate_editorial: bool = 
     try:
         path = transport_html(directory, item["html"])
         result = verify_prepared(source, item["section"], path, item["fragment"])
+        # Admit only the exact exclusive operative profile, and only after
+        # the original independent native text/placement witness already ran.
+        if aggregate_footnotes and aggregate_notes_tables and result["unknown_elements"] and all(u.get("element") in {"item","subitem"} for u in result["unknown_elements"]):
+            try:
+                exclusive_deep_items(source, source.section(item["section"]))
+            except (ValueError, RecursionError):
+                pass
+            else:
+                result = qualify_reviewed_deep_items(source,item["section"],read_bounded(path,16*1024*1024),item["fragment"],result)
         signature_qualified=False
         if aggregate_editorial:
             original_unknowns=result["unknown_elements"]
@@ -248,6 +259,9 @@ def main() -> int:
                 inventory_footnotes(source, result)
             if args.aggregate_notes_tables:
                 inventory_notes_tables(source,result)
+            if args.aggregate_footnotes and args.aggregate_notes_tables:
+                inventory_operative_blanks(source,result)
+                inventory_deep_items(source,result)
         else:
             result = batch_checks(source, args.manifest, args.aggregate_editorial, args.aggregate_footnotes,args.aggregate_notes_tables)
         raw = json.dumps(result, ensure_ascii=False, sort_keys=True)

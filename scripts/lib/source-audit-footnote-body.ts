@@ -1,10 +1,10 @@
-import { projectReviewedContentFootnote, projectReviewedParagraphFootnote } from '../../packages/transformer/src/candidate-inline-content-footnote.js';
+import { projectReviewedContentFootnote, projectReviewedParagraphFootnote, projectReviewedPlainParagraphFootnote } from '../../packages/transformer/src/candidate-inline-content-footnote.js';
 import { generateSectionBody, findElements, getElementName } from '@civic-source/transformer';
 import { assertLiteralProse } from '../../packages/transformer/src/direct-prose-run.js';
 
 type Element = ReturnType<typeof findElements>[number];
 type Placement = Parameters<typeof projectReviewedContentFootnote>[1];
-type Profile = 'direct-content' | 'paragraph-date-stat';
+type Profile = 'direct-content' | 'paragraph-date-stat' | 'paragraph-plain';
 const NOTES = '\n## Notes\n';
 
 function replaceParent(children: unknown[], path: readonly number[], transform: (nodes: unknown[]) => unknown[]): unknown[] {
@@ -36,9 +36,10 @@ function notesSplit(body: string, required: boolean): [string,string] {
  * No source proof, public route, or renderer admission is issued here.
  */
 export function generateReviewedSinglePairFootnoteBody(owner: Element, placement: Placement, profile: Profile) {
-  if (profile !== 'direct-content' && profile !== 'paragraph-date-stat') throw new Error('Unknown footnote profile');
+  if (profile !== 'direct-content' && profile !== 'paragraph-date-stat' && profile !== 'paragraph-plain') throw new Error('Unknown footnote profile');
   const model = profile === 'direct-content'
-    ? projectReviewedContentFootnote(owner, placement) : projectReviewedParagraphFootnote(owner, placement);
+    ? projectReviewedContentFootnote(owner, placement) : profile === 'paragraph-plain'
+      ? projectReviewedPlainParagraphFootnote(owner, placement) : projectReviewedParagraphFootnote(owner, placement);
   const { id, marker, text } = model.definition;
   assertLiteralProse(text.trim());
   const original = generateSectionBody(owner.children);

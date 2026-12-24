@@ -1,31 +1,35 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { LITERAL_CANDIDATE_TABLE_PROFILE, type LiteralCandidateTableProfile } from '../../apps/web/src/lib/audit-notes-table-renderer.js';
 import { compilerDistributions } from './source-correction-candidate.js';
 import { auditSha } from './source-audit-io.js';
 import type { AuditSourceInventory } from './source-audit-oracle.js';
 
 export interface AuditRecipe {
   schemaVersion: 'usct.source-audit-recipe/v1'; nodeVersion: string; pythonVersion: string; unicodeVersion: string;
+  candidateTableTypography?: LiteralCandidateTableProfile;
   files: Record<string, string>; compilerDistributions: Record<string, string>; sha256: string;
 }
 
 /** Pin every acceptance and staging dependency rather than trusting a cached acceptance flag. */
-export async function sourceAuditRecipe(inventory: AuditSourceInventory): Promise<AuditRecipe> {
+export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true): Promise<AuditRecipe> {
+  if(literalCandidateTables!==undefined&&literalCandidateTables!==true)throw new Error('Invalid literal candidate table recipe profile');
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const paths = ['pnpm-lock.yaml', 'scripts/audit-source-correction.ts', 'scripts/prepare-source-correction.ts', 'scripts/prepare-source-correction-windows.ts',
     'scripts/lib/source-correction-candidate.ts', 'scripts/lib/olrc-archive-member.ts', 'scripts/python/olrc_archive_member.py',
     'scripts/python/uslm_fidelity.py', 'scripts/python/uslm_fidelity_batch.py', 'scripts/python/uslm_fidelity_inventory.py',
     'apps/web/src/lib/anchored-entry.ts', 'apps/web/src/lib/subsection-anchors.ts', 'apps/web/src/lib/source-footnote-links.ts', 'apps/web/src/lib/source-credit-links.ts',
-    'scripts/python/uslm_fidelity_footnotes.py', 'scripts/python/uslm_fidelity_notes_tables.py', 'apps/web/src/lib/audit-notes-table-renderer.ts',
+    'scripts/python/uslm_fidelity_operative_blanks.py', 'scripts/python/uslm_fidelity_deep_items.py', 'scripts/python/uslm_fidelity_footnotes.py', 'scripts/python/uslm_fidelity_notes_tables.py', 'apps/web/src/lib/audit-notes-table-renderer.ts',
     ...['candidate-inline-content-footnote', 'direct-prose-run', 'xml-utils', 'constants'].map(name => `packages/transformer/src/${name}.ts`),
     ...['source-audit', 'source-audit-batch', 'source-audit-input', 'source-audit-io', 'source-audit-oracle',
       'source-audit-process', 'source-audit-record', 'source-audit-recipe', 'source-audit-resume',
-      'source-audit-transport', 'source-audit-signature', 'source-audit-footnote-plan', 'source-audit-footnote-body', 'source-audit-title-producer','source-audit-table-plan','source-audit-notes-tables'].map(name => `scripts/lib/${name}.ts`)];
+      'source-audit-transport', 'source-audit-signature', 'source-audit-footnote-plan', 'source-audit-footnote-body', 'source-audit-title-producer','source-audit-table-plan','source-audit-notes-tables','source-audit-operative-blanks','source-audit-deep-items'].map(name => `scripts/lib/${name}.ts`)];
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = auditSha(await readFile(join(root, path)));
   const recipe = { schemaVersion: 'usct.source-audit-recipe/v1' as const, nodeVersion: process.version,
     pythonVersion: inventory.pythonRuntimeVersion, unicodeVersion: inventory.normalizationUnicodeVersion,
+    ...(literalCandidateTables ? {candidateTableTypography:LITERAL_CANDIDATE_TABLE_PROFILE} : {}),
     files, compilerDistributions: await compilerDistributions() };
   return { ...recipe, sha256: auditSha(JSON.stringify(recipe)) };
 }

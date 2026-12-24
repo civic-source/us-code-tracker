@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditInventory } from './source-audit-input.js';
+import { validateDeepItemPlan, type DeepItemPlan } from './source-audit-deep-items.js';
+import { auditOperativeBlankScope, type OperativeBlankScope } from './source-audit-operative-blanks.js';
 import { auditNotesTable } from './source-audit-table-plan.js';
 import type { NotesTablePlan } from './source-audit-notes-tables.js';
 import { auditFootnote, type AuditFootnote } from './source-audit-footnote-plan.js';
@@ -9,7 +11,7 @@ import { auditJson, auditSha, type AuditWriter } from './source-audit-io.js';
 
 export interface AuditSourceRecord {
   index: number; identifier: string | null; section: string | null; chapter: string | null;
-  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan; nativeSubdivision?: true;
+  identityState: string; path: string | null; locator: string; footnote?: AuditFootnote; notesTables?: NotesTablePlan; nativeSubdivision?: true; operativeBlank?: OperativeBlankScope; deepItems?: DeepItemPlan;
 }
 export interface AuditSourceInventory {
   schemaVersion: string; source_xml_sha256: string; title: string; releaseLabel: string;
@@ -47,6 +49,15 @@ function sourceRecord(value: unknown, index: number, title: string, aggregate: b
   if (Object.hasOwn(value, 'notesTables')) {
     if (!aggregate || value.identityState !== 'canonical_single' || typeof value.identifier !== 'string' || value.footnote) throw new Error('Table scope outside canonical aggregate owner');
     auditNotesTable(value.notesTables, value.identifier);
+  }
+  if(Object.hasOwn(value,'deepItems')){
+    if(!aggregate||value.identityState!=='canonical_single'||typeof value.identifier!=='string'||['footnote','notesTables','nativeSubdivision','operativeBlank','paragraphPlain'].some(key=>Object.hasOwn(value,key)))throw new Error('Deep item scope outside exclusive canonical aggregate owner');
+    validateDeepItemPlan(value.deepItems,value.identifier);
+  }
+  if (Object.hasOwn(value, 'operativeBlank')) {
+    if (!aggregate || value.identityState !== 'canonical_single' || typeof value.identifier !== 'string' ||
+        ['footnote','notesTables','nativeSubdivision'].some(key=>Object.hasOwn(value,key))) throw new Error('Operative blank outside exclusive canonical aggregate owner');
+    auditOperativeBlankScope(value.operativeBlank, value.identifier);
   }
   return value as unknown as AuditSourceRecord;
 }
