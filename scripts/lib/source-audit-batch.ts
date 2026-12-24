@@ -56,10 +56,20 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
   const sections = inputs.map(item => item.sourceRecord.section!);
   await writer.reserve((sections.length + 1) * 2 * 1024 ** 2);
   const script = fileURLToPath(new URL('../prepare-source-correction.ts', import.meta.url));
+  const rows = inputs.flatMap(input => input.sourceRecord.footnote ? [input.sourceRecord.footnote] : []);
+  const footnoteArgs: string[] = [];
+  if (rows.length) {
+    if (context.source.schemaVersion !== 'usct.retained-source-inventory/v2') throw new Error('Footnote plan outside aggregate source scope');
+    const raw = auditJson({ schemaVersion: 'usct.audit-footnote-plan/v1', sourceSha: context.source.member.sha256,
+      edition: context.source.releaseLabel, rows });
+    const name = `${context.name}-footnotes.json`;
+    await writer.write(name, raw);
+    footnoteArgs.push('--footnotes', join(writer.root, name), '--footnotes-sha256', auditSha(raw));
+  }
   const result = await auditCommand(process.execPath, ['--max-old-space-size=2048', '--import', 'tsx', script,
     '--xml', join(writer.root, 'input.xml'), '--sha256', context.source.member.sha256, '--title', context.source.title,
     '--sections', sections.join(','), '--release', context.source.releaseLabel, '--generated-at', context.options.generatedAt,
-    '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit']);
+    '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit', ...footnoteArgs]);
   await writer.adopt(`${context.name}-candidate`);
   await writer.write(`${context.name}-producer.stdout.txt`, result.stdout);
   await writer.write(`${context.name}-producer.stderr.txt`, result.stderr);
@@ -130,7 +140,8 @@ async function renderRecord(writer: AuditWriter, context: BatchContext, input: R
   const current = await readAuditInput(join(writer.root, `${context.name}-candidate`, path), 2 * 1024 ** 2);
   if (auditSha(current) !== entry.sha256) throw new Error('Candidate staged bytes differ from their manifest');
   const checks: AuditCheck[] = [{ id: `${section}-candidate`, identity: sourceRecord.identifier!,
-    html: `records/${section}-candidate.html`, htmlSha256: await auditRendered(writer, `records/${section}-candidate.html`, current) }];
+    html: `records/${section}-candidate.html`, htmlSha256: await auditRendered(writer, `records/${section}-candidate.html`, current,
+      sourceRecord.footnote ? { scope: sourceRecord.footnote, edition: context.source.releaseLabel, sourceSha: context.source.member.sha256 } : undefined) }];
   if (old !== null) checks.push({ id: `${section}-stored`, identity: sourceRecord.identifier!,
     html: `records/${section}-stored.html`, htmlSha256: await auditRendered(writer, `records/${section}-stored.html`, old) });
   const label = old?.toString('utf8').match(/^current_through: (.+)$/m)?.[1];

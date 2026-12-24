@@ -3,6 +3,9 @@ import { mkdir, open, lstat, readdir, readFile, statfs, writeFile } from 'node:f
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, generateSectionBody, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
+import { generateReviewedSinglePairFootnoteBody } from './source-audit-footnote-body.js';
+import { footnotePlan, type AuditFootnote } from './source-audit-footnote-plan.js';
+import { readAuditInput } from './source-audit-io.js';
 import { aggregateSignatureBody } from './source-audit-signature.js';
 import { normalizeUscTitle } from '@civic-source/shared';
 import { err, ok, type Result } from '@civic-source/types';
@@ -19,6 +22,7 @@ export interface SourceCorrectionOptions {
   generatedAt: string;
   outputDirectory: string;
   purpose?: 'bounded-audit' | 'bounded-audit-aggregate-v2';
+  footnotePlan?: { path: string; sha256: string };
 }
 
 export type AuditProducerHoldReason = 'owner-not-emitted' | 'owner-ambiguous' | 'unsafe-candidate-path' |
@@ -45,6 +49,7 @@ function sha256(bytes: string | Buffer): string {
 
 function validateOptions(options: SourceCorrectionOptions): void {
   if (options.purpose !== undefined && options.purpose !== 'bounded-audit' && options.purpose !== 'bounded-audit-aggregate-v2') throw new Error('Unknown source-correction purpose');
+  if (options.footnotePlan && (options.purpose !== 'bounded-audit-aggregate-v2' || !/^[0-9a-f]{64}$/.test(options.footnotePlan.sha256))) throw new Error('Invalid aggregate audit footnote plan');
   if (!/^[0-9a-f]{64}$/.test(options.expectedSha256)) throw new Error('Expected XML SHA-256 is required');
   if (normalizeUscTitle(options.title) !== options.title) throw new Error('A canonical title is required');
   if (!options.sections.length || options.sections.length > 100
@@ -105,7 +110,7 @@ async function requireFreshOutput(output: string): Promise<void> {
   throw new Error('Output already exists; choose a fresh candidate directory');
 }
 
-type AuditOwner = { chapter: string; children: unknown[]; supported: boolean };
+type AuditOwner = { chapter: string; children: unknown[]; element: ReturnType<typeof findElements>[number]; supported: boolean };
 const AUDIT_CONTAINERS = new Set<string>([
   USLM_ELEMENTS.subtitle, USLM_ELEMENTS.part, USLM_ELEMENTS.subpart,
   USLM_ELEMENTS.chapter, USLM_ELEMENTS.subchapter, USLM_ELEMENTS.division,
@@ -133,7 +138,7 @@ function literalAuditOwners(xml: string, options: SourceCorrectionOptions): Map<
       const element = findElements([node], tag)[0];
       if (!element) continue;
       if (tag === USLM_ELEMENTS.section) {
-        selected.get(element.attrs['@_identifier'] ?? '')?.push({ chapter, children: element.children, supported });
+        selected.get(element.attrs['@_identifier'] ?? '')?.push({ chapter, children: element.children, element, supported });
       } else {
         const number = tag === USLM_ELEMENTS.chapter
           ? /(\d+[\w-]*)$/.exec(element.attrs['@_identifier'] ?? '')?.[1]
@@ -148,7 +153,7 @@ function literalAuditOwners(xml: string, options: SourceCorrectionOptions): Map<
   return selected;
 }
 
-function selectedFiles(xml: string, options: SourceCorrectionOptions): {
+function selectedFiles(xml: string, options: SourceCorrectionOptions, footnotes: Map<string, AuditFootnote>): {
   files: Array<{ path: string; content: string; section?: string }>; heldSections: AuditProducerHold[];
 } {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
@@ -174,7 +179,19 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions): {
         try {
           const file = generateMarkdownForSection(owner.children, options.title, owner.chapter, section, options.releaseLabel);
           if (options.purpose === 'bounded-audit-aggregate-v2') {
-            const body = aggregateSignatureBody(owner.children);
+            let body = aggregateSignatureBody(owner.children);
+            const note = footnotes.get(identity);
+            if (note) {
+              if (body !== undefined) throw new Error('Mixed editorial and footnote repair requires separate qualification');
+              const projected = generateReviewedSinglePairFootnoteBody(owner.element, {
+                ownerIdentifier: note.ownerIdentifier, publisherId: note.publisherId,
+                parentPublisherId: note.parentPublisherId, contentPath: note.contentPath
+              }, note.profile);
+              if (projected.edge.id !== note.noteId || projected.edge.marker !== note.marker || projected.edge.count !== 1) {
+                throw new Error('Candidate footnote edge differs from independent source observation');
+              }
+              body = projected.body;
+            }
             if (body !== undefined) {
               const original = '\n' + generateSectionBody(owner.children) + '\n';
               if (!file.content.endsWith(original)) throw new Error('Audit candidate body envelope mismatch');
@@ -239,7 +256,10 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
     await requireFreshOutput(output);
     const bytes = await readPinnedXml(options);
     const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    const { files, heldSections } = selectedFiles(xml, options);
+    const footnotes = options.footnotePlan ? footnotePlan(await readAuditInput(options.footnotePlan.path, 128 * 1024),
+      options.footnotePlan.sha256, { sourceSha: options.expectedSha256, edition: options.releaseLabel,
+        owners: options.sections.map(section => `/us/usc/t${options.title}/s${section}`) }) : new Map<string, AuditFootnote>();
+    const { files, heldSections } = selectedFiles(xml, options, footnotes);
     const candidate: SourceCorrectionCandidate = {
       schemaVersion: 'usct.source-correction-candidate/v1', state: 'candidate',
       source: { sha256: sha256(bytes), byteLength: bytes.byteLength },

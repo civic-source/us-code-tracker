@@ -1,4 +1,5 @@
-import { withSubsectionAnchors } from '../../apps/web/src/lib/anchored-entry.js';
+import { auditFootnoteProof, type AuditFootnote } from './source-audit-footnote-plan.js';
+import { withSubsectionAnchors, withSourceFootnoteLinks } from '../../apps/web/src/lib/anchored-entry.js';
 import { auditSha, type AuditWriter } from './source-audit-io.js';
 
 export function auditBody(bytes: Buffer): string {
@@ -18,9 +19,13 @@ export function auditDifference(old: Buffer | null, current: Buffer): string {
   return auditBody(old) === auditBody(current) ? 'metadata_only' : 'body_changed';
 }
 
-export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer): Promise<string> {
+export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer,
+  footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }): Promise<string> {
   const body = auditBody(bytes);
-  const result = await withSubsectionAnchors({ body, rendered: { html: '' } });
+  const entry = { body, rendered: { html: '' } };
+  const pin = footnote ? auditFootnoteProof(footnote.scope, body, footnote.edition, footnote.sourceSha) : undefined;
+  const result = footnote && pin ? await withSourceFootnoteLinks({ ...entry, sourceOwner: footnote.scope.publisherId }, pin.proof, pin.pinned)
+    : await withSubsectionAnchors(entry);
   if (!result.ok) throw result.error;
   const html = result.value.rendered.html;
   if (Buffer.byteLength(html) > 16 * 1024 ** 2) throw new Error('Audit HTML exceeds 16 MiB');
