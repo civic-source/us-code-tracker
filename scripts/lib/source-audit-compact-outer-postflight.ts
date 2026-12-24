@@ -28,8 +28,9 @@ const materializedStamp=(s:BigIntStats)=>[s.dev,s.ino,s.mode,s.uid,s.gid,s.nlink
 const decimalStamp=(v:unknown,n:number):v is string[]=>Array.isArray(v)&&v.length===n&&v.every(x=>typeof x==='string'&&/^(?:0|[1-9][0-9]*)$/.test(x)&&x.length<=24);
 const rawPin=(b:Buffer)=>({byteLength:b.length,sha256:auditSha(b)});
 function pathOK(v:unknown):v is string{return typeof v==='string'&&v.length>0&&v.length<=250&&/^[A-Za-z0-9_.\/-]+$/.test(v)&&!v.startsWith('/')&&v.split('/').every(x=>x&&x!=='.'&&x!=='..');}
-function parse(b:Buffer,cap:number):any{need(b.length>0&&b.length<=cap);return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));}
-function pinned(r:Raw,cap:number){need(pin(r.pin,cap)&&r.raw.length===r.pin.byteLength&&auditSha(r.raw)===r.pin.sha256);return parse(r.raw,cap);}
+function parse(b:Buffer,cap:number):any{need(b.length>0&&b.length<=cap);const value=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b);need(!value.startsWith('\uFEFF'));return JSON.parse(value);}
+/** Capture records use compact JSON; the existing Python owner emits a sorted\n * insertion order plus LF, while prior invented capture records omit LF.\n * Exact reserialization rejects recursively duplicated keys and alternate\n * encodings, without changing V3 semantic pretty-JSON file formats. */
+function pinned(r:Raw,cap:number,lfRequired=false){need(pin(r.pin,cap)&&r.raw.length===r.pin.byteLength&&auditSha(r.raw)===r.pin.sha256);const v=parse(r.raw,cap),canonical=Buffer.from(JSON.stringify(v)),lf=Buffer.concat([canonical,Buffer.from('\n')]);need(r.raw.equals(lf)||!lfRequired&&r.raw.equals(canonical));return v;}
 function matchRaw(r:Raw,cap:number){need(pin(r.pin,cap)&&same(rawPin(r.raw),r.pin));}
 export interface CompactExternalCapture {
   scope:Raw; attempt:Raw; wait:Raw; terminal:Raw; outer:Raw; stdout:Raw; stderr:Raw;
@@ -40,7 +41,7 @@ export interface CompactExternalCapture {
  * This function does not attest to whoever supplied those pinned records.
  */
 export function compactOuterCapture(c:CompactExternalCapture){
-  const s=pinned(c.scope,LEAF_CAP),a=pinned(c.attempt,65536),w=pinned(c.wait,4096),t=pinned(c.terminal,4096),o=pinned(c.outer,4096),r=pinned(c.stdout,65536);
+  const s=pinned(c.scope,32768),a=pinned(c.attempt,65536),w=pinned(c.wait,4096),t=pinned(c.terminal,4096),o=pinned(c.outer,4096),r=pinned(c.stdout,65536,true);
   matchRaw(c.stderr,0);
   need(keys(s,['schema','purpose','cohortSha256','scopeKey','reviewSha256','recipeSha256','sourceInventorySha256','archiveStamp','sourceSha256','memberBytes','title','edition','acceptedRef','acceptedPathsSha256','generatedAt','outputRoot','outputRootIdentity','argv','cwd','candidateOnly','releaseAuthority'])
     &&s.schema==='usct.private-compact-outer-scope/v1'&&s.purpose==='private-compact-report-only/v1'&&s.candidateOnly===true&&s.releaseAuthority===false

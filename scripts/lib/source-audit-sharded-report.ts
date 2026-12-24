@@ -658,7 +658,7 @@ export async function verifyShardedGitMetrics(root:string,inventoryRows:readonly
   for(let i=0;i<canon.length;i+=WINDOW){
     const name='batch-'+String(i/WINDOW).padStart(4,'0'),relative=name+'-phase-metrics.json';
     const read=await readHeldLeaf(root,relative,'metric',512*1024,false);
-    need('raw' in read&&read.raw.length>0);
+    need(('raw' in read) && (read.raw.length > 0));
     validateShardedGitWindowMetric(read.raw,name,canon.slice(i,i+WINDOW),accepted,profile);
     observations.push({path:join(root,relative),stamp:read.stamp});
   }

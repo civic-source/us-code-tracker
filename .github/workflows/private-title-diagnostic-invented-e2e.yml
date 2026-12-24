@@ -13,6 +13,9 @@ on:
       - 'scripts/python/private_hosted_title_custody.py'
       - 'scripts/python/test_private_hosted_title_audit_runner.py'
       - 'scripts/lib/source-audit-hosted-readback.ts'
+      - 'scripts/lib/source-audit.ts'
+      - 'scripts/lib/source-audit-recipe.ts'
+      - 'scripts/lib/source-audit-sharded-report.ts'
       - 'scripts/verify-hosted-title-audit.ts'
       - 'scripts/__tests__/source-audit-hosted-readback.test.ts'
   workflow_dispatch:
