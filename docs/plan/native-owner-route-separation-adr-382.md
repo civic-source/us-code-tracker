@@ -1,0 +1,14 @@
+# Draft ADR for #382 / #432: native owner identity is not a route
+
+Status: proposed, private evidence only; no change to public data, old generation, or current route grammar.
+
+Context: current independent inventory conservatively classifies any non-ASCII-single ID as noncanonical_group_or_range and leaves path null. Legacy transformer extracts an ASCII numeric suffix and can assign an unrelated section/chapter. Immutable V11 metadata contains 1,040 exact en-dash lexical shapes among the seven largest held title cohorts. The same punctuation can represent singleton or grouped/ranged owner; the retained rows do not contain native num/publisherId. No count here is qualified.
+
+Decision: keep three distinct values.
+1. Native owner identity: full literal publisher identifier, publisher ID, source member/edition SHA, exact physical ancestry; native authored num marker is independent evidence, not Markdown text or normalized slug.
+2. Candidate transport key: separately derived normalized string for a specific explicitly reviewed profile. Never replace the native identity and never equate ASCII/en-dash source owners; exact source/global alias and accepted path collision preflight must fail closed in either order.
+3. Route: separately authorized mapping of one independently validated native owner and complete witness. No path assignment from a candidate transport key alone. Existing accepted route conflicts require deliberate migration/redirect review, not reassignment to suffix. Grouped/ellipsis/multi-owner, ranges, unknown status, duplicate or unresolved ancestry remain held. A grouped owner is one native record, not fabricated independent statutes.
+
+First slice: opt-in candidate-only pure ET helper with exact external source/edition/owner/physical locator/chapter/number/status-eligibility and accepted path inventory hash. Narrow literal native singular marker grammar and no status attribute/aliases, globally count exact relevant owner/ancestor identifiers, reject every equivalent normalized competing source owner, any accepted normalized path. Source status eligibility is caller-reviewed; the helper records only status attribute absence and does not grant active role. No existing default parser/source inventory or historical behavior changed. Invented independent expected §302c–1 versus §§ range, same-visible alternate label, source/accepted collision, wrong namespace/ancestry, status and duplicate alias negatives. No genuine source replay or route.
+
+Consequences: possible bounded independent identity evidence without legacy route changes; does not fix actual 1,040 or route rendering yet. Scope-specific actual qualification requires separately reviewed source controls, independently validated complete owner/witness and cross-language candidate identity equality. Public route/lookup/search/export changes require a later reviewed contract and accepted route collision/migration proof. No permission to publish.
