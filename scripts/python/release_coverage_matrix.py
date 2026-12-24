@@ -1,9 +1,10 @@
 """Report-only view of externally accepted release coverage metadata; never qualify or publish."""
 from collections import Counter,defaultdict
+from hashlib import sha256
 import re,sys
 from release_coverage import (load,wire,fields,need,hex64,slug,slots_table,PHASES,METHODS,STATES,
                               OWNER_KINDS,SCHEMA,DIGEST_REPORT,DIGEST_CENSUS,DIGEST_DOMAIN,
-                              PROOF_FIELDS,PROOF_SHA_FIELDS,DIGEST_PROOF,_online_edition,_count_statuses,_read_cli_input)
+                              PROOF_FIELDS,PROOF_SHA_FIELDS,DIGEST_PROOF,_online_edition,_count_statuses,CAP,_read_cli_input)
 
 REPORT='usct.release-coverage-report/v1'
 VIEW='usct.release-coverage-exception-matrix/v1'
@@ -18,9 +19,18 @@ DIGEST_EXTRA={'rawOwnerRowsCount','digestOnlyNativeOwnerCount','verifiedDigestOn
 def counts(counter,names):
     return {k:counter[k] for k in names}
 
+def load_terminal(raw,pin):
+    # Actor terminal receipts use LF; earlier report-only consumers used no LF.
+    # Bind the original exact reviewed bytes before parsing the canonical body.
+    need(type(raw) is bytes and 0<len(raw)<=CAP and hex64(pin) and sha256(raw).hexdigest()==pin,
+         'matrix-terminal-pin')
+    body=raw[:-1] if raw.endswith(b'\n') else raw
+    return load(body,sha256(body).hexdigest())
+
 def summarize(contract_raw,contract_pin,report_raw,report_pin,terminal_raw,terminal_pin,context_raw,context_pin):
-    c,r,t,x=(load(raw,pin) for raw,pin in ((contract_raw,contract_pin),(report_raw,report_pin),
-                                          (terminal_raw,terminal_pin),(context_raw,context_pin)))
+    c,r,x=(load(raw,pin) for raw,pin in ((contract_raw,contract_pin),(report_raw,report_pin),
+                                        (context_raw,context_pin)))
+    t=load_terminal(terminal_raw,terminal_pin)
     need(fields(c,'schema','edition','generationSha256','slots','methodIdentities','proofScope') and
          c['schema']==SCHEMA and c['proofScope']=='candidate' and hex64(c['generationSha256']),'matrix-contract')
     need(fields(x,'schema','contractSha256','generationSha256','reportSha256','terminalSha256','historyGateSha256') and
