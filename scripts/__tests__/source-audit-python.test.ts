@@ -285,3 +285,15 @@ it('groups exact private release coverage exceptions without admission', () => {
     expect(result.stderr).toMatch(/\bRan 5 tests\b/);
   }
 }, 25_000);
+
+it('classifies independently reviewed singleton tranche exits without admission', () => {
+  for (const mode of ['-B', '-BO']) {
+    const result = spawnSync('python3', [mode, '-m', 'unittest', 'discover', '-s',
+      resolve('scripts/python'), '-p', 'test_private_restored_tranche_report.py'],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 4 tests\b/);
+  }
+}, 25_000);

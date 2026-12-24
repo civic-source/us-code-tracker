@@ -99,3 +99,60 @@ def compose(*,inventory,listing,restriction,custody,review,review_sha256):
                 archiveSha256=agg['sha256'],intentSha256=h(intent),targets=expected,knownTombstones=known),SELECTION_CAP)
     return {'controls':raw,'controlPins':{n:[len(b),h(b)] for n,b in raw.items()},
             'intentDraft':intent,'intentSha256':h(intent),'conflictKeys':keys}
+
+TRANCHE_CAP=98304
+TRANCHE_TOTAL=registry.LARGE_MAX
+
+def compose_tranche(*,inventory,listing,restriction,custody,manifest,manifest_sha256):
+    """Compose an externally approved ordered 4--8 singleton tranche, not an actor.
+
+    Each embedded singleton review and raw review pin comes from the external
+    pinned manifest. The same original inventory, listing, restriction,
+    custody, runner and known-tombstone snapshot bind every review. Returned
+    controls/intents are unissued; each needs its own physical review and live
+    registry transaction. No stage, source or registry I/O occurs here.
+    """
+    need=measurement.need;h=measurement.digest
+    need(all(type(raw) is bytes and 0<len(raw)<=cap for raw,cap in
+             ((inventory,131072),(listing,1048576),(restriction,8192),(custody,8192),(manifest,TRANCHE_CAP))))
+    m=measurement.pinned(manifest,manifest_sha256,TRANCHE_CAP)
+    common=('inventorySha256','listingSha256','restrictionSha256','restoredCustodySha256','runnerSha256','knownTombstones')
+    need(set(m)==set(common)|{'schema','members','singletons'} and
+         m['schema']=='usct.private-restored-singleton-tranche-review/v1' and
+         type(m['runnerSha256']) is str and HEX.fullmatch(m['runnerSha256']))
+    for k,raw in zip(common[:4],(inventory,listing,restriction,custody),strict=True):
+        need(m[k]==h(raw))
+    inv=measurement.pinned(inventory,m['inventorySha256'],131072)
+    archive=inv['aggregate']['sha256']
+    known=m['knownTombstones'];members=m['members'];entries=m['singletons']
+    need(type(known) is list and len(known)<=256 and all(type(k) is str and HEX.fullmatch(k) for k in known) and
+         known==sorted(set(known)) and type(members) is list and 4<=len(members)<=8 and
+         all(type(n) is str for n in members) and len(set(members))==len(members) and
+         type(entries) is list and len(entries)==len(members))
+    planned=[];keys=[];total=0
+    for name,entry in zip(members,entries,strict=True):
+        need(type(entry) is dict and set(entry)=={'member','review','reviewSha256'} and entry['member']==name and
+             type(entry['review']) is dict)
+        rev=entry['review'];raw=encoded(rev)
+        need(h(raw)==entry['reviewSha256'] and all(k in rev and encoded({'v':rev[k]})==encoded({'v':m[k]}) for k in common) and
+             type(rev.get('targets')) is list and len(rev['targets'])==1 and
+             type(rev['targets'][0]) is dict and rev['targets'][0].get('filename')==name)
+        row=rev['targets'][0];width=row.get('uncompressedBytes')
+        large=rev.get('schema')=='usct.private-restored-large-singleton-control-review/v1'
+        need(rev.get('schema') in ('usct.private-restored-member-control-review/v1',
+                                   'usct.private-restored-large-singleton-control-review/v1') and
+             type(width) is int and (registry.TOTAL if large else 0)<width<=(registry.LARGE_MAX if large else registry.TOTAL))
+        total+=width;need(total<=TRANCHE_TOTAL)
+        key=registry.member_key(archive,name);need(key not in keys and key not in known)
+        keys.append(key);planned.append((name,raw,entry['reviewSha256'],key))
+    singletons=[]
+    for name,raw,pin,key in planned:
+        result=compose(inventory=inventory,listing=listing,restriction=restriction,custody=custody,
+                       review=raw,review_sha256=pin)
+        need(result['conflictKeys']==[key])
+        singletons.append(dict(member=name,reviewSha256=pin,**result))
+    return dict(schema='usct.private-restored-singleton-tranche-draft/v1',manifestSha256=manifest_sha256,
+                archiveSha256=archive,generation=inv['generation'],members=members,totalMemberBytes=total,
+                conflictKeys=keys,singletons=singletons,actualRunAuthorized=False,claimAuthority=False,
+                candidateAuthority=False,censusAuthority=False,roleAuthority=False,routeAuthority=False,
+                searchAuthority=False,releaseAuthority=False,publicationAuthority=False)
