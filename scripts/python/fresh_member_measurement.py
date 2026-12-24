@@ -201,33 +201,41 @@ def approved_batch(inventory,listing,restriction,restriction_pin,batch,batch_pin
     return restored,chosen
 
 
+def _read_restored_selected(path,inventory,restored,chosen):
+    """Shared bounded ZIP read. Call only after profile-specific validation."""
+    path=os.fspath(path)
+    need(path==restored['path']==os.path.realpath(path))
+    def restored_fd(stream):
+        fd=stream.fileno()
+        need(stamp(os.lstat(path))==stamp(os.fstat(fd))==restored['archiveStamp'] and
+             os.getxattr(fd,'user.library-file-id')==restored['libraryFileId'].encode('ascii') and
+             os.getxattr(fd,'user.library-file-version')==b'0')
+    results=[]
+    with _hold_pinned_archive(path,restored['archiveBytes'],restored['archiveSha256'],
+                              _preflight=restored_fd) as stream:
+        bound_selected_directory(stream,restored['archiveEntries'])
+        with zipfile.ZipFile(stream) as archive:
+            members=_selected_rows(archive,restored['archiveEntries'])
+            inv=json.loads(inventory)
+            need(members.keys()=={r['filename'] for r in inv['members']})
+            for p,row in chosen:
+                results.append(_measure_selected(archive,members.get(p['member']),stream,p,row))
+        restored_fd(stream)
+    return results
+
+
 def measure_restored_batch(path,inventory,listing,restriction,restriction_pin,
                            batch,batch_pin,custody,selections):
     """One outer rehash and one bounded ZIP view; return only after full postflight."""
     try:
         restored,chosen=approved_batch(inventory,listing,restriction,restriction_pin,
                                       batch,batch_pin,custody,selections)
-        path=os.fspath(path)
-        need(path==restored['path']==os.path.realpath(path))
-        def restored_fd(stream):
-            fd=stream.fileno()
-            need(stamp(os.lstat(path))==stamp(os.fstat(fd))==restored['archiveStamp'] and
-                 os.getxattr(fd,'user.library-file-id')==restored['libraryFileId'].encode('ascii') and
-                 os.getxattr(fd,'user.library-file-version')==b'0')
+        measured=_read_restored_selected(path,inventory,restored,[(p,row) for p,row,_,_ in chosen])
         results=[]
-        with _hold_pinned_archive(path,restored['archiveBytes'],restored['archiveSha256'],
-                                  _preflight=restored_fd) as stream:
-            bound_selected_directory(stream,restored['archiveEntries'])
-            with zipfile.ZipFile(stream) as archive:
-                members=_selected_rows(archive,restored['archiveEntries'])
-                inv=json.loads(inventory)
-                need(members.keys()=={r['filename'] for r in inv['members']})
-                for p,row,conflict,spec in chosen:
-                    size,crc,sha=_measure_selected(archive,members.get(p['member']),stream,p,row)
-                    results.append(dict(member=p['member'],memberBytes=size,memberCrc32=f'{crc:08x}',
-                       memberSha256=sha,conflictKey=conflict,eligibilitySha256=spec['eligibilitySha256'],
-                       claimSha256=spec['claimSha256'],originalMemberEofVerified=True))
-            restored_fd(stream)
+        for (p,row,conflict,spec),(size,crc,sha) in zip(chosen,measured,strict=True):
+            results.append(dict(member=p['member'],memberBytes=size,memberCrc32=f'{crc:08x}',
+               memberSha256=sha,conflictKey=conflict,eligibilitySha256=spec['eligibilitySha256'],
+               claimSha256=spec['claimSha256'],originalMemberEofVerified=True))
         return dict(schema='usct.private-restored-member-digest-batch-receipt/v2',
            archiveSha256=restored['archiveSha256'],batchSha256=batch_pin,restoredCustodySha256=digest(custody),
            inventorySha256=digest(inventory),listingSha256=digest(listing),restrictionSha256=restriction_pin,

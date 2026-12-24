@@ -367,3 +367,24 @@ it('checks invented-only serial tranche orchestration and stop/quarantine isolat
     expect(result.stderr).toMatch(/\bRan 11 tests\b/);
   }
 }, 25_000);
+
+it.each([
+  ['test_private_restored_replacement_measurement.py', 3],
+  ['test_private_owned_namespace_teardown.py', 10],
+  ['test_regular_grouped_census.py', 8],
+  ['test_release_coverage_renumbered_association.py', 7],
+  ['test_private_stage_receipt_index.py', 8],
+  ['test_private_restored_replacement_runner.py', 3],
+] as const)('checks bounded source-free qualification fixtures in %s', (pattern, count) => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/"+sys.argv[2]; ' +
+    'sys.path[:0]=[root,root+"/../.."]; sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root, pattern],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(new RegExp('\\bRan ' + count + ' tests\\b'));
+  }
+}, 25_000);
