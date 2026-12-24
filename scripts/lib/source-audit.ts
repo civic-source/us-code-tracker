@@ -236,7 +236,7 @@ async function runCompactTitle(options:SourceAuditOptions,runtime:CompactTitleRu
       return {
         ...actual,
         async write(path,bytes){await budget.chargeHtml(bytes.length);raw+=bytes.length;entries++;return actual.write(path,bytes);},
-        async pack(pins){await budget.beforeWindowPhase('pack',raw,entries);const receipt=await actual.pack(pins);await budget.chargeCompactIndex(receipt.indexBytes);await budget.checkpoint();return receipt;},
+        async pack(pins){const receipt=await actual.pack(pins,plan=>budget.beforeExactPack(raw,entries,plan).then(()=>undefined));await budget.chargeCompactIndex(receipt.indexBytes);await budget.checkpoint();return receipt;},
         async retire(rawReceipt,hash){const result=await actual.retire(rawReceipt,hash);await budget.checkpoint();return result;}
       };
     });

@@ -9,7 +9,7 @@ import {constants as C} from 'node:fs';
 import {mkdir,open,lstat,realpath,readdir,unlink,statfs} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
-import {createCompactEvidenceWriter,openCompactEvidence,HARD_LIMITS} from './source-audit-compact-evidence.mjs';
+import {createCompactEvidenceWriter,planCompactEvidence,openCompactEvidence,HARD_LIMITS} from './source-audit-compact-evidence.mjs';
 
 const need=v=>{if(!v)throw new Error('Private compact window held');};
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -137,6 +137,9 @@ async function createWindow(parent,ordinal,input,observedMode){
     if(packedStamp)need(JSON.stringify(found)===JSON.stringify(packedStamp));
     return found;
   }
+  async function packedRosterBeforeWrite(){
+    await roots();need((await readdir(packed)).length===0);
+  }
   async function scratchRoster(){
     await roots();need(sorted(await readdir(scratch))===sorted(own.map(x=>x.name)));
     for(const o of own){const p=join(scratch,o.name);need(stamp(await lstat(p,{bigint:true}))===o.stamp);}
@@ -163,7 +166,7 @@ async function createWindow(parent,ordinal,input,observedMode){
       }finally{await fd.close();}
       if(observedMode)return {...row};
     });},
-    async pack(observedPins){return run(async()=>{
+    async pack(observedPins,reserveExact){return run(async()=>{
       need(!sealed&&!retired&&own.length===planned.length);
       // Detached renderer/check observations are mandatory in observed mode;
       // never derive the supplied closure from this writer alone.
@@ -173,7 +176,21 @@ async function createWindow(parent,ordinal,input,observedMode){
         expected=supplied;
       }else need(observedPins===undefined);
       await scratchRoster();
-      const w=await createCompactEvidenceWriter(packed,expected,WINDOW_LIMITS);
+      // Optional exact projection for the current title parent only. The
+      // legacy caller continues its previous pack path and retirement ABI.
+      let plannedIndex;
+      if(reserveExact!==undefined){
+        need(observedMode&&typeof reserveExact==='function');
+        let i=0;
+        plannedIndex=await planCompactEvidence(expected,async path=>{
+          const o=own[i++];need(o&&o.row.path===path);return leafRead(o);
+        },WINDOW_LIMITS);
+        const p=JSON.parse(plannedIndex.toString('utf8'));
+        need(i===own.length);
+        await reserveExact({entries:expected.length,rawBytes:p.rawBytes,archiveBytes:p.archiveBytes,indexBytes:plannedIndex.length});
+        await scratchRoster();await packedRosterBeforeWrite();
+      }
+      const w=await createCompactEvidenceWriter(packed,expected,WINDOW_LIMITS,plannedIndex);
       try{for(const o of own)await w.append(o.row.path,await leafRead(o));await w.checkpoint();sealed=await w.finish();}
       finally{await w.close();}
       await scratchRoster();packedStamp=await packedRoster();const r=await openCompactEvidence(packed,expected,sealed.indexSha256,WINDOW_LIMITS);
