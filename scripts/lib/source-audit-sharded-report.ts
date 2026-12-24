@@ -43,25 +43,34 @@ export interface ShardedHeader {
   sourceTransportProfile?:'selected-stream-file/v1';inputMaterializationReceipt?:Pin;
   titleWitnessProfile?:'prepared-source-title/v1';titleWitnessOperation?:Pin;titleWitnessReceipt?:Pin;
 }
+export interface CompactShardedHeader extends Omit<ShardedHeader,'reportProfile'|'titleWitnessProfile'> {
+  reportProfile:'sharded-title-compact-html/v3';
+  titleWitnessProfile:'prepared-source-compact-title/v1';
+  compactProfile:'compact-html-window/v1';
+  compactTransportManifest:Pin;
+}
+type AnyShardedHeader=ShardedHeader|CompactShardedHeader;
 type Counts={canonical:number;identityHeld:number;producerHeld:number;witnessPass:number;witnessHeld:number;qualified:number;qualificationHeld:number};
 type Descriptor=Pin&{path:string;kind:'canonical'|'identity'|'transport';ordinal:number;count:number};
 export type Shard={descriptor:Descriptor;raw:Buffer};
-function header(value:unknown):value is ShardedHeader{
+function header(value:unknown,compact=false):value is AnyShardedHeader{
   if(!object(value))return false;
   const optional=['candidateTableTypography','candidateOrdinaryTypography'].filter(k=>Object.hasOwn(value,k));
   const acceptedGit=Object.hasOwn(value,'acceptedGitReadProfile')?['acceptedGitReadProfile']:[];
   const stream=['sourceTransportProfile','inputMaterializationReceipt'].filter(k=>Object.hasOwn(value,k));
   const titleWitness=['titleWitnessProfile','titleWitnessOperation','titleWitnessReceipt'].filter(k=>Object.hasOwn(value,k));
+  const compactKeys=compact?['compactProfile','compactTransportManifest']:[];
+  if(compact&&(!acceptedGit.length||stream.length!==2||titleWitness.length!==3||value.compactProfile!=='compact-html-window/v1'||!checkPin(value.compactTransportManifest,MAX_SHARD)))return false;
   return optional.every(k=>value[k]==='publisher-literal-punctuation/v1')&&(!acceptedGit.length||value.acceptedGitReadProfile==='git-object-batch/v1')
     &&(stream.length===0||stream.length===2&&value.sourceTransportProfile==='selected-stream-file/v1'&&checkPin(value.inputMaterializationReceipt,8192))
-    &&(titleWitness.length===0||titleWitness.length===3&&stream.length===2&&value.titleWitnessProfile==='prepared-source-title/v1'&&checkPin(value.titleWitnessOperation,MAX_INDEX)&&checkPin(value.titleWitnessReceipt,MAX_INDEX))&&keys(value,['sourceSha256','memberBytes','title','edition','inventory','recipeSha256','acceptedRef','generatedAt','acceptedInventorySha256','sourceInventorySha256','recipeFileSha256','extraAcceptedPaths','reportProfile','dependencyLockSha256','candidateProducerSha256','compilerDistributions',...optional,...acceptedGit,...stream,...titleWitness])
+    &&(titleWitness.length===0||titleWitness.length===3&&stream.length===2&&value.titleWitnessProfile===(compact?'prepared-source-compact-title/v1':'prepared-source-title/v1')&&checkPin(value.titleWitnessOperation,MAX_INDEX)&&checkPin(value.titleWitnessReceipt,MAX_INDEX))&&keys(value,['sourceSha256','memberBytes','title','edition','inventory','recipeSha256','acceptedRef','generatedAt','acceptedInventorySha256','sourceInventorySha256','recipeFileSha256','extraAcceptedPaths','reportProfile','dependencyLockSha256','candidateProducerSha256','compilerDistributions',...optional,...acceptedGit,...stream,...titleWitness,...compactKeys])
     && digest(value.sourceSha256)&&integer(value.memberBytes,128*1024**2,1)
     && typeof value.title==='string'&&/^(?:[1-9]|[1-4][0-9]|5[0-4])$/.exec(value.title)?.[0]===value.title
     && typeof value.edition==='string'&&/^PL [0-9]+-[0-9]+(?:not[0-9]+)*$/.exec(value.edition)?.[0]===value.edition
     && checkPin(value.inventory)&&digest(value.recipeSha256)
     && typeof value.acceptedRef==='string'&&/^[a-f0-9]{40}$/.exec(value.acceptedRef)?.[0]===value.acceptedRef
     && typeof value.generatedAt==='string'&&Number.isFinite(Date.parse(value.generatedAt))&&new Date(value.generatedAt).toISOString()===value.generatedAt
-    && digest(value.acceptedInventorySha256)&&digest(value.sourceInventorySha256)&&digest(value.recipeFileSha256)&&value.reportProfile==='sharded-title-report/v2'&&integer(value.extraAcceptedPaths,MAX_ROWS)
+    && digest(value.acceptedInventorySha256)&&digest(value.sourceInventorySha256)&&digest(value.recipeFileSha256)&&value.reportProfile===(compact?'sharded-title-compact-html/v3':'sharded-title-report/v2')&&integer(value.extraAcceptedPaths,MAX_ROWS)
     &&digest(value.dependencyLockSha256)&&digest(value.candidateProducerSha256)&&keys(value.compilerDistributions,['@civic-source/transformer','@civic-source/shared','@civic-source/types'])&&Object.values(value.compilerDistributions).every(digest);
 }
 function ordinalName(kind:Descriptor['kind'],ordinal:number){
@@ -200,7 +209,7 @@ export function transportReportShards(rows:AuditPayload[]):Shard[]{
 type Read=(descriptor:Descriptor)=>Promise<Buffer>;
 export type RootBudget={bytes:number;files:number};
 type ReadStdout=(pin:AuditPayload)=>Promise<Buffer>;
-type Index={schema:'usct.private-sharded-source-audit/v2';header:ShardedHeader;shards:Descriptor[];operationalPaths:string[];counts:Counts;transportLeaves:number;transportBytes:number;shardBytes:number;selectedFragmentQualified:boolean;operationalFailures:false;candidateOnly:true;publisherAcquisitionVerified:false;dataAccepted:false;buildCompleted:false;deploymentVerified:false;releaseAuthority:false};
+type Index={schema:'usct.private-sharded-source-audit/v2'|'usct.private-sharded-source-audit/v3';header:AnyShardedHeader;shards:Descriptor[];operationalPaths:string[];counts:Counts;transportLeaves:number;transportBytes:number;shardBytes:number;selectedFragmentQualified:boolean;operationalFailures:false;candidateOnly:true;publisherAcquisitionVerified:false;dataAccepted:false;buildCompleted:false;deploymentVerified:false;releaseAuthority:false};
 function descriptor(v:unknown):v is Descriptor{
   return keys(v,['path','kind','ordinal','count','byteLength','sha256'])&&['canonical','identity','transport'].includes(String(v.kind))
     &&integer(v.ordinal,MAX_ROWS-1)&&integer(v.count,v.kind==='transport'?TRANSPORT_WINDOW:WINDOW,1)
@@ -212,7 +221,19 @@ function descriptor(v:unknown):v is Descriptor{
  * and exclude only the exact known report output namespace. */
 export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly AuditSourceRecord[],descriptors:Descriptor[],
   actualTransport:AuditPayload[],read:Read,readStdout:ReadStdout,budget:RootBudget):Promise<Buffer>{
-  need(header(h));const {canon,held}=expectedRows(inventoryRows,h.title);
+  return composeShardedIndexProfile(h,inventoryRows,descriptors,actualTransport,read,readStdout,budget,false);
+}
+/** Explicit logical-only compact semantic composition. Caller independently
+ * verifies exact physical compact roster/frames and true outer ownership;
+ * never route a compact header through the old V2 directory proof.
+ */
+export async function composeCompactShardedIndex(h:CompactShardedHeader,inventoryRows:readonly AuditSourceRecord[],descriptors:Descriptor[],
+  actualTransport:AuditPayload[],read:Read,readLogical:ReadStdout,logicalBudget:RootBudget):Promise<Buffer>{
+  return composeShardedIndexProfile(h,inventoryRows,descriptors,actualTransport,read,readLogical,logicalBudget,true);
+}
+async function composeShardedIndexProfile(h:AnyShardedHeader,inventoryRows:readonly AuditSourceRecord[],descriptors:Descriptor[],
+  actualTransport:AuditPayload[],read:Read,readStdout:ReadStdout,budget:RootBudget,compact:boolean):Promise<Buffer>{
+  need(header(h,compact));const {canon,held}=expectedRows(inventoryRows,h.title);
   const expected=[...Array.from({length:Math.ceil(canon.length/WINDOW)},(_,ordinal)=>({kind:'canonical',ordinal,count:Math.min(WINDOW,canon.length-ordinal*WINDOW)})),
     ...Array.from({length:Math.ceil(held.length/WINDOW)},(_,ordinal)=>({kind:'identity',ordinal,count:Math.min(WINDOW,held.length-ordinal*WINDOW)})),
     ...Array.from({length:Math.ceil(actualTransport.length/TRANSPORT_WINDOW)},(_,ordinal)=>({kind:'transport',ordinal,count:Math.min(TRANSPORT_WINDOW,actualTransport.length-ordinal*TRANSPORT_WINDOW)}))];
@@ -250,6 +271,7 @@ export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly
     &&Object.hasOwn(recipe.files,'scripts/lib/source-audit-accepted-batch.ts')===Boolean(h.acceptedGitReadProfile)&&(!h.acceptedGitReadProfile||digest(recipe.files['scripts/lib/source-audit-accepted-batch.ts']))
     &&(!h.sourceTransportProfile||digest(recipe.files['scripts/python/private_audit_member_materialize.py']))
     &&(!h.titleWitnessProfile||digest(recipe.files['scripts/python/private_audit_title_witness.py']))
+    &&(!compact||['scripts/lib/source-audit-compact-evidence.mjs','scripts/lib/source-audit-compact-window.mjs','scripts/lib/source-audit-compact-verify.ts','scripts/lib/source-audit-compact-logical-transport.mjs','scripts/python/private_audit_compact_evidence.py','scripts/python/private_audit_compact_window_reader.py','scripts/python/private_audit_compact_witness_window.py','scripts/python/private_audit_compact_title_windows.py','scripts/python/private_audit_compact_verify_window.py'].every(p=>digest((recipe.files as Row)[p])))
     &&recipe.files['pnpm-lock.yaml']===h.dependencyLockSha256&&recipe.files['scripts/lib/source-correction-candidate.ts']===h.candidateProducerSha256&&same(recipe.compilerDistributions,h.compilerDistributions));
   const {sha256:recipeDigest,...recipeBody}=recipe;need(auditSha(JSON.stringify(recipeBody))===recipeDigest);
   const inventoryRaw=await evidence(inv,MAX_SHARD),inventory:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(inventoryRaw));
@@ -266,7 +288,7 @@ export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly
   for(const p of acceptedPaths){const name=p.slice(p.lastIndexOf('/')+1);const group=acceptedBySection.get(name)??[];group.push(p);acceptedBySection.set(name,group);}
   const actualExtra=acceptedPaths.filter(p=>!sourceSet.has(p)),actualMissing=sourcePaths.filter(p=>!acceptedSet.has(p)).sort();
   need(same(accepted.extraPaths,actualExtra)&&same(accepted.missingPaths,actualMissing)&&actualExtra.length===h.extraAcceptedPaths);
-  const witnessWindows:Row[]=[],witnessResultRows:Row[]=[],emittedWindows:number[]=[];let counts=zero(),shardBytes=0;
+  const witnessWindows:Row[]=[],witnessResultRows:Row[]=[],emittedWindows:number[]=[],compactExpected:AuditPayload[][]=[];let counts=zero(),shardBytes=0;
   function oldPin(p:Pin){return {bytes:p.byteLength,sha256:p.sha256};}
   async function evidence(p:AuditPayload,cap=MAX_SHARD):Promise<Buffer>{need(p.byteLength<=cap);const raw=await readStdout(p);need(raw.length===p.byteLength&&auditSha(raw)===p.sha256);return raw;}
   for(let i=0;i<expected.length;i++){
@@ -303,10 +325,11 @@ export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly
         needPayload(row.candidatePath,row.candidateSha256);
         if(Object.hasOwn(f,'tablesSha256')){need(digest(f.tablesSha256));needPayload(row.candidatePath+'.tables.json',f.tablesSha256);}
         for(const lane of ['candidate','stored'] as const){
-          const compact=row[lane+'Witness'];if(lane==='stored'&&compact===null)continue;
-          need(witness(compact));const id=row.section+'-'+lane,html=needPayload('records/'+id+'.html');
+          const compactWitness=row[lane+'Witness'];if(lane==='stored'&&compactWitness===null)continue;
+          need(witness(compactWitness));const id=row.section+'-'+lane,html=needPayload('records/'+id+'.html');
+          if(compact)need(html.byteLength<=16*1024**2);
           checks.push({id,section:row.identifier,html:html.path,fragment:true});
-          lanes.push({id,identity:row.identifier,html,compact});
+          lanes.push({id,identity:row.identifier,html,compact:compactWitness});
         }
       }
       if(checks.length){
@@ -334,12 +357,14 @@ export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly
           need(same(compact,lane.compact));needPayload('records/'+lane.id+'-witness.json',compact.sha256,witnessRaw.length);
         }
         if(h.titleWitnessProfile){
+          if(compact)compactExpected.push(lanes.map(l=>({path:l.html.path,byteLength:l.html.byteLength,sha256:l.html.sha256})));
           const htmlPins=knownPayload(batchName+'-witness-pins.json',{schema:'usct.private-title-witness-html-pins/v1',rows:lanes.map(l=>({id:l.id,html:l.html.path,bytes:l.html.byteLength,sha256:l.html.sha256}))});
           const duplicate=needPayload('title-witness-result/'+batchName+'.stdout.json',stdout.sha256,stdout.byteLength);
           witnessWindows.push({name:batchName,candidateManifest:oldPin(candidatePin),checks:oldPin(checkPin),htmlPins:oldPin(htmlPins)});
           witnessResultRows.push({name:batchName,checks:lanes.length,exitCode:Math.max(...lanes.map(l=>Number(l.compact.exitCode))),bytes:duplicate.byteLength,sha256:duplicate.sha256});
         }
       }else if(h.titleWitnessProfile){
+        if(compact)compactExpected.push([]);
         witnessWindows.push({name:batchName,candidateManifest:oldPin(candidatePin),checks:null,htmlPins:null});
         witnessResultRows.push({name:batchName,checks:0,exitCode:null,bytes:0,sha256:null});
       }
@@ -363,30 +388,79 @@ export async function composeShardedIndex(h:ShardedHeader,inventoryRows:readonly
     need(Buffer.from(JSON.stringify(v)+'\n').equals(raw));
     materializationStamp=v.retained.stamp;outputIdentity=v.outputIdentity;
   }
+  const compactOperational:AuditPayload[]=[],compactIndexPins:Pin[]=[];
   if(h.titleWitnessProfile){
     need(h.titleWitnessOperation&&h.titleWitnessReceipt&&materializationStamp&&outputIdentity);
     const planPayload=needPayload('title-witness-plan.json'),planRaw=await evidence(planPayload,MAX_INDEX),plan=rawObject(planRaw,MAX_INDEX);
-    need(keys(plan,['schema','source','rootIdentity','inventory','windows','maxOutputBytes'])&&plan.schema==='usct.private-audit-title-witness-plan/v2'
+    const basePlanKeys=['schema','source','rootIdentity','inventory','windows','maxOutputBytes'];
+    need(keys(plan,compact?[...basePlanKeys,'compactProfile','compactWindows','compactScratchRelative']:basePlanKeys)&&plan.schema===(compact?'usct.private-audit-title-witness-plan/v3':'usct.private-audit-title-witness-plan/v2')
       &&same(plan.source,{bytes:h.memberBytes,sha256:h.sourceSha256,stamp:materializationStamp,title:h.title,edition:h.edition})
       &&same(plan.rootIdentity,outputIdentity)&&same(plan.inventory,oldPin(h.inventory))&&same(plan.windows,witnessWindows)&&integer(plan.maxOutputBytes,MAX_TOTAL,1));
+    if(compact){
+      need(h.reportProfile==='sharded-title-compact-html/v3'&&plan.compactProfile===h.compactProfile&&plan.compactScratchRelative==='compact-witness-scratch'
+        &&Array.isArray(plan.compactWindows)&&plan.compactWindows.length===witnessWindows.length&&compactExpected.length===witnessWindows.length);
+      const manifestPath='audit-compact-transport.json',manifestPin={path:manifestPath,...h.compactTransportManifest};
+      const manifest=rawObject(await evidence(manifestPin),MAX_SHARD);
+      need(keys(manifest,['schema','profile','logicalTransportSha256','packs','candidateOnly','releaseAuthority'])&&manifest.schema==='usct.private-compact-transport-manifest/v1'
+        &&manifest.profile===h.reportProfile&&manifest.logicalTransportSha256===auditSha(JSON.stringify(actualTransport))&&Array.isArray(manifest.packs)&&manifest.packs.length===emittedWindows.length&&manifest.candidateOnly===true&&manifest.releaseAuthority===false);
+      compactOperational.push(manifestPin);
+      let position=0;
+      for(let i=0;i<compactExpected.length;i++){
+        const expected=compactExpected[i]!,descriptor=plan.compactWindows[i];
+        if(!expected.length){need(descriptor===null);continue;}
+        const name=String(witnessWindows[i]!.name),packedRelative='compact-evidence/packed-'+name.slice(6),p=manifest.packs[position++];
+        need(keys(descriptor,['batch','packedRelative','indexSha256','indexBytes','archiveBytes','rawBytes','planSha256','verificationSha256','retirementSha256'])
+          &&descriptor.batch===name&&descriptor.packedRelative===packedRelative&&digest(descriptor.indexSha256)&&integer(descriptor.indexBytes,MAX_INDEX,1)
+          &&integer(descriptor.archiveBytes,MAX_TOTAL,1)&&descriptor.rawBytes===expected.reduce((n,r)=>n+r.byteLength,0)&&integer(descriptor.rawBytes,256*1024**2,1)
+          &&digest(descriptor.planSha256)&&digest(descriptor.verificationSha256)&&digest(descriptor.retirementSha256)
+          &&keys(p,['batch','packedRelative','index','archive','expected','planSha256','verificationSha256','retirementSha256'])
+          &&p.batch===name&&p.packedRelative===packedRelative&&same(p.expected,expected)
+          &&same(p.index,{path:packedRelative+'/evidence-index.json',byteLength:descriptor.indexBytes,sha256:descriptor.indexSha256})
+          &&keys(p.archive,['path','byteLength','sha256'])&&p.archive.path===packedRelative+'/evidence.gzframes'&&p.archive.byteLength===descriptor.archiveBytes&&digest(p.archive.sha256)
+          &&p.planSha256===descriptor.planSha256&&p.verificationSha256===descriptor.verificationSha256&&p.retirementSha256===descriptor.retirementSha256);
+        const vp={schema:'usct.private-compact-html-verify-plan/v1',batch:name,packedRelative,indexSha256:descriptor.indexSha256,expected,
+          archiveBytes:descriptor.archiveBytes,rawBytes:descriptor.rawBytes,candidateOnly:true,releaseAuthority:false};
+        const vr={entries:expected.length,rawBytes:descriptor.rawBytes,archiveBytes:descriptor.archiveBytes,indexSha256:descriptor.indexSha256,releaseAuthority:false};
+        const rt={schema:'usct.private-compact-html-retirement/v1',batch:name,planSha256:descriptor.planSha256,verificationSha256:descriptor.verificationSha256,indexSha256:descriptor.indexSha256,retiredScratchLeaves:expected.length,candidateOnly:true,releaseAuthority:false};
+        for(const [suffix,raw,h] of [['verify-plan',Buffer.from(auditJson(vp)),descriptor.planSha256],['verify-receipt',Buffer.from(JSON.stringify(vr)+'\n'),descriptor.verificationSha256],['retirement',Buffer.from(auditJson(rt)),descriptor.retirementSha256]] as const){
+          const pin={path:name+'-compact-html-'+suffix+'.json',byteLength:raw.length,sha256:h};
+          need(auditSha(raw)===h&&(await evidence(pin,MAX_INDEX)).equals(raw));compactOperational.push(pin);
+        }
+        // The independently verified frame index is metadata counted in
+        // logical budget even though physical archive bytes are separate.
+        compactIndexPins.push({byteLength:descriptor.indexBytes,sha256:descriptor.indexSha256});
+      }
+      need(position===manifest.packs.length);
+    }
     const receiptPayload=needPayload('title-witness-result/receipt.json',h.titleWitnessReceipt.sha256,h.titleWitnessReceipt.byteLength),receiptRaw=await evidence(receiptPayload,MAX_INDEX);
     const receipt:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(receiptRaw));
     const code=Math.max(0,...witnessResultRows.map(r=>r.exitCode===null?0:Number(r.exitCode)));
-    need(keys(receipt,['schema','planSha256','sourceSha256','windows','exitCode','candidateOnly','releaseAuthority'])&&receipt.schema==='usct.private-audit-title-witness-result/v1'
+    const receiptKeys=['schema','planSha256','sourceSha256','windows','exitCode','candidateOnly','releaseAuthority'];
+    need(keys(receipt,compact?[...receiptKeys,'compactProfile','compactWindowsSha256','compactTransportOnly']:receiptKeys)&&receipt.schema===(compact?'usct.private-audit-title-witness-result/v2':'usct.private-audit-title-witness-result/v1')
+      &&(!compact||receipt.compactProfile==='compact-html-window/v1'&&receipt.compactWindowsSha256===auditSha(auditJson(plan.compactWindows))&&receipt.compactTransportOnly===true)
       &&receipt.planSha256===planPayload.sha256&&receipt.sourceSha256===h.sourceSha256&&receipt.exitCode===code&&receipt.candidateOnly===true&&receipt.releaseAuthority===false
       &&Array.isArray(receipt.windows)&&receipt.windows.length===witnessResultRows.length&&receipt.windows.every((r,i)=>keys(r,['name','checks','exitCode','bytes','sha256'])&&Object.entries(witnessResultRows[i]!).every(([k,v])=>r[k]===v))
       &&receiptRaw.length+witnessResultRows.reduce((n,r)=>n+Number(r.bytes),0)<=plan.maxOutputBytes);
     const operationRaw=await evidence({path:'title-witness-operation.json',...h.titleWitnessOperation},MAX_INDEX),op=rawObject(operationRaw,MAX_INDEX);
-    need(keys(op,['schema','planSha256','elapsedMs','exitCode','stdout','stderr','releaseAuthority'])&&op.schema==='usct.private-title-witness-operation/v1'
-      &&op.planSha256===planPayload.sha256&&integer(op.elapsedMs,600000)&&op.exitCode===code&&op.releaseAuthority===false
+    const opKeys=['schema','planSha256','elapsedMs','exitCode','stdout','stderr','releaseAuthority'];
+    need(keys(op,compact?[...opKeys,'compactProfile']:opKeys)&&op.schema===(compact?'usct.private-title-witness-operation/v2':'usct.private-title-witness-operation/v1')
+      &&(!compact||op.compactProfile==='compact-html-window/v1')&&op.planSha256===planPayload.sha256&&integer(op.elapsedMs,600000)&&op.exitCode===code&&op.releaseAuthority===false
       &&same(op.stdout,{bytes:0,sha256:auditSha('')})&&same(op.stderr,{bytes:0,sha256:auditSha('')}));
   }
   const operationalPins=[h.inputMaterializationReceipt,h.titleWitnessOperation].filter((p):p is Pin=>p!==undefined);
-  const operationalPaths=h.titleWitnessProfile?shardedOperationalRoster(inventoryRows,emittedWindows):h.sourceTransportProfile?['input-materialization.json']:[];
+  const baseOperational=h.titleWitnessProfile?shardedOperationalRoster(inventoryRows,emittedWindows):h.sourceTransportProfile?['input-materialization.json']:[];
+  const operationalPaths=compact?[...baseOperational,...compactOperational.map(p=>p.path)].sort():baseOperational;
   need(usedPaths.size===actualTransport.length&&counts.canonical===canon.length&&counts.identityHeld===held.length&&counts.canonical===counts.producerHeld+counts.witnessHeld+counts.witnessPass&&counts.witnessPass===counts.qualified+counts.qualificationHeld);
-  const index:Index={schema:'usct.private-sharded-source-audit/v2',header:h,shards:descriptors,operationalPaths,counts,transportLeaves:actualTransport.length,transportBytes,shardBytes,
+  const index:Index={schema:compact?'usct.private-sharded-source-audit/v3':'usct.private-sharded-source-audit/v2',header:h,shards:descriptors,operationalPaths,counts,transportLeaves:actualTransport.length,transportBytes,shardBytes,
     selectedFragmentQualified:counts.qualified===inventoryRows.length&&h.extraAcceptedPaths===0,operationalFailures:false,candidateOnly:true,publisherAcquisitionVerified:false,dataAccepted:false,buildCompleted:false,deploymentVerified:false,releaseAuthority:false};
-  const raw=Buffer.from(auditJson(index));need(raw.length<=MAX_INDEX&&keys(budget,['bytes','files'])&&integer(budget.bytes,MAX_TOTAL,shardBytes+transportBytes+operationalPins.reduce((n,p)=>n+p.byteLength,0))&&integer(budget.files,MAX_FILES,actualTransport.length+descriptors.length+operationalPaths.length)&&budget.bytes+raw.length<=MAX_TOTAL&&budget.files+1<=MAX_FILES);return raw;
+  const raw=Buffer.from(auditJson(index));need(raw.length<=MAX_INDEX&&keys(budget,['bytes','files'])&&integer(budget.bytes,MAX_TOTAL,shardBytes+transportBytes+operationalPins.reduce((n,p)=>n+p.byteLength,0)+compactOperational.reduce((n,p)=>n+p.byteLength,0)+compactIndexPins.reduce((n,p)=>n+p.byteLength,0))&&integer(budget.files,MAX_FILES,actualTransport.length+descriptors.length+operationalPaths.length+compactIndexPins.length)&&budget.bytes+raw.length<=MAX_TOTAL&&budget.files+1<=MAX_FILES);return raw;
+}
+export async function verifyCompactShardedIndex(raw:Buffer,expectedSha:string,h:CompactShardedHeader,inventoryRows:readonly AuditSourceRecord[],
+  actualTransport:AuditPayload[],read:Read,readLogical:ReadStdout,logicalBudget:RootBudget):Promise<void>{
+  need(digest(expectedSha)&&auditSha(raw)===expectedSha);
+  const index=rawObject(raw,MAX_INDEX);need(index.schema==='usct.private-sharded-source-audit/v3'&&Array.isArray(index.shards));
+  const actual=await composeCompactShardedIndex(h,inventoryRows,index.shards as Descriptor[],actualTransport,read,readLogical,logicalBudget);
+  need(raw.equals(actual));
 }
 export async function verifyShardedIndex(raw:Buffer,expectedSha:string,h:ShardedHeader,inventoryRows:readonly AuditSourceRecord[],
   actualTransport:AuditPayload[],read:Read,readStdout:ReadStdout,budget:RootBudget):Promise<void>{
