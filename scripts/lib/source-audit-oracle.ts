@@ -95,12 +95,12 @@ function witness(value: unknown, check: AuditCheck, sourceSha: string): AuditWit
   return { pass, exitCode: value.exitCode, report };
 }
 
-export async function auditBatchWitnesses(writer: AuditWriter, options: { checks: AuditCheck[]; sourceSha: string; batch: string }) {
+export async function auditBatchWitnesses(writer: AuditWriter, options: { checks: AuditCheck[]; sourceSha: string; batch: string; aggregateEditorial?: boolean }) {
   const manifest = `${options.batch}-checks.json`;
   await writer.write(manifest, auditJson({ schemaVersion: 'usct.fidelity-batch/v1', checks: options.checks.map(check => ({
     id: check.id, section: check.identity, html: check.html, fragment: true })) }));
   const run = await auditCommand('python3', ['-B', helper, '--xml', join(writer.root, 'input.xml'),
-    '--expected-source-sha256', options.sourceSha, '--manifest', join(writer.root, manifest)], { maxBuffer: 32 * 1024 ** 2 });
+    '--expected-source-sha256', options.sourceSha, '--manifest', join(writer.root, manifest), ...(options.aggregateEditorial ? ['--aggregate-editorial'] : [])], { maxBuffer: 32 * 1024 ** 2 });
   await writer.write(`${options.batch}.stdout.json`, run.stdout);
   await writer.write(`${options.batch}.stderr.txt`, run.stderr);
   const value: unknown = JSON.parse(run.stdout.toString('utf8'));

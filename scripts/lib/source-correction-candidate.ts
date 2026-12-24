@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, open, lstat, readdir, readFile, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
+import { XmlToMarkdownAdapter, parseUslmXml, findElements, extractTextFromNodes, generateMarkdownForSection, generateSectionBody, USLM_ELEMENTS, getElementName, type MarkdownFile } from '@civic-source/transformer';
+import { aggregateSignatureBody } from './source-audit-signature.js';
 import { normalizeUscTitle } from '@civic-source/shared';
 import { err, ok, type Result } from '@civic-source/types';
 
@@ -17,7 +18,7 @@ export interface SourceCorrectionOptions {
   releaseLabel: string;
   generatedAt: string;
   outputDirectory: string;
-  purpose?: 'bounded-audit';
+  purpose?: 'bounded-audit' | 'bounded-audit-aggregate-v2';
 }
 
 export type AuditProducerHoldReason = 'owner-not-emitted' | 'owner-ambiguous' | 'unsafe-candidate-path' |
@@ -43,7 +44,7 @@ function sha256(bytes: string | Buffer): string {
 }
 
 function validateOptions(options: SourceCorrectionOptions): void {
-  if (options.purpose !== undefined && options.purpose !== 'bounded-audit') throw new Error('Unknown source-correction purpose');
+  if (options.purpose !== undefined && options.purpose !== 'bounded-audit' && options.purpose !== 'bounded-audit-aggregate-v2') throw new Error('Unknown source-correction purpose');
   if (!/^[0-9a-f]{64}$/.test(options.expectedSha256)) throw new Error('Expected XML SHA-256 is required');
   if (normalizeUscTitle(options.title) !== options.title) throw new Error('A canonical title is required');
   if (!options.sections.length || options.sections.length > 100
@@ -152,7 +153,7 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions): {
 } {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw new Error('DTD and entity declarations are prohibited');
   requireSourceRelease(xml, options.releaseLabel);
-  const bounded = options.purpose === 'bounded-audit';
+  const bounded = options.purpose !== undefined;
   const owners = bounded ? literalAuditOwners(xml, options) : undefined;
   const legacy = bounded ? undefined : new XmlToMarkdownAdapter(options.releaseLabel).transformToFiles(xml);
   if (legacy && !legacy.ok) throw legacy.error;
@@ -171,7 +172,16 @@ function selectedFiles(xml: string, options: SourceCorrectionOptions): {
       if (native.length === 1 && native[0]!.supported) {
         const owner = native[0]!;
         try {
-          matches.push(generateMarkdownForSection(owner.children, options.title, owner.chapter, section, options.releaseLabel));
+          const file = generateMarkdownForSection(owner.children, options.title, owner.chapter, section, options.releaseLabel);
+          if (options.purpose === 'bounded-audit-aggregate-v2') {
+            const body = aggregateSignatureBody(owner.children);
+            if (body !== undefined) {
+              const original = '\n' + generateSectionBody(owner.children) + '\n';
+              if (!file.content.endsWith(original)) throw new Error('Audit candidate body envelope mismatch');
+              file.content = file.content.slice(0, -original.length) + '\n' + body + '\n';
+            }
+          }
+          matches.push(file);
         } catch {
           hold(section, 'owner-not-emitted', 'Selected section was not emitted'); continue;
         }
@@ -238,13 +248,13 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
       dependencyLockSha256: sha256(await readFile(new URL('../../pnpm-lock.yaml', import.meta.url))),
       candidateProducerSha256: sha256(await readFile(fileURLToPath(import.meta.url))),
       files: files.map((file) => ({ path: file.path, sha256: sha256(file.content), ...(file.section === undefined ? {} : { section: file.section }) })),
-      ...(options.purpose === 'bounded-audit' ? { heldSections } : {}),
+      ...(options.purpose !== undefined ? { heldSections } : {}),
     };
     const manifest = `${JSON.stringify(candidate, null, 2)}\n`;
-    if (options.purpose === 'bounded-audit' && Buffer.byteLength(manifest) > 2 * 1024 ** 2) throw new Error('Audit candidate manifest exceeds 2 MiB');
+    if (options.purpose !== undefined && Buffer.byteLength(manifest) > 2 * 1024 ** 2) throw new Error('Audit candidate manifest exceeds 2 MiB');
     const required = files.reduce((sum, file) => sum + Buffer.byteLength(file.content), Buffer.byteLength(manifest));
     const capacity = await statfs(dirname(output), { bigint: true });
-    const reserve = options.purpose === 'bounded-audit' ? 2 * 1024 ** 3 : OUTPUT_RESERVE_BYTES;
+    const reserve = options.purpose !== undefined ? 2 * 1024 ** 3 : OUTPUT_RESERVE_BYTES;
     if (capacity.bavail * capacity.bsize < BigInt(required + reserve)) {
       throw new Error(`Insufficient output capacity including ${reserve / 1024 ** 2} MiB reserve`);
     }
@@ -252,9 +262,9 @@ export async function prepareSourceCorrection(options: SourceCorrectionOptions):
     for (const file of files) {
       const target = join(output, file.path);
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-      await writeCandidate(target, file.content, options.purpose === 'bounded-audit');
+      await writeCandidate(target, file.content, options.purpose !== undefined);
     }
-    await writeCandidate(join(output, 'candidate-manifest.json'), manifest, options.purpose === 'bounded-audit');
+    await writeCandidate(join(output, 'candidate-manifest.json'), manifest, options.purpose !== undefined);
     return ok(candidate);
   } catch (error: unknown) {
     return err(error instanceof Error ? error : new Error(String(error)));

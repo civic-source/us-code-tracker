@@ -59,7 +59,7 @@ async function freshStage(writer: AuditWriter, context: BatchContext, inputs: Re
   const result = await auditCommand(process.execPath, ['--max-old-space-size=2048', '--import', 'tsx', script,
     '--xml', join(writer.root, 'input.xml'), '--sha256', context.source.member.sha256, '--title', context.source.title,
     '--sections', sections.join(','), '--release', context.source.releaseLabel, '--generated-at', context.options.generatedAt,
-    '--output', join(writer.root, `${context.name}-candidate`), '--purpose', 'bounded-audit']);
+    '--output', join(writer.root, `${context.name}-candidate`), '--purpose', context.source.schemaVersion === 'usct.retained-source-inventory/v2' ? 'bounded-audit-aggregate-v2' : 'bounded-audit']);
   await writer.adopt(`${context.name}-candidate`);
   await writer.write(`${context.name}-producer.stdout.txt`, result.stdout);
   await writer.write(`${context.name}-producer.stderr.txt`, result.stderr);
@@ -170,7 +170,7 @@ export async function auditBatch(writer: AuditWriter, context: BatchContext) {
   }
   const checks = rendered.flatMap(item => item.checks);
   const witnesses: Map<string, AuditWitness> = checks.length ? await auditBatchWitnesses(writer, { checks,
-    sourceSha: context.source.member.sha256, batch: context.name }) : new Map();
+    sourceSha: context.source.member.sha256, batch: context.name, aggregateEditorial: context.source.schemaVersion === 'usct.retained-source-inventory/v2' }) : new Map();
   const records = rendered.map(({ record }) => {
     const current = witnesses.get(`${record.section}-candidate`)!;
     const stored = witnesses.get(`${record.section}-stored`);
