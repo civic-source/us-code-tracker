@@ -1,0 +1,57 @@
+{
+  "schema": "usct.private-hosted-title-audit-policy/v1",
+  "scope": "t7-proposed",
+  "actualRunAuthorized": false,
+  "candidateOnly": true,
+  "releaseAuthority": false,
+  "reviewedCommit": null,
+  "reviewedRecipeSha256": null,
+  "reviewedNodeVersion": null,
+  "reviewedPythonVersion": null,
+  "reviewedUnicodeVersion": null,
+  "reviewedHostedSeedReceiptSha256": null,
+  "externalScopeReviewSha256": null,
+  "edition": "PL 119-162not155",
+  "listing": {
+    "url": "https://uscode.house.gov/download.html",
+    "bytes": 42898,
+    "sha256": "6cc6d80c59e37e2dc063f063a4021d7c497ace71fe99659cee57876767480145"
+  },
+  "archive": {
+    "url": "https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip",
+    "bytes": 108778152,
+    "sha256": "8f51ac316a793c2a532ade2bbd9895cbe85e3fee2c53154c0000cac516ffa91a",
+    "entries": 58
+  },
+  "member": {
+    "title": "7",
+    "name": "usc07.xml",
+    "bytes": 28769323,
+    "crc32": "e2bf3ac4",
+    "sha256": "ee82739d32fa613b0702c9a4e60e4b577448fe7d2972726d3bfb276d5416c57e"
+  },
+  "accepted": {
+    "repository": "civic-source/us-code",
+    "ref": "7297bf86fe00c0f850e1da9df5af5a03383fea70",
+    "tree": "62bd969eefa501b0bb324f37e23e284603488ff8",
+    "pathCount": 2837,
+    "pathsSha256": "91ccf33498619a77be4b0bc057103b2926f66603444da2c6912c5f65494ac04e"
+  },
+  "prior": {
+    "ledgerSha256": "a125774a82c0d6f8803c99efdbcf386d5e73c07e9f8aebbaf5f6f69443563306",
+    "expectedDigestRosterSha256": "c4c9103980d0d9089d3e270d7dda93d823d5695e4fa827f65d94a1dc0c3f3155",
+    "legacyMixedAttemptSha256": "8b01a54d665f1068a431230fb861b20a9c90de5b8a6add1f3a9158b21f92bcda",
+    "legacyMixedBundleSha256": "d4e256e454fafeb0da9be4b9cedbb3306351fa6ba348c86b8665a66398335db8",
+    "historyReviewed": false
+  },
+  "limits": {
+    "archiveBytes": 134217728,
+    "memberBytes": 134217728,
+    "wallSeconds": 240,
+    "sampledRssKiB": 1310720,
+    "reserveBytes": 2147483648,
+    "startFreeBytes": 2684354560,
+    "stdoutBytes": 2097152,
+    "stderrBytes": 4096
+  }
+}
