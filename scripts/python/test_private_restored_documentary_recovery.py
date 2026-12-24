@@ -58,10 +58,34 @@ def repin(r,inputs,k,value):
     inputs[k]=wire(value);r['pins'][k]=digest(inputs[k])
 
 
+def distinct_fixture():
+    r,x=fixture(False)
+    # Exact prior method and partial executable identities are attested by
+    # the separately pinned historical observation, not inferred from prose.
+    old=dict(actorSha256=H('c'),pilotSha256=H('d'),launcherSha256=H('e'),archiveReaderSha256=None,
+             resultPath='/invented/actual.json',resultSha256=H('1'),bundlePath='/invented/bundle.json',bundleSha256=H('2'),
+             manifestPath='/invented/manifest.json',manifestSha256=H('3'),scopePlanSha256=H('4'))
+    r['priorRecipeState']='documented-mixed-method'
+    obs=json.loads(x['observation']);obs.update(priorRecipeState=r['priorRecipeState'],
+        documentedMethod='mixed-acquisition-roster-v1',oldExecutableEvidence=old)
+    repin(r,x,'observation',obs)
+    q=json.loads(x['recovery']);q['observationSha256']=r['pins']['observation'];repin(r,x,'recovery',q)
+    x['methodReviewDocument']=b'Invented independent source-code scope review';r['pins']['methodReviewDocument']=digest(x['methodReviewDocument'])
+    method=dict(schema='usct.private-restored-documentary-distinct-method/v1',source=r['source'],
+        observationSha256=r['pins']['observation'],recoverySha256=r['pins']['recovery'],
+        oldMethod='mixed-acquisition-roster-v1',newMethod='independent-digest-only-v1',oldExecutableEvidence=old,
+        newScope=dict(purpose='digest-only',parserInvoked=False,rosterProduced=False,censusOutput=False,reviewOnly=True),
+        newRecipeSha256=r['newRecipeSha256'],reviewDocumentPath='/invented/new-method-review.md',
+        reviewDocumentSha256=r['pins']['methodReviewDocument'],independentReviewSha256=r['independentReviewSha256'])
+    repin(r,x,'methodEvidence',method)
+    return r,x
+
+
 class DocumentaryTest(unittest.TestCase):
     def test_distinct_actual_recipe_known_review_only(self):
         r,inputs=fixture();out=go(r,inputs)
         self.assertEqual(out['state'],'documentary-review-only')
+        self.assertNotIn('distinctMethodEvidenceSha256',out)
         self.assertIsNotNone(out['replacementKey']);self.assertIsNone(out['oldClaimSha256'])
         self.assertIsNone(out['oldTerminalSha256'])
         self.assertFalse(out['executionAuthorized']);self.assertFalse(out['claimIssued'])
@@ -83,9 +107,48 @@ class DocumentaryTest(unittest.TestCase):
         repin(r,inputs,'newRecipe',recipe);r['newRecipeSha256']=r['pins']['newRecipe']
         self.assertNotEqual(out['replacementKey'],go(r,inputs)['replacementKey'])
 
+    def test_distinct_documented_method_unknown_old_archive_reader(self):
+        r,x=distinct_fixture();out=go(r,x)
+        self.assertEqual(out['state'],'documentary-distinct-method-review-only')
+        self.assertIsNone(out['oldClaimSha256']);self.assertIsNone(out['oldTerminalSha256'])
+        self.assertIsNone(out['priorRecipeSha256']);self.assertFalse(out['executionAuthorized'])
+        self.assertIsNotNone(out['replacementKey'])
+        known,old=fixture(True)
+        self.assertEqual(out['replacementKey'],go(known,old)['replacementKey'])
+        recipe=json.loads(x['newRecipe']);recipe['registrySha256']=H('0')
+        repin(r,x,'newRecipe',recipe);r['newRecipeSha256']=r['pins']['newRecipe']
+        m=json.loads(x['methodEvidence']);m['newRecipeSha256']=r['newRecipeSha256'];repin(r,x,'methodEvidence',m)
+        self.assertEqual(out['replacementKey'],go(r,x)['replacementKey'])
+
+    def test_distinct_method_rejects_relabel_and_unbound_old_evidence(self):
+        for field,value in [('oldMethod','other'),('newMethod','mixed-acquisition-roster-v1'),
+                            ('newRecipeSha256',H('0')),('newScope',dict(purpose='digest-only',parserInvoked=0,
+                                  rosterProduced=False,censusOutput=False,reviewOnly=True))]:
+            r,x=distinct_fixture();m=json.loads(x['methodEvidence']);m[field]=value;repin(r,x,'methodEvidence',m)
+            with self.assertRaises(ValueError):go(r,x)
+        for k in ('actorSha256','manifestSha256','pilotSha256','scopePlanSha256','archiveReaderSha256'):
+            r,x=distinct_fixture();m=json.loads(x['methodEvidence']);m['oldExecutableEvidence'][k]=H('0')
+            repin(r,x,'methodEvidence',m)
+            with self.assertRaises(ValueError):go(r,x)
+        r,x=distinct_fixture();del x['methodReviewDocument']
+        with self.assertRaises(ValueError):go(r,x)
+        r,x=distinct_fixture();recipe=json.loads(x['newRecipe']);recipe['runnerSha256']=H('c')
+        repin(r,x,'newRecipe',recipe);r['newRecipeSha256']=r['pins']['newRecipe']
+        m=json.loads(x['methodEvidence']);m['newRecipeSha256']=r['newRecipeSha256'];repin(r,x,'methodEvidence',m)
+        with self.assertRaises(ValueError):go(r,x)
+
+    def test_distinct_method_current_stop_holds(self):
+        r,x=distinct_fixture();q=json.loads(x['restriction']);q['stopMembers'].append('usc02.xml');q['stopMembers'].sort()
+        repin(r,x,'restriction',q);p=json.loads(x['policy']);p['stopMembers']=q['stopMembers']
+        p['restrictionSha256']=r['pins']['restriction'];repin(r,x,'policy',p)
+        z=json.loads(x['recovery']);z['currentRestrictionSha256']=r['pins']['restriction'];repin(r,x,'recovery',z)
+        m=json.loads(x['methodEvidence']);m['recoverySha256']=r['pins']['recovery'];repin(r,x,'methodEvidence',m)
+        with self.assertRaises(ValueError):go(r,x)
+
     def test_unknown_old_recipe_explicitly_held(self):
         r,inputs=fixture(False);out=go(r,inputs)
         self.assertEqual(out['state'],'held-unknown-prior-recipe');self.assertIsNone(out['replacementKey'])
+        self.assertNotIn('distinctMethodEvidenceSha256',out)
         inputs['priorRecipe']=inputs['newRecipe'];r['pins']['priorRecipe']=digest(inputs['priorRecipe'])
         with self.assertRaises(ValueError):go(r,inputs)
     def test_repeated_and_registry_only_recipe_hold(self):
