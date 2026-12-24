@@ -84,8 +84,12 @@ type AuditPhase = 'accepted-git' | 'stage' | 'candidate-read' | 'candidate-hash'
 type AuditPhaseScope = { section: string; lane: 'candidate' | 'stored' };
 interface AuditPhaseRow { phase: AuditPhase; section: string | null; lane: 'candidate' | 'stored' | null;
   elapsedMs: number; inputBytes: number | null; outputBytes: number | null }
+interface AuditGitWindowRow { phase:'accepted-git-window';section:null;lane:null;elapsedMs:number;inputBytes:null;outputBytes:number;
+  records:number;presentRecords:number;gitInvocations:number }
+interface AuditGitWindowObservation {readonly gitInvocations:number;readonly records:number;readonly blobBytes:number;readonly elapsedNs:bigint}
 export interface AuditPhaseMetrics {
   mark(phase: AuditPhase, started: number, scope?: AuditPhaseScope, inputBytes?: number, outputBytes?: number): void;
+  markAcceptedGitWindow(observation:AuditGitWindowObservation,presentRecords:number):void;
   write(writer: AuditWriter, completed: boolean): Promise<void>;
 }
 export const auditClock = (): number => performance.now();
@@ -120,22 +124,32 @@ function phaseShape(phase: AuditPhase, scope: AuditPhaseScope | undefined, input
  * Quota/IO failure on an otherwise successful batch is an operational hold.
  * Timing bytes never participate in canonical transport.
  */
-export function auditPhaseMetrics(batch: string): AuditPhaseMetrics {
-  if (!/^batch-\d{4}$/.test(batch)) throw new Error('Invalid audit metrics batch');
-  const rows: AuditPhaseRow[] = [];
+export function auditPhaseMetrics(batch: string,acceptedGitBatch?:true): AuditPhaseMetrics {
+  if (!/^batch-\d{4}$/.test(batch) || (acceptedGitBatch!==undefined&&acceptedGitBatch!==true)) throw new Error('Invalid audit metrics batch');
+  const rows: (AuditPhaseRow|AuditGitWindowRow)[] = [];
   return {
     mark(phase, started, scope, inputBytes, outputBytes) {
       if (rows.length >= 1300 || typeof started !== 'number' || !Number.isFinite(started) || started < 0 ||
-          !phaseShape(phase, scope, inputBytes, outputBytes)) throw new Error('Audit phase metrics bound exceeded');
+          (acceptedGitBatch&&phase==='accepted-git') || !phaseShape(phase, scope, inputBytes, outputBytes)) throw new Error('Audit phase metrics bound exceeded');
       const elapsedMs = Math.round((auditClock() - started) * 1000) / 1000;
       if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new Error('Audit phase metrics bound exceeded');
       rows.push({ phase, section: scope?.section ?? null, lane: scope?.lane ?? null, elapsedMs,
         inputBytes: inputBytes ?? null, outputBytes: outputBytes ?? null });
     },
+    markAcceptedGitWindow(observation,presentRecords){
+      const {gitInvocations,records,blobBytes,elapsedNs}=observation;
+      if(!acceptedGitBatch||rows.length!==0||!Number.isSafeInteger(records)||records<1||records>100||
+         !boundedWidth(presentRecords,records)||gitInvocations!==2+Math.ceil(presentRecords/8)||
+         !boundedWidth(blobBytes,presentRecords*MAX_MARKDOWN)||typeof elapsedNs!=='bigint'||elapsedNs<0n||elapsedNs>1800000000000n)
+        throw new Error('Audit accepted Git window metrics bound exceeded');
+      const elapsedMs=Math.round(Number(elapsedNs)/1000)/1000;
+      rows.push({phase:'accepted-git-window',section:null,lane:null,elapsedMs,inputBytes:null,outputBytes:blobBytes,
+        records,presentRecords,gitInvocations});
+    },
     async write(writer, completed) {
-      if (typeof completed !== 'boolean') throw new Error('Invalid audit metrics completion');
-      const value = auditJson({ schema: 'usct.private-source-audit-phase-metrics/v1', batch, completed,
-        rows, releaseAuthority: false });
+      if (typeof completed !== 'boolean'||(acceptedGitBatch&&completed&&rows[0]?.phase!=='accepted-git-window')) throw new Error('Invalid audit metrics completion');
+      const value = auditJson({ schema: acceptedGitBatch?'usct.private-source-audit-phase-metrics/v2':'usct.private-source-audit-phase-metrics/v1', batch, completed,
+        ...(acceptedGitBatch?{acceptedGitReadProfile:'git-object-batch/v1'}:{}),rows, releaseAuthority: false });
       if (Buffer.byteLength(value) > 512 * 1024) throw new Error('Audit phase metrics byte cap');
       await writer.write(`${batch}-phase-metrics.json`, value);
     },

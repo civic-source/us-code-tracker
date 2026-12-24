@@ -189,7 +189,7 @@ it('admits bounded 4- and 12-row HNR bodies with exact ordered three-cell semant
   }
 },60_000);
 
-it('admits only an exact two-column, one-body-row invented HNR profile with independent DOM proof', async()=>{
+it.each(['c2,L2,tp7,s10,xls80,xs80','c2,L1,tp7,s10,xs94,tp7,s10,xs94'])('admits only exact reviewed two-column token %s, one-body-row invented HNR with independent DOM proof', async(layoutToken)=>{
   // Literal authored profile, not an assertion that any publisher title uses this layout.
   const firstColgroup='<colgroup><col style="min-width:38pt;"/><col style="width:84pt; max-width:84pt;"/><col style="width:84pt; max-width:84pt;"/></colgroup>';
   const lastHeader='<th><p>Third</p></th>';
@@ -198,7 +198,7 @@ it('admits only an exact two-column, one-body-row invented HNR profile with inde
   expect(start).toBeGreaterThan(0);
   const twoColgroup='<colgroup><col style="min-width:38pt;"/><col style="width:84pt; max-width:84pt;"/></colgroup>';
   const two= (xml.slice(0,start)+xml.slice(end))
-    .replace('c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80','c2,L2,tp7,s10,xls80,xs80')
+    .replace('c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80',layoutToken)
     .replace(firstColgroup,twoColgroup).replace('colspan="3"','colspan="2"')
     .replace(lastHeader,'').replace('<td/>','');
   expect(two).not.toBe(xml);
@@ -207,6 +207,14 @@ it('admits only an exact two-column, one-body-row invented HNR profile with inde
   expect(plan.tables).toHaveLength(1);
   const candidate=generateReviewedNotesTableBody(parsedOwner(two),plan);
   const html=await renderReviewedNotesTables(candidate,plan);
+  // Publisher layout annotation is not emitted; only native, independently
+  // pinned model geometry/semantics determine the rendered table.
+  const previous=two.replace(layoutToken,'c2,L2,tp7,s10,xls80,xs80');
+  const previousPlan=independent(undefined,'-ISB',previous) as NotesTablePlan;
+  expect(plan).toEqual(previousPlan);
+  expect(candidate).toEqual(generateReviewedNotesTableBody(parsedOwner(previous),previousPlan));
+  expect(html).toBe(await renderReviewedNotesTables(generateReviewedNotesTableBody(parsedOwner(previous),previousPlan),previousPlan));
+  expect(html).not.toContain(layoutToken);
   expect(html).toContain('<th colspan="2">');
   expect(html).not.toContain(lastHeader);
   expect(html).toContain('data-source-locator-sha256="'+createHash('sha256').update('/us/stat/1/2').digest('hex')+'"');
@@ -233,8 +241,11 @@ it('admits only an exact two-column, one-body-row invented HNR profile with inde
     two.replace('<th><p>Second</p></th>','<th><p>Second</p></th>'+lastHeader),
     two.replace('</tbody>',body+'</tbody>'),
     two.replace('</tbody>','<tr><td/><td/><td/></tr></tbody>'),
-    two.replace('c2,L2,tp7,s10,xls80,xs80','c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80'),
-    two.replace('c2,L2,tp7,s10,xls80,xs80','c2,L2,tp7,s10,xls64,xs90'),
+    two.replace(layoutToken,'c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80'),
+    two.replace(layoutToken,'c2,L2,tp7,s10,xls64,xs90'),
+    two.replace(layoutToken,'c2,L1,tp7,s10,xs95,tp7,s10,xs94'),
+    two.replace(layoutToken,layoutToken+'; -uslm-lc:'+layoutToken),
+    two.replace(layoutToken,layoutToken+'; position:absolute'),
     two.replace('</notes>',xml.slice(start,end)+'</notes>'),
   ]){
     expect(bad).not.toBe(two);

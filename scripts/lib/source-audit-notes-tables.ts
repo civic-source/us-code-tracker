@@ -14,11 +14,13 @@ const id = /^id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ws = /^[\t\r\n ]*$/;
 const markerPrefix = 'CIVIC-NOTES-TABLE-';
 const twoColumnLayout='c2,L2,tp7,s10,xls80,xs80';
-const layouts = new Set([
-  twoColumnLayout,
-  'c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80',
-  'c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90',
-  'c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75',
+// Exact inert publisher layout token -> required native column count.
+const layoutColumns = new Map<string,2|3>([
+  [twoColumnLayout,2],
+  ['c2,L1,tp7,s10,xs94,tp7,s10,xs94',2],
+  ['c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80',3],
+  ['c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90',3],
+  ['c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75',3],
 ]);
 const allowed: Record<string,string[]> = {
   table:['class','id','style','width'], colgroup:[], col:['style'], thead:[], tbody:['style'],
@@ -46,7 +48,7 @@ function css(tag:string, raw:string|undefined): Map<string,string> {
     const [k,v,...rest]=token.trim().split(':').map(s=>s.trim());
     need(k && v && !rest.length && cssKeys[tag]?.includes(k) && !values.has(k));
     const good = k==='border-collapse' ? v==='collapse' : k.startsWith('border-') ? v==='1px solid black'
-      : k==='-uslm-lc' ? (tag==='table'?layouts.has(v):['I95','I01','I22','h1'].includes(v))
+      : k==='-uslm-lc' ? (tag==='table'?layoutColumns.has(v):['I95','I01','I22','h1'].includes(v))
       : k==='text-align' ? ['left','right','center'].includes(v) : k==='vertical-align' ? ['top','middle'].includes(v)
       : k==='text-indent' ? v==='-1em' : k==='font-variant' ? v==='small-caps'
       : k.startsWith('margin-') ? v==='0em' : k.startsWith('padding-') ? v==='1em'||pt.test(v) : pt.test(v);
@@ -83,7 +85,7 @@ function model(raw:unknown,tag:string,state:{nodes:number;bytes:number},depth=0,
   state.bytes+=Buffer.byteLength(JSON.stringify(a));need(state.bytes<=32*1024);
   if(tag==='table'){
     need(exact(a,['class','id','style','width'])&&a.class==='HNR'&&id.test(a.id!)&&a.width==='50%'&&style.has('-uslm-lc')&&roles.join()==='colgroup,thead,tbody');
-    columns=style.get('-uslm-lc')===twoColumnLayout?2:3;
+    columns=layoutColumns.get(style.get('-uslm-lc')!)!;
   }
   else if(tag==='colgroup')need(roles.length===columns&&roles.every(r=>r==='col'));
   else if(tag==='col')need(!roles.length);
@@ -170,7 +172,7 @@ export function generateReviewedNotesTableBody(owner:Element, plan:NotesTablePla
       roleRoster(note.children)[0]==='table'&&roleRoster(note.children).slice(1).every(r=>r==='p')&&layout(note.children));
     const raw=at(note.children,0);
     need(element(raw,'table').attrs['@_id']===scope.tableId);
-    const twoColumn=css('table',element(raw,'table').attrs['@_style'] as string|undefined).get('-uslm-lc')===twoColumnLayout;
+    const twoColumn=layoutColumns.get(css('table',element(raw,'table').attrs['@_style'] as string|undefined).get('-uslm-lc')??'')===2;
     need(!twoColumn||plan.tables.length===1);
     const node=model(raw,'table',{nodes:0,bytes:0});
     need('tag' in node);

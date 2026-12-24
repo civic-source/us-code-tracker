@@ -14,12 +14,15 @@ ID=re.compile(r"id[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PT=re.compile(r"(?:[0-9]{1,3})(?:\.[0-9]{1,3})?pt")
 LOC=re.compile(r"/us/(?:act|stat|pl|usc)(?:/[A-Za-z0-9][A-Za-z0-9-]*){1,10}")
 TWO_COLUMN_LAYOUT="c2,L2,tp7,s10,xls80,xs80"
-LAYOUTS={
- TWO_COLUMN_LAYOUT,
- "c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80",
- "c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90",
- "c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75",
+# Exact inert publisher layout token -> required native column count.
+LAYOUT_COLUMNS={
+ TWO_COLUMN_LAYOUT:2,
+ "c2,L1,tp7,s10,xs94,tp7,s10,xs94":2,
+ "c3,L2,tp7,s10,xls80,xs80,tp7,s10,xls80,xs80":3,
+ "c3,L2,tp7,s10,xls64,xs90,tp7,s10,xls64,xs90":3,
+ "c3,L2,tp7,p6,7/8,xs42,r42,r75,tp7,p6,7/8,xs42,r42,r75":3,
 }
+LAYOUTS=set(LAYOUT_COLUMNS)
 ALLOWED={
  "table":{"class","id","style","width"},"colgroup":set(),"col":{"style"},"thead":set(),"tbody":{"style"},
  "tr":{"class","style"},"th":{"colspan","style"},"td":{"style"},"p":{"class","style"},
@@ -99,7 +102,7 @@ def html_model(element,depth=0,budget=None,columns=3):
         need(set(element.attrib)=={"class","id","style","width"} and element.get("class")=="HNR"
              and ID.fullmatch(element.get("id","")) and element.get("width")=="50%"
              and "-uslm-lc" in style and roles==[X+"colgroup",X+"thead",X+"tbody"])
-        columns=2 if style["-uslm-lc"]==TWO_COLUMN_LAYOUT else 3
+        columns=LAYOUT_COLUMNS[style["-uslm-lc"]]
     elif tag=="colgroup":need(roles==[X+"col"]*columns)
     elif tag=="col":need(not roles)
     elif tag=="thead":
@@ -184,7 +187,7 @@ def source_models(document,section,aliases=None):
         identity_targets.update((wid.casefold(),nid.casefold(),tid.casefold()))
         path=[list(section).index(wrapper),list(wrapper).index(note),0]
         need(all(0<=i<=511 for i in path))
-        need(css(table,"table").get("-uslm-lc")!=TWO_COLUMN_LAYOUT or len(tables)==1)
+        need(LAYOUT_COLUMNS.get(css(table,"table").get("-uslm-lc"))!=2 or len(tables)==1)
         model=html_model(table);model["attrs"]={"data-editorial-note":nid,"data-source-table":tid}
         found.append((table,{"wrapperId":wid,"noteId":nid,"tableId":tid,"path":path,"modelSha256":sha(wire(model))},model))
     need(len({item[1]["tableId"] for item in found})==len(found))

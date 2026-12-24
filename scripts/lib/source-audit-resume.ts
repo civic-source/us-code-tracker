@@ -93,6 +93,12 @@ export async function loadAuditResume(options: { directory?: string; sha256?: st
   if (!object(report) || report.schemaVersion !== 'usct.source-correction-audit/v1' || !Array.isArray(report.transport)) {
     throw new Error('Unsupported resume audit manifest');
   }
+  // The opt-in Git window profile is cold-only in both directions. A normal
+  // resume cannot import its records even if a recipe/staging pin is rewrapped.
+  if ((object(report.recipe)&&Object.hasOwn(report.recipe,'acceptedGitReadProfile')) ||
+      (object(report.scope)&&Object.hasOwn(report.scope,'acceptedGitReadProfile'))) {
+    throw new Error('Accepted Git batch report is not resumable');
+  }
   const actual = await auditTransport(root);
   if (JSON.stringify(actual) !== JSON.stringify(report.transport)) throw new Error('Resume transport is missing, corrupt or has unexpected payloads');
   return { ...empty, candidates: resumeCandidates(root, report) };

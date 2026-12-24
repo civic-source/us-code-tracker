@@ -21,10 +21,32 @@ interface RecordInput { sourceRecord: AuditSourceRecord; old: Buffer | null; sta
 
 async function recordInputs(context: BatchContext, metrics: AuditPhaseMetrics): Promise<RecordInput[]> {
   const result = [];
-  for (const sourceRecord of context.records) {
-    const gitAt = auditClock();
-    const old = await acceptedAuditBytes(context.options.dataRepository, context.options.acceptedRef, sourceRecord.path!);
-    metrics.mark('accepted-git', gitAt, { section: sourceRecord.section!, lane: 'stored' }, undefined, old?.length);
+  // Keep one existing window only. The old path (including missing semantics
+  // and per-owner timings) is unchanged unless explicitly selected.
+  let pooled: (Buffer|null)[] | undefined;
+  if(context.options.acceptedGitBatch){
+    const {acceptedAuditBatch}=await import('./source-audit-accepted-batch.js');
+    const batch=await acceptedAuditBatch(context.options.dataRepository,context.options.acceptedRef,context.records.map(r=>r.path!));
+    if(batch.bytes.length!==context.records.length)throw new Error('Accepted Git batch width differs from owner window');
+    const accepted=new Set(context.acceptedPaths);
+    for(const [i,row] of context.records.entries()){
+      const value=batch.bytes[i];
+      if(value===undefined||(value!==null)!==accepted.has(row.path!))throw new Error('Accepted Git batch differs from immutable path inventory');
+    }
+    pooled=batch.bytes;
+    metrics.markAcceptedGitWindow(batch.observation,pooled.filter(b=>b!==null).length);
+  }
+  for (const [index,sourceRecord] of context.records.entries()) {
+    let old:Buffer|null;
+    if(pooled){
+      const value=pooled[index];
+      if(value===undefined)throw new Error('Accepted Git batch result absent');
+      old=value; // null is a verified missing path, never a fallback read.
+    }else{
+      const gitAt = auditClock();
+      old = await acceptedAuditBytes(context.options.dataRepository, context.options.acceptedRef, sourceRecord.path!);
+      metrics.mark('accepted-git', gitAt, { section: sourceRecord.section!, lane: 'stored' }, undefined, old?.length);
+    }
     const stagingKey = auditStagingKey({ source: context.source, recipe: context.recipe,
       generatedAt: context.options.generatedAt, record: sourceRecord, acceptedBytes: old });
     const previous = context.resume.candidates.get(sourceRecord.identifier!);
@@ -272,7 +294,7 @@ async function runAuditBatch(writer: AuditWriter, context: BatchContext, metrics
 
 /** Preserve completed or finite failed batch timing separately from canonical evidence. */
 export async function auditBatch(writer: AuditWriter, context: BatchContext) {
-  const metrics = auditPhaseMetrics(context.name);
+  const metrics = auditPhaseMetrics(context.name,context.options.acceptedGitBatch);
   let result: Awaited<ReturnType<typeof runAuditBatch>>;
   try {
     result = await runAuditBatch(writer, context, metrics);
