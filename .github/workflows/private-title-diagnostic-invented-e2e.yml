@@ -1,0 +1,63 @@
+name: Private title diagnostic invented end-to-end
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/private-title-diagnostic-invented-e2e.yml'
+      - 'scripts/python/private_hosted_invented_ci_gate.py'
+      - 'scripts/python/test_private_hosted_invented_ci_gate.py'
+      - 'scripts/python/private_hosted_title_audit_policy.json'
+      - 'scripts/python/private_hosted_title_audit_seed.py'
+      - 'scripts/python/private_hosted_title_audit_runner.py'
+      - 'scripts/python/private_hosted_title_custody.py'
+      - 'scripts/python/test_private_hosted_title_audit_runner.py'
+      - 'scripts/lib/source-audit-hosted-readback.ts'
+      - 'scripts/verify-hosted-title-audit.ts'
+      - 'scripts/__tests__/source-audit-hosted-readback.test.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-title-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  invented:
+    if: >-
+      github.repository == 'civic-source/us-code-tracker' &&
+      github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      TSX_DISABLE_CACHE: '1'
+      SELECTED_SCOPE: invented
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Verify fixed invented event, policy and checkout
+        run: python3 -B scripts/python/private_hosted_invented_ci_gate.py
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+      - name: Build frozen source-only dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter '!@civic-source/web' build
+      - name: Run invented archive, accepted Git and independent sharded readback
+        run: |
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          python3 -B scripts/python/private_hosted_title_audit_runner.py --invented
