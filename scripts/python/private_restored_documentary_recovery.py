@@ -6,6 +6,8 @@ An unknown previous recipe remains held unless the independent review proves a
 distinct documented method. Never reconstruct a missing old claim.
 """
 import re
+import calendar
+from datetime import datetime
 import stat
 from fresh_member_measurement import approved
 from private_restored_member_registry import wire,digest,hexpin,parse,need,member_key
@@ -43,6 +45,43 @@ def recipe(raw,pin):
     exact(r,RECIPE_FIELDS)
     need(r['schema']==RECIPE and all(hexpin(r[k]) for k in RECIPE_FIELDS-{'schema'}))
     return r
+
+
+def checkpoint_observed_before(obs,document,evidence,generation):
+    """Return end of attested UTC checkpoint minute, not an event timestamp."""
+    cp=obs['observedAt']
+    exact(cp,{'precision','utcMinute','recordLine','recordSha256'})
+    minute=cp['utcMinute']
+    need(cp['precision']=='documented-checkpoint-utc-minute' and type(minute) is str and
+         re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z',minute) is not None and
+         type(cp['recordLine']) is int and 1<cp['recordLine']<=4096 and hexpin(cp['recordSha256']))
+    try:
+        dt=datetime.strptime(minute,'%Y-%m-%dT%H:%MZ')
+        # This narrow checkpoint form is for recent recovery-generation notes
+        # whose header does not carry a year. Bind year/date to frozen inventory.
+        gm=re.fullmatch(r'fresh-([0-9]{4}-[0-9]{2}-[0-9]{2})-recovery',generation)
+        need(gm is not None)
+        gd=datetime.strptime(gm[1],'%Y-%m-%d')
+        need(0<=(gd.date()-dt.date()).days<=31)
+        lines=document.split(b'\n')
+        record=lines[cp['recordLine']-1]
+    except (ValueError,IndexError):
+        need(False)
+    month=('jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec')[dt.month-1]
+    name=f'civic-source-latest-admission-next-{month}{dt.day:02d}-{dt.hour:02d}{dt.minute:02d}.md'
+    head=f'ACTIVE {month.title()}{dt.day:02d} {dt.hour:02d}:{dt.minute:02d} UTC.'.encode('ascii')
+    need(obs['documentPath']==f'/agent_notes/{name}' and lines[0].startswith(head) and
+         digest(record)==cp['recordSha256'] and 0<len(record)<=16384 and
+         type(evidence['manifestBytes']) is int and 0<evidence['manifestBytes']<=8192 and
+         evidence['manifestPath'] is None)
+    # Bind the claimed unavailable manifest and both old result pins to a
+    # literal contemporaneous record. No nonexistent pathname is synthesized.
+    width=str(evidence['manifestBytes']).encode('ascii')
+    manifest=evidence['manifestSha256'].encode('ascii')
+    need(re.search(rb'\b[Mm]anifests?'+width+rb'\s+(?:SHA\s*)?'+manifest+rb'\b',record) is not None and
+         all(re.search(rb'(?<![0-9a-f])'+evidence[k].encode('ascii')+rb'(?![0-9a-f])',record) is not None
+             for k in ('resultSha256','bundleSha256')))
+    return (calendar.timegm(dt.utctimetuple())+60)*10**9
 
 
 def documentary_recovery(*,review_raw,review_sha256,inputs):
@@ -95,11 +134,12 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
          type(st) is list and len(st)==8 and all(type(v) is int and v>=0 for v in st) and
          stat.S_ISREG(st[2]) and st[3]==1 and st[5]==custody['archiveBytes'])
     obs=data['observation']
-    exact(obs,{'schema','source','documentPath','documentSha256','observedAtUnixNs','recordKind','rawLineage',
-               'priorRecipeState','priorRecipeSha256'}|({'documentedMethod','oldExecutableEvidence'} if distinct else set()))
-    need(obs['schema']==OBSERVATION and wire(obs['source'])==wire(s) and
+    checkpoint=distinct and obs.get('schema')=='usct.private-restored-documentary-observation/v2'
+    exact(obs,{'schema','source','documentPath','documentSha256','recordKind','rawLineage',
+               'priorRecipeState','priorRecipeSha256'}|({'observedAt'} if checkpoint else {'observedAtUnixNs'})|({'documentedMethod','oldExecutableEvidence'} if distinct else set()))
+    need((checkpoint or obs['schema']==OBSERVATION) and wire(obs['source'])==wire(s) and
          documentary_path(obs['documentPath']) and obs['documentSha256']==r['pins']['oldDocument'] and
-         type(obs['observedAtUnixNs']) is int and obs['observedAtUnixNs']>0 and
+         (checkpoint or type(obs['observedAtUnixNs']) is int and obs['observedAtUnixNs']>0) and
          obs['recordKind']=='prior-member-observation' and obs['rawLineage']=='unavailable' and
          obs['priorRecipeState']==r['priorRecipeState'] and obs['priorRecipeSha256']==r['priorRecipeSha256'])
     recovery=data['recovery']
@@ -112,7 +152,7 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
          recovery['currentRestrictionSha256']==r['pins']['restriction'] and
          documentary_path(recovery['documentPath']) and recovery['documentSha256']==r['pins']['recoveryDocument'] and
          recovery['documentSha256']!=obs['documentSha256'] and
-         type(recovery['checkedAtUnixNs']) is int and recovery['checkedAtUnixNs']>obs['observedAtUnixNs'] and
+         type(recovery['checkedAtUnixNs']) is int and (checkpoint or recovery['checkedAtUnixNs']>obs['observedAtUnixNs']) and
          recovery['result']=='raw-lineage-unavailable-after-review' and recovery['oldActorStatus']=='independently-reviewed-not-active' and
          recovery['sourceMismatchStatus']=='no-known-source-mismatch' and
          recovery['independentReviewSha256']==r['independentReviewSha256'])
@@ -149,15 +189,17 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
              method['independentReviewSha256']==r['independentReviewSha256'])
         evidence=method['oldExecutableEvidence']
         exact(evidence,{'actorSha256','pilotSha256','launcherSha256','archiveReaderSha256',
-                        'resultPath','resultSha256','bundlePath','bundleSha256','manifestPath','manifestSha256','scopePlanSha256'})
+                        'resultPath','resultSha256','bundlePath','bundleSha256','manifestPath','manifestSha256','scopePlanSha256'}|({'manifestBytes'} if checkpoint else set()))
         need(wire(evidence)==wire(obs['oldExecutableEvidence']) and
              all(hexpin(evidence[k]) for k in ('actorSha256','pilotSha256','launcherSha256','resultSha256','bundleSha256',
                                               'manifestSha256','scopePlanSha256')) and
              evidence['archiveReaderSha256'] is None and
-             all(documentary_path(evidence[k]) for k in ('resultPath','bundlePath','manifestPath')) and
+             all(documentary_path(evidence[k]) for k in (('resultPath','bundlePath') if checkpoint else ('resultPath','bundlePath','manifestPath'))) and
              len({evidence[k] for k in ('resultPath','bundlePath','manifestPath')})==3 and
              len({evidence[k] for k in ('resultSha256','bundleSha256','manifestSha256')})==3 and
              new['runnerSha256']!=evidence['actorSha256'] and new['measurementSha256']!=evidence['pilotSha256'])
+        if checkpoint:
+            need(recovery['checkedAtUnixNs']>=checkpoint_observed_before(obs,data['oldDocument'],evidence,plan['generation']))
         replacement=digest(wire(dict(legacyMemberKey=key,executableRecipeSha256=execution_identity,
                                      purpose='digest-only-replacement/v1')))
     else:
