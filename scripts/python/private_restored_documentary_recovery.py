@@ -2,7 +2,8 @@
 
 The independently supplied review attests historical facts; this module validates
 the exact raw joins, not the truth of a search or the physical closure of an actor.
-An unknown previous recipe remains held. Never reconstruct a missing old claim.
+An unknown previous recipe remains held unless the independent review proves a
+distinct documented method. Never reconstruct a missing old claim.
 """
 import re
 import stat
@@ -13,6 +14,7 @@ REVIEW='usct.private-restored-documentary-review/v1'
 OBSERVATION='usct.private-restored-documentary-observation/v1'
 RECOVERY='usct.private-restored-documentary-recovery/v1'
 RECIPE='usct.private-restored-recipe-identity/v1'
+METHOD='usct.private-restored-documentary-distinct-method/v1'
 RECIPE_FIELDS={'schema','runnerSha256','measurementSha256','archiveReaderSha256','registrySha256'}
 EXEC_FIELDS=RECIPE_FIELDS-{'schema','registrySha256'}
 SOURCE_KEYS={'edition','archiveSha256','member','memberBytes','memberCrc32','inventorySha256','listingSha256'}
@@ -55,7 +57,7 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
     r=pinned(review_raw,review_sha256)
     exact(r,{'schema','source','pins','priorRecipeState','priorRecipeSha256','newRecipeSha256',
              'independentReviewSha256'})
-    need(r['schema']==REVIEW and r['priorRecipeState'] in ('known','unknown') and
+    need(r['schema']==REVIEW and r['priorRecipeState'] in ('known','unknown','documented-mixed-method') and
          hexpin(r['newRecipeSha256']) and hexpin(r['independentReviewSha256']))
     s=r['source'];exact(s,SOURCE_KEYS)
     need(all(hexpin(s[k]) for k in ('archiveSha256','inventorySha256','listingSha256')) and
@@ -64,10 +66,11 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
          type(s['memberCrc32']) is str and re.fullmatch('[0-9a-f]{8}',s['memberCrc32']))
     key=member_key(s['archiveSha256'],s['member'])
     known=r['priorRecipeState']=='known'
+    distinct=r['priorRecipeState']=='documented-mixed-method'
     fields={'inventory','listing','plan','policy','restriction','custody','observation',
-            'oldDocument','recovery','recoveryDocument','newRecipe'}|({'priorRecipe'} if known else set())
+            'oldDocument','recovery','recoveryDocument','newRecipe'}|({'priorRecipe'} if known else ({'methodEvidence','methodReviewDocument'} if distinct else set()))
     exact(inputs,fields);exact(r['pins'],fields)
-    caps={'inventory':131072,'listing':1048576,'oldDocument':65536,'recoveryDocument':65536}
+    caps={'inventory':131072,'listing':1048576,'oldDocument':65536,'recoveryDocument':65536,'methodReviewDocument':65536}
     data={k:pinned(inputs[k],r['pins'][k],caps.get(k,8192)) for k in sorted(fields)}
     need(r['pins']['inventory']==s['inventorySha256'] and r['pins']['listing']==s['listingSha256'])
     # Validate exact current metadata and restriction with the maintained source-free join.
@@ -93,7 +96,7 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
          stat.S_ISREG(st[2]) and st[3]==1 and st[5]==custody['archiveBytes'])
     obs=data['observation']
     exact(obs,{'schema','source','documentPath','documentSha256','observedAtUnixNs','recordKind','rawLineage',
-               'priorRecipeState','priorRecipeSha256'})
+               'priorRecipeState','priorRecipeSha256'}|({'documentedMethod','oldExecutableEvidence'} if distinct else set()))
     need(obs['schema']==OBSERVATION and wire(obs['source'])==wire(s) and
          documentary_path(obs['documentPath']) and obs['documentSha256']==r['pins']['oldDocument'] and
          type(obs['observedAtUnixNs']) is int and obs['observedAtUnixNs']>0 and
@@ -124,10 +127,45 @@ def documentary_recovery(*,review_raw,review_sha256,inputs):
         need(r['priorRecipeSha256']!=r['newRecipeSha256'] and any(prior[k]!=new[k] for k in EXEC_FIELDS))
         replacement=digest(wire(dict(legacyMemberKey=key,executableRecipeSha256=execution_identity,
                                      purpose='digest-only-replacement/v1')))
+    elif distinct:
+        # A distinct method is not a recovered old executable recipe. The
+        # reviewer binds actual old mixed-scope documentary evidence and
+        # separately reviews the complete new digest-only executable.
+        need(r['priorRecipeSha256'] is None)
+        method=data['methodEvidence']
+        exact(method,{'schema','source','observationSha256','recoverySha256',
+            'oldMethod','newMethod','oldExecutableEvidence','newRecipeSha256','newScope',
+            'reviewDocumentPath','reviewDocumentSha256','independentReviewSha256'})
+        need(method['schema']==METHOD and wire(method['source'])==wire(s) and
+             method['observationSha256']==r['pins']['observation'] and method['recoverySha256']==r['pins']['recovery'] and
+             method['oldMethod']=='mixed-acquisition-roster-v1' and method['newMethod']=='independent-digest-only-v1' and
+             obs['documentedMethod']==method['oldMethod'] and
+             method['newRecipeSha256']==r['newRecipeSha256'] and
+             wire(method['newScope'])==wire(dict(purpose='digest-only',parserInvoked=False,rosterProduced=False,
+                                                   censusOutput=False,reviewOnly=True)) and
+             documentary_path(method['reviewDocumentPath']) and
+             method['reviewDocumentSha256']==r['pins']['methodReviewDocument'] and
+             method['reviewDocumentSha256'] not in (obs['documentSha256'],recovery['documentSha256']) and
+             method['independentReviewSha256']==r['independentReviewSha256'])
+        evidence=method['oldExecutableEvidence']
+        exact(evidence,{'actorSha256','pilotSha256','launcherSha256','archiveReaderSha256',
+                        'resultPath','resultSha256','bundlePath','bundleSha256','manifestPath','manifestSha256','scopePlanSha256'})
+        need(wire(evidence)==wire(obs['oldExecutableEvidence']) and
+             all(hexpin(evidence[k]) for k in ('actorSha256','pilotSha256','launcherSha256','resultSha256','bundleSha256',
+                                              'manifestSha256','scopePlanSha256')) and
+             evidence['archiveReaderSha256'] is None and
+             all(documentary_path(evidence[k]) for k in ('resultPath','bundlePath','manifestPath')) and
+             len({evidence[k] for k in ('resultPath','bundlePath','manifestPath')})==3 and
+             len({evidence[k] for k in ('resultSha256','bundleSha256','manifestSha256')})==3 and
+             new['runnerSha256']!=evidence['actorSha256'] and new['measurementSha256']!=evidence['pilotSha256'])
+        replacement=digest(wire(dict(legacyMemberKey=key,executableRecipeSha256=execution_identity,
+                                     purpose='digest-only-replacement/v1')))
     else:
         need(r['priorRecipeSha256'] is None)
     return wire(dict(schema='usct.private-restored-documentary-proposal/v1',source=s,legacyMemberKey=key,
-        state='documentary-review-only' if known else 'held-unknown-prior-recipe',replacementKey=replacement,
+        state=('documentary-distinct-method-review-only' if distinct else
+               'documentary-review-only' if known else 'held-unknown-prior-recipe'),replacementKey=replacement,
+        **({'distinctMethodEvidenceSha256':r['pins']['methodEvidence']} if distinct else {}),
         historicalRawLineageAvailable=False,oldClaimSha256=None,oldTerminalSha256=None,
         observationSha256=r['pins']['observation'],recoverySha256=r['pins']['recovery'],
         custodySha256=r['pins']['custody'],restrictionSha256=r['pins']['restriction'],
