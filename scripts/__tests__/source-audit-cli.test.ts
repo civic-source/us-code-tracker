@@ -452,4 +452,40 @@ syncBuiltinESMExports();
     expect(rejected.stderr).toContain('Resume staging section differs from its producer manifest');
   }, 120_000);
 
+
+  it('qualifies one native plain editorial signature only in the current aggregate audit', async () => {
+    const section = (num: number, note: string) => `<section id="section-${num}" identifier="/us/usc/t18/s${num}"><num>${num}.</num><heading>Invented heading</heading><content>Invented operative words.</content><notes>${note}</notes></section>`;
+    const note = (id: string, topic = 'executiveOrder', child = '<signature><name>Invented Signer</name></signature>') =>
+      `<note id="${id}" style="-uslm-lc:I86" topic="${topic}"><p>Invented editorial text.</p>${child}</note>`;
+    const xml = '<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@119-142</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch2"><num>2</num>'
+      + section(31, note('valid-note'))
+      + section(32, note('other-note', 'general'))
+      + section(33, note('duplicate-note') + '<note id="DUPLICATE-NOTE"><p>Shadow identity.</p></note>')
+      + '</chapter></title></main></uscDoc>';
+    await replaceSource(xml);
+    // The older singleton audit purpose has no editorial opt-in.
+    expect(run('legacy-signature').status).toBe(1);
+    const legacy = JSON.parse(await readFile(join(root, 'legacy-signature/records/31-candidate-witness.json'), 'utf8'));
+    expect(legacy.pass).toBe(false);
+    const source = join(root, 'replacement.xml');
+    const crc = execFileSync('python3', ['-c',
+      'import sys,zipfile\nwith zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as z:\n z.write(sys.argv[1],"usc18.xml")\n z.writestr("usc19.xml","invented second member")\n print(format(z.getinfo("usc18.xml").CRC,"08x"))',
+      source, archive], { encoding: 'utf8' }).trim();
+    const zip = await readFile(archive);
+    await writeFile(inventory, JSON.stringify({ schemaVersion: 'usct.retained-source-inventory/v2', title: '18',
+      releaseLabel: 'PL 119-142', archive: { url: 'https://uscode.house.gov/download/releasepoints/us/pl/119/142/xml_uscAll@119-142.zip',
+        sha256: digest(zip), byteLength: zip.length }, member: { name: 'usc18.xml', sha256: digest(xml), byteLength: Buffer.byteLength(xml) },
+      listing: { url: 'https://uscode.house.gov/download.html', sha256: digest('invented listing'), byteLength: 16 },
+      selection: { archiveEntries: 2, memberCrc32: crc } }));
+    const result = run('aggregate-signature', ['--all']);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    const report = JSON.parse(await readFile(join(root, 'aggregate-signature/audit-manifest.json'), 'utf8'));
+    expect(report.records.map((row: { section: string; candidateWitness: { pass: boolean } }) =>
+      [row.section, row.candidateWitness.pass])).toEqual([['31', true], ['32', false], ['33', false]]);
+    const html = await readFile(join(root, 'aggregate-signature/records/31-candidate.html'), 'utf8');
+    expect(html.match(/Invented Signer/g)).toHaveLength(1);
+    expect(html.indexOf('Invented Signer')).toBeGreaterThan(html.indexOf('Notes'));
+    expect(html).toContain('Invented operative words.');
+    expect(html).toContain('Invented editorial text.');
+  }, 120_000);
 });

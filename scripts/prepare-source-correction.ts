@@ -19,7 +19,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     console.log('Usage: tsx scripts/prepare-source-correction.ts --xml <retained.xml> --sha256 <digest> --title <18> --sections <19,111,1001> --release "PL 119-142" --generated-at <canonical ISO timestamp> --output <new directory>');
     return 0;
   }
-  if (values.purpose !== undefined && values.purpose !== 'bounded-audit') throw new Error('Unknown source-correction purpose');
+  if (values.purpose !== undefined && values.purpose !== 'bounded-audit' && values.purpose !== 'bounded-audit-aggregate-v2') throw new Error('Unknown source-correction purpose');
   const result = await prepareSourceCorrection({ sourceXml: required(values, 'xml'),
     expectedSha256: required(values, 'sha256'), title: required(values, 'title'),
     sections: required(values, 'sections').split(','), releaseLabel: required(values, 'release'),

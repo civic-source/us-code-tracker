@@ -19,7 +19,7 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory): Promis
     'apps/web/src/lib/anchored-entry.ts', 'apps/web/src/lib/subsection-anchors.ts',
     ...['source-audit', 'source-audit-batch', 'source-audit-input', 'source-audit-io', 'source-audit-oracle',
       'source-audit-process', 'source-audit-record', 'source-audit-recipe', 'source-audit-resume',
-      'source-audit-transport'].map(name => `scripts/lib/${name}.ts`)];
+      'source-audit-transport', 'source-audit-signature'].map(name => `scripts/lib/${name}.ts`)];
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = auditSha(await readFile(join(root, path)));
   const recipe = { schemaVersion: 'usct.source-audit-recipe/v1' as const, nodeVersion: process.version,
