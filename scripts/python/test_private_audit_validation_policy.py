@@ -159,4 +159,90 @@ class PolicyTests(unittest.TestCase):
         args=fixture(rows=[prior],disposition="material-remediation")
         with self.assertRaises(ValueError):p.propose_next(**dict(args,material_sha=token(99)))
         with self.assertRaises(ValueError):p.propose_next(**dict(args,material_raw=None))
+# Compact reports are a distinct explicit profile, not a V2 alias.
+V3="sharded-title-compact-html/v3"
+def v3_job(f,recipe):return H({"familyKey":H(f),"profile":V3,"recipeSha256":recipe})
+def v3_row(*,recipe=token(40),state="complete-negative",selected=False,failure=None,offset=400,seq=1,lineage="legacy-import"):
+    r=row(recipe=recipe,state=state,offset=offset,seq=seq,lineage=lineage)
+    r.update(profile=V3,jobKey=v3_job(FAMILY,recipe),failureClass=failure)
+    if state.startswith("complete-"):
+        r["directExit"]=1
+        r["compactReport"]={"schema":"usct.private-audit-compact-report-evidence/v1","reportSchema":"usct.private-sharded-source-audit/v3","profile":V3,
+            "indexBytes":123,"indexSha256":token(offset+10),"resultBytes":321,"resultSha256":token(offset+11),
+            "outerReturnSha256":r["outerReturnSha256"],"postflightSha256":r["postflightSha256"],"relationshipReviewSha256":token(offset+12),
+            "counts":{"canonical":1,"identityHeld":0 if selected else 1,"producerHeld":0,"witnessPass":1,"witnessHeld":0,"qualified":1,"qualificationHeld":0},
+            "extraAcceptedPaths":0,"selectedFragmentQualified":selected,"finalReportHeld":False,"operationalFailures":False,"candidateOnly":True,
+            "publisherAcquisitionVerified":False,"dataAccepted":False,"buildCompleted":False,"deploymentVerified":False,"releaseAuthority":False}
+    else:r["compactReport"]=None
+    return r
+def compact_fixture(*,rows=(),recipe=token(41),disposition="initial",material_changes=None,**kwargs):
+    args=fixture(rows=rows,recipe=recipe,disposition=disposition,**kwargs)
+    control=json.loads(args["control_raw"]);review=json.loads(args["review_raw"])
+    jkey=v3_job(control["family"],recipe);control["profile"]=V3;control["jobKey"]=jkey;review["jobKey"]=jkey
+    if args.get("material_raw") is not None:
+        material=json.loads(args["material_raw"]);prev=rows[-1];q=prev.get("compactReport")
+        material.update(schema="usct.private-audit-validation-material-evidence/v2",oldProfile=prev["profile"],newProfile=V3,
+            priorCompactReportSha256=None if q is None else H(q))
+        material.update(material_changes or {})
+        args.update(material_raw=W(material),material_sha=H(material));review["materialEvidenceSha256"]=H(material)
+    control["reviewSha256"]=H(review);args.update(control_raw=W(control),control_sha=H(control),review_raw=W(review),review_sha=H(review))
+    return args
+class CompactPolicyTests(unittest.TestCase):
+    def held(self,**kwargs):
+        with self.assertRaises(ValueError):p.propose_next(**compact_fixture(**kwargs))
+    def test_v3_initial_distinct_job_same_family_and_no_authority(self):
+        q=p.propose_next(**compact_fixture())
+        self.assertEqual(q["familyKey"],H(FAMILY));self.assertEqual(q["jobKey"],v3_job(FAMILY,token(41)))
+        self.assertNotEqual(q["jobKey"],job(FAMILY,token(41)))
+        self.assertFalse(q["claimIssued"]);self.assertFalse(q["actualRunAuthorized"]);self.assertFalse(q["releaseAuthority"])
+    def test_v2_to_v3_material_only_and_no_synthetic_profile_bump(self):
+        old=row()
+        q=p.propose_next(**compact_fixture(rows=[old],disposition="material-remediation"))
+        self.assertEqual(q["previousAttemptSha256"],old["attemptSha256"])
+        self.held(rows=[old])
+        self.held(rows=[old],recipe=old["recipeSha256"],disposition="material-remediation")
+        self.held(rows=[row(state="complete-positive")],disposition="material-remediation")
+        self.held(rows=[row(state="unknown")],disposition="material-remediation")
+        self.held(rows=[row(state="in-flight")],disposition="material-remediation")
+        for bad in ({"oldProfile":V3},{"newProfile":PROFILE},{"priorCompactReportSha256":token(90)},{"schema":"usct.private-audit-validation-material-evidence/v1"}):
+            self.held(rows=[old],disposition="material-remediation",material_changes=bad)
+    def test_compact_report_only_true_exit_and_exact_semantic_relation(self):
+        for state,selected in (("complete-positive",True),("complete-negative",False)):
+            r=v3_row(state=state,selected=selected);h={"schema":p.HISTORY,"familyKey":H(FAMILY),"records":[r]}
+            self.assertEqual(p.history_rows(W(h),H(h),H(FAMILY)),[r]);self.assertEqual(r["directExit"],1)
+            for field,value in (("directExit",0),("outerExit",31),("postflightExit",1),("drained",False)):
+                bad=dict(r,**{field:value});h["records"]=[bad]
+                with self.assertRaises(ValueError):p.history_rows(W(h),H(h),H(FAMILY))
+            for field,value in (("selectedFragmentQualified",not selected),("selectedFragmentQualified",1),("releaseAuthority",True),
+                                ("finalReportHeld",True),("operationalFailures",True),("indexSha256",None),("resultSha256",r["attemptSha256"]),
+                                ("postflightSha256",token(300)),("outerReturnSha256",token(301)),("relationshipReviewSha256",None),
+                                ("counts",dict(r["compactReport"]["counts"],qualified=True)),("counts",dict(r["compactReport"]["counts"],witnessHeld=1))):
+                bad=dict(r,compactReport=dict(r["compactReport"],**{field:value}));h["records"]=[bad]
+                with self.assertRaises(ValueError):p.history_rows(W(h),H(h),H(FAMILY))
+    def test_compact_negative_no_invented_failure_class_no_successor(self):
+        unknown=v3_row();self.held(rows=[unknown],disposition="material-remediation")
+        known=v3_row(failure="native-structure")
+        q=p.propose_next(**compact_fixture(rows=[known],disposition="material-remediation"))
+        self.assertEqual(q["previousAttemptSha256"],known["attemptSha256"])
+        self.held(rows=[known],disposition="material-remediation",material_changes={"priorCompactReportSha256":token(99)})
+        self.held(rows=[known],recipe=known["recipeSha256"],disposition="material-remediation")
+        self.held(rows=[v3_row(state="complete-positive",selected=True)],disposition="material-remediation")
+        # No downgrade: V2 original serializer/controls remain distinct.
+        with self.assertRaises(ValueError):p.propose_next(**fixture(rows=[known],disposition="material-remediation"))
+    def test_legacy_prefix_never_downgrades_after_compact(self):
+        compact=v3_row(failure="native-structure")
+        legacy=row(recipe=token(55),seq=2,offset=500)
+        self.held(rows=[compact,legacy],disposition="material-remediation")
+        # Exact ordinary V2 prefix followed by compact legacy evidence is valid.
+        ordinary=row();later=v3_row(failure="native-structure",seq=2,offset=500)
+        self.assertEqual(p.propose_next(**compact_fixture(rows=[ordinary,later],disposition="material-remediation"))["ordinal"],1)
+    def test_versioned_history_cross_profile_and_invalid_profile(self):
+        old=row()
+        new=v3_row(failure="native-structure",seq=2,lineage="versioned")
+        q=p.propose_next(**compact_fixture(rows=[old,new],disposition="material-remediation"));self.assertEqual(q["ordinal"],1)
+        self.held(rows=[row(state="complete-positive"),new],disposition="material-remediation")
+        same=v3_row(recipe=old["recipeSha256"],failure="native-structure",seq=2,lineage="versioned")
+        self.held(rows=[old,same],disposition="material-remediation")
+        for invalid in ("sharded-title-report/v3","sharded-title-compact-html/v2","compact-html-window/v1","SHARDED-TITLE-COMPACT-HTML/V3"):
+            with self.assertRaises(ValueError):p.job_key(H(FAMILY),token(41),invalid)
 if __name__=="__main__":unittest.main()
