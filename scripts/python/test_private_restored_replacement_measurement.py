@@ -96,7 +96,7 @@ class ReplacementWorker(unittest.TestCase):
     def test_wrong_claim_key_or_review_before_read(self):
         claim=json.loads(self.args["claim_raw"]);claim["recipeConflictKey"]="b"*64
         raw=reg.wire(claim)
-        with patch.object(m,"_read_restored_selected") as read:
+        with patch.object(worker,"_read_restored_selected") as read:
             for bad in (dict(self.args,claim_raw=raw,claim_sha256=reg.digest(raw)),
                         dict(self.args,claim_sha256="b"*64),
                         dict(self.args,reviewed_recipe_sha256="b"*64),

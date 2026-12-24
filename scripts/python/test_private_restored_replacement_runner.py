@@ -175,6 +175,9 @@ class Portable(unittest.TestCase):
         # Import is pure; the source-only checkout is never an invented root.
         with self.assertRaises(ValueError):runner.root_guard()
         self.assertIn('private_restored_replacement_measurement.py',runner.CODE_PINS)
+        self.assertEqual(runner.CODE_PINS['fresh_member_measurement.py'][1],actor.BLOB['fresh_member_measurement.py'])
+        recipe=runner.obj(runner.recipe({runner.SCRIPT.name:(b'invented runner',None)}))
+        self.assertEqual(recipe['measurementSha256'],runner.CODE_PINS['private_restored_replacement_measurement.py'][1])
 
     def test_real_profile_requires_distinct_actual_scope_without_touching_paths(self):
         root=runner.WORKSPACE/'civic-431-restored-replacement-v1-inventedtest'

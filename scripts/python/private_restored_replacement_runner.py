@@ -18,11 +18,11 @@ from pathlib import Path
 
 CODE_PINS={
  'olrc_archive_member.py':(18216,'4808cc264e9a77b580ad910be0ed7328a50a2ebbe1100a4e9669dc303cb26dbb'),
- 'fresh_member_measurement.py':(16682,'f5a65abdf2ea1b3b4b33eabbafd0ad9ae8874ca86104250c566dd4df71b7eee1'),
+ 'fresh_member_measurement.py':(16422,'2e29a7ee7bf3d6a64fbc8d6c3cec0a98efb671a87b7ea3e55ae4392b61268239'),
  'private_restored_member_registry.py':(7902,'8f7d6f96d502bab4ce94ad34074b3709cc81f759d2ffcbe1053bec060d809ea5'),
  'private_restored_documentary_recovery.py':(14859,'2366d824a0f8baa00a084cc8ae4bc4e53de7356839ff0cc60d83202e4878f1b6'),
  'private_restored_replacement_scan.py':(9850,'ccc0d70c0b2b9f41942b4a8f1d11a92da749a5a8acf59d832e6c032bd8420ed6'),
- 'private_restored_replacement_measurement.py':(4705,'a0a17abf057cc8bd892abca3755b31f2142a508730611b9617aab4d7c6257cfe'),
+ 'private_restored_replacement_measurement.py':(5955,'0806de65754b81d339c4f6edf3972e3850664848082b25bfb7e038a4dbe1cc11'),
  'private_restored_batch_runner.py':(20869,'1e7fa3a6640743f4c95fe3fa4b42b764b8664bddc2779b1f1324b52d61de699e'),
  'private_derived_collector.py':(27408,'69e844aba50b1f95feafa4b4082fcfe1968c7181313fef36792aa4fc354898da'),
  'private_owned_namespace_teardown.py':(7309,'c93bd7d9ba4c52d90320da94f3de066ec7c958084223fbb42fadf062fdd6484d')}
@@ -122,7 +122,7 @@ def load_reviewed(snapshot):
 
 def recipe(snapshot):
     return wire(dict(schema='usct.private-restored-recipe-identity/v1',runnerSha256=sha(snapshot[SCRIPT.name][0]),
-                     measurementSha256=CODE_PINS['fresh_member_measurement.py'][1],
+                     measurementSha256=CODE_PINS['private_restored_replacement_measurement.py'][1],
                      archiveReaderSha256=CODE_PINS['olrc_archive_member.py'][1],
                      registrySha256=CODE_PINS['private_restored_replacement_scan.py'][1]))
 

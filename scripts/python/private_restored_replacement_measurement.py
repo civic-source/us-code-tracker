@@ -6,6 +6,7 @@ establish that a lock is live, an invocation is unique, or a child exited.
 Only an independently verified parent/outer receipt can attest those facts.
 """
 import json
+import os
 import re
 import zipfile
 import zlib
@@ -46,6 +47,29 @@ def approved_replacement(*,evidence,host,registry_path,registry_id,lock_stamp,
     return record,restored,plan,row
 
 
+def _read_restored_selected(path,inventory,restored,chosen):
+    """Replacement-only outer custody envelope over the unchanged measured reader."""
+    path=os.fspath(path)
+    need(path==restored['path']==os.path.realpath(path))
+    def restored_fd(stream):
+        fd=stream.fileno()
+        need(measurement.stamp(os.lstat(path))==measurement.stamp(os.fstat(fd))==restored['archiveStamp'] and
+             os.getxattr(fd,'user.library-file-id')==restored['libraryFileId'].encode('ascii') and
+             os.getxattr(fd,'user.library-file-version')==b'0')
+    results=[]
+    with measurement._hold_pinned_archive(path,restored['archiveBytes'],restored['archiveSha256'],
+                              _preflight=restored_fd) as stream:
+        measurement.bound_selected_directory(stream,restored['archiveEntries'])
+        with zipfile.ZipFile(stream) as archive:
+            members=measurement._selected_rows(archive,restored['archiveEntries'])
+            inv=json.loads(inventory)
+            need(members.keys()=={r['filename'] for r in inv['members']})
+            for p,row in chosen:
+                results.append(measurement._measure_selected(archive,members.get(p['member']),stream,p,row))
+        restored_fd(stream)
+    return results
+
+
 def measure_replacement_worker(*,path,evidence,host,registry_path,registry_id,lock_stamp,
                                claim_raw,claim_sha256,reviewed_recipe_sha256):
     """Digest-only worker seam; caller must enforce the separately approved lifecycle.
@@ -57,7 +81,7 @@ def measure_replacement_worker(*,path,evidence,host,registry_path,registry_id,lo
         record,restored,plan,row=approved_replacement(evidence=evidence,host=host,
             registry_path=registry_path,registry_id=registry_id,lock_stamp=lock_stamp,
             claim_raw=claim_raw,claim_sha256=claim_sha256,reviewed_recipe_sha256=reviewed_recipe_sha256)
-        (size,crc,sha),=measurement._read_restored_selected(
+        (size,crc,sha),=_read_restored_selected(
             path,evidence["inputs"]["inventory"],restored,[(plan,row)])
         need(size==plan["memberBytes"] and f"{crc:08x}"==plan["memberCrc32"] and registry.hexpin(sha))
         p=record["proposal"]
