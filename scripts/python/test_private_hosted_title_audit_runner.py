@@ -92,4 +92,33 @@ class HostedOwnershipTests(unittest.TestCase):
                 pathlib.Path("/tmp"),clean_env(),limits)
         self.assertEqual(rc,0);self.assertEqual(out,b"invented\n");self.assertEqual(err,b"")
         self.assertGreater(peak,0);self.assertLessEqual(peak,limits["sampledRssKiB"])
+class HostedInventoryWireTests(unittest.TestCase):
+    def test_exact_finite_allowlist_no_raw_or_substring(self):
+        raw=b"Aggregate audit inventory must use compact unique JSON\n"
+        self.assertEqual(len(raw),55)
+        self.assertEqual(hosted.audit_child_failure(2,raw),"audit-inventory-wire-held")
+        self.assertEqual(hosted.audit_child_failure(2,b"Invalid aggregate audit edition\n"),"audit-inventory-schema-held")
+        self.assertEqual(hosted.audit_child_failure(2,b"Full-source inventory failed; retained its diagnostics\n"),"audit-source-inventory-held")
+        for rc,err in ((1,raw),(2,b"prefix "+raw),(2,raw+b"extra"),(2,b"private arbitrary invented path")):
+            self.assertEqual(hosted.audit_child_failure(rc,err),"child-result-held")
+    def test_signed_inventory_reader_rejects_old_pretty_accepts_compact(self):
+        z="0"*64
+        source=dict(schemaVersion="usct.retained-source-inventory/v2",title="18",releaseLabel="PL 120-1",
+            archive=dict(url="https://uscode.house.gov/download/releasepoints/us/pl/120/1/xml_uscAll@120-1.zip",sha256=z,byteLength=20),
+            member=dict(name="usc18.xml",sha256=z,byteLength=12),
+            listing=dict(url="https://uscode.house.gov/download.html",sha256=z,byteLength=16),
+            selection=dict(archiveEntries=2,memberCrc32="00000000"))
+        js='import {auditInventory} from "./scripts/lib/source-audit-input.ts";try{console.log(JSON.stringify(await auditInventory(process.argv[1])));}catch(e){console.error(e.message);process.exitCode=2;}'
+        with tempfile.TemporaryDirectory(prefix="invented-hosted-inventory-") as root:
+            for name,raw,expected in (("pretty",hosted.wire(source),2),("compact",hosted.inventory_wire(source),0)):
+                path=pathlib.Path(root)/(name+".json");hosted.emit(path,raw)
+                with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
+                    p=subprocess.run(["node","--import","tsx","--input-type=module","-e",js,str(path)],cwd=REPO,env=clean_env(),stdin=subprocess.DEVNULL,stdout=out,stderr=err,timeout=15,preexec_fn=hard_file_limit(65536))
+                    out.seek(0);err.seek(0);stdout=out.read();stderr=err.read()
+                self.assertEqual(p.returncode,expected)
+                if expected==2:
+                    self.assertEqual(stdout,b"");self.assertEqual(stderr,b"Aggregate audit inventory must use compact unique JSON\n")
+                else:
+                    self.assertEqual(stderr,b"");self.assertEqual(json.loads(stdout),source)
+                    self.assertEqual(raw,stdout)
 if __name__=="__main__":unittest.main()

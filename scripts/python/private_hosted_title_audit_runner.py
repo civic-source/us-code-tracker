@@ -9,7 +9,7 @@ from private_hosted_title_custody import checked_stream
 P=pathlib.Path
 OFFICIAL={"https://uscode.house.gov/download.html","https://uscode.house.gov/download/releasepoints/us/pl/119/162not155/xml_uscAll@119-162not155.zip"}
 PHASES=frozenset(("entry","policy","scope","fixture-root","fixture-xml-zip","fixture-archive","fixture-listing","fixture-git-init","fixture-git-write","fixture-git-commit","fixture-git-ref","recipe","capacity","inventory","audit-owned","audit-child-result","audit-summary","index-readback","postflight-control","postflight-owned","postflight-child-result","postflight-proof","fixture-counts","fixture-cleanup","receipt"))
-REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held"))
+REASONS=frozenset(("wall-cap","rss-cap","disk-reserve","stream-cap","residual-group","final-resource-cap","ownership-or-sampling-held","child-result-held","process-spawn-held","pipe-registration-held","owner-pgid-held","owner-sid-held","sampling-command-held","sampling-stderr-held","sampling-row-held","sampling-owner-missing","disk-sampling-held","pipe-read-held","wait-observation-held","sampling-final-owner-missing","direct-wait-held","audit-inventory-wire-held","audit-inventory-schema-held","audit-source-inventory-held"))
 _phase="entry"
 def phase(name):
     global _phase
@@ -41,6 +41,21 @@ def need(ok):
     if not ok:raise ValueError("hosted private title held")
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def wire(value):return (json.dumps(value,indent=2,ensure_ascii=False,allow_nan=False)+"\n").encode()
+def inventory_wire(value):
+    # The signed aggregate V2 auditInventory accepts compact unique JSON
+    # (optionally one LF); the independent postflight control keeps wire().
+    return (json.dumps(value,separators=(",",":"),ensure_ascii=False,allow_nan=False)+"\n").encode()
+def audit_child_failure(rc,stderr):
+    # Exact reviewed static literals only, never substring or raw output.
+    if rc==2:
+        if stderr==b"Aggregate audit inventory must use compact unique JSON\n":return "audit-inventory-wire-held"
+        if stderr in (
+            b"Invalid aggregate audit inventory\n",b"Invalid aggregate audit edition\n",
+            b"Invalid aggregate audit edition exclusions\n",b"Invalid aggregate audit archive pin or provenance URL\n",
+            b"Invalid selected regular audit member\n",b"Invalid aggregate current-listing pin\n",
+            b"Invalid aggregate member selection pins\n"):return "audit-inventory-schema-held"
+        if stderr==b"Full-source inventory failed; retained its diagnostics\n":return "audit-source-inventory-held"
+    return "child-result-held"
 def stamp(s):return [str(x) for x in (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)]
 def emit(path,raw):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400)
@@ -193,13 +208,13 @@ def current_recipe(env):
 def run_scope(root,source,archive,repo,ref,paths_pin,policy,recipe,env):
     # Only called by invented-only entry until independent actual hosted issue.
     phase("capacity");limits=policy["limits"];capacity(root,policy)
-    phase("inventory");inv=root/"inventory.json";emit(inv,wire(source));s=archive.lstat()
+    phase("inventory");inv=root/"inventory.json";emit(inv,inventory_wire(source));s=archive.lstat()
     need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and archive.resolve()==archive and s.st_size==source["archive"]["byteLength"])
     astamp=stamp(s);title=source["title"];output=root/"output"
     argv=["node","--import","tsx","scripts/audit-source-correction.ts","--inventory",str(inv),"--archive",str(archive),"--data-repo",str(repo),"--accepted-ref",ref,"--generated-at",WHEN,"--all","--title-producer","--literal-candidate-tables","--literal-candidate-ordinary","--accepted-git-batch","--stream-archive-stamp",json.dumps(astamp,separators=(",",":")),"--parse-once-title-witness","--sharded-report","--output",str(output)]
     phase("audit-owned");rc,out,err,elapsed,peak=owned_capture(argv,root,env,limits)
     phase("audit-child-result")
-    if rc not in (0,1) or err:raise Held("child-result-held",rc,len(out),len(err))
+    if rc not in (0,1) or err:raise Held(audit_child_failure(rc,err),rc,len(out),len(err))
     need(stamp(archive.lstat())==astamp)
     phase("audit-summary");summary=json.loads(out)
     need(set(summary)=={"selectedFragmentQualified","operationalFailures","indexSha256","reportSchema"} and type(summary["selectedFragmentQualified"]) is bool and summary["selectedFragmentQualified"]==(rc==0) and summary["operationalFailures"] is False and summary["reportSchema"]=="usct.private-sharded-source-audit/v2")

@@ -383,7 +383,7 @@ it.each([
   ['test_private_audit_input_roster.py', 4],
   ['test_private_native_table_grid.py', 8],
   ['test_private_hosted_title_audit_seed.py', 10],
-  ['test_private_hosted_title_audit_runner.py', 18],
+  ['test_private_hosted_title_audit_runner.py', 20],
   ['test_private_hosted_invented_ci_gate.py', 10],
   ['test_private_native_xhtml_grid.py', 5],
   ['test_private_nested_notes_reference.py', 5],
