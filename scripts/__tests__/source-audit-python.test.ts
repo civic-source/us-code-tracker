@@ -322,7 +322,7 @@ it('checks private documentary lost-lineage planning without source or claims', 
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toBe('');
-    expect(result.stderr).toMatch(/\bRan 11 tests\b/);
+    expect(result.stderr).toMatch(/\bRan 14 tests\b/);
   }
 }, 25_000);
 
@@ -340,7 +340,7 @@ it('checks opt-in publisher current-only method applicability without publicatio
   }
 }, 25_000);
 
-it('checks compatible private replacement registry reads without claims', () => {
+it('checks opt-in replacement reservations in invented registries', () => {
   const root = resolve('scripts/python');
   const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_replacement_scan.py"; ' +
     'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
@@ -350,6 +350,20 @@ it('checks compatible private replacement registry reads without claims', () => 
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toBe('');
-    expect(result.stderr).toMatch(/\bRan 5 tests\b/);
+    expect(result.stderr).toMatch(/\bRan 9 tests\b/);
+  }
+}, 25_000);
+
+it('checks invented-only serial tranche orchestration and stop/quarantine isolation', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_tranche_orchestration.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 11 tests\b/);
   }
 }, 25_000);
