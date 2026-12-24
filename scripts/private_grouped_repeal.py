@@ -44,9 +44,9 @@ def flat(n,lane):
 
 def enum(seq,lane):
  need(seq in VARIANTS,'unsupported '+lane+' atom sequence: '+','.join(str(x) for x in seq));return VARIANTS[seq]
-def group(e,r,title):
+def _group(e,r,title,status):
  source=e.get('identifier'); k=e.get('id')
- need(r['publisherId']==k and r['identifier']==source and e.get('status')==r['sourceStatus']=='repealed'
+ need(r['publisherId']==k and r['identifier']==source and e.get('status')==r['sourceStatus']==status
       and r['path'] is None and r['disposition'] in {'range','list'},'explicit nonoperative owner identity')
  need(kids(e)==('num','heading','notes'),'only direct source number/heading/removal Notes')
  num,head,n=e; prefix=f'/us/usc/t{title}/s'
@@ -92,10 +92,68 @@ def group(e,r,title):
    nv.append(SEE_ROLE)
   else:nv.append(enum(v,'removal Note'))
   notes.append(dict(id=x.get('id'),topic='removalDescription',runs=flat(p,v)))
- model=dict(owner=k,identifier=source,status='repealed',disposition=r['disposition'],members=members,ancestry=an,
+ model=dict(owner=k,identifier=source,status=status,disposition=r['disposition'],members=members,ancestry=an,
    number=flat(num,()),heading=flat(head,hseq),wrapper=n.get('id'),notes=notes,searchEligible=False)
  need(len(J(model))<=16384,'16 KiB bounded one private typed owner model (no compiler cap change)')
  return model,hv,nv
+
+
+def group(e,r,title):
+ return _group(e,r,title,'repealed')
+
+
+def grouped_status_notice(e,r,title,expected_model_sha256):
+ """Opt-in private candidate only; independent whole-member roster/custody required.
+ No old issuer or renderer authority is extended. Unsupported atom profiles hold.
+ """
+ need(type(r) is dict and set(r)=={'publisherId','identifier','label','chapterIdentifier',
+      'sourceStatus','disposition','path','members'},'closed independent grouped owner row')
+ status=r['sourceStatus']; members=r['members']
+ need(status in ('repealed','omitted') and e.get('status')==status and uuid(r['publisherId'])
+      and e.get('id')==r['publisherId'] and r['path'] is None
+      and isinstance(title,str) and re.fullmatch(r'[1-9][0-9]*',title)
+      and type(members) is list and 2<=len(members)<=64
+      and all(isinstance(x,str) and re.fullmatch(r'[0-9][A-Za-z0-9]*(?:[-–][A-Za-z0-9]+)*',x) for x in members)
+      and len(set(members))==len(members),'explicit nonoperative grouped identity')
+ prefix=f'/us/usc/t{title}/s'
+ if r['disposition']=='range':
+  need(len(members)==2 and r['identifier']==prefix+'...'.join(members)
+       and r['label'] in (' to '.join(members),' through '.join(members)),'literal range endpoints only')
+ elif r['disposition']=='list':
+  need(r['identifier']==' '.join(prefix+x for x in members) and r['label']==', '.join(members),
+       'literal ordered list only')
+ else:raise ValueError('unapproved notice disposition')
+ need(isinstance(expected_model_sha256,str) and re.fullmatch(r'[0-9a-f]{64}',expected_model_sha256),
+      'missing independent grouped model digest')
+ model,_,_=_group(e,r,title,status)
+ ancestor_ids=[row[2] for row in model['ancestry']]
+ local_ids={model['owner'],model['wrapper'],*(x['id'] for x in model['notes'])}
+ need(len(ancestor_ids)==len(set(ancestor_ids)) and not local_ids&set(ancestor_ids),
+      'grouped ancestor identity collision')
+ need(hashlib.sha256(J(model)).hexdigest()==expected_model_sha256,'independent grouped model differs')
+ return dict(schema='usct.private-grouped-status-notice-candidate/v1',model=model,
+   label=r['label'],chapterIdentifier=r['chapterIdentifier'],path=None,fragment='notice-'+model['owner'],
+   candidateOnly=True,roleAuthority=False,routeAuthority=False,searchEligible=False,releaseEligible=False)
+
+
+def grouped_status_notice_candidates(entries,title,expected_owner_order):
+ """Finite selected scope only, never a whole-title proof or a new roster issuer."""
+ need(type(entries) is list and type(expected_owner_order) is list and
+      1<=len(entries)==len(expected_owner_order)<=64 and
+      all(uuid(x) for x in expected_owner_order) and len(set(expected_owner_order))==len(entries),
+      'closed independent owner order')
+ rows=[]; identities=set(); all_ids=set(); ancestors={}
+ for (element,record,model_sha),owner in zip(entries,expected_owner_order,strict=True):
+  need(type(record) is dict and record.get('publisherId')==owner,'independent owner order mismatch')
+  row=grouped_status_notice(element,record,title,model_sha)
+  model=row['model']; ids={model['owner'],model['wrapper'],*(x['id'] for x in model['notes'])}
+  an={x[2]:tuple(x[:2]) for x in model['ancestry']}
+  need(model['identifier'] not in identities and not ids&(all_ids|set(ancestors))
+       and not set(an)&all_ids and all(key not in ancestors or ancestors[key]==value for key,value in an.items()),
+       'duplicate grouped identity')
+  ancestors.update(an)
+  identities.add(model['identifier']);all_ids.update(ids);rows.append(row)
+ return rows
 
 BLOCK=65536
 MAX_BYTES=32*1024*1024
