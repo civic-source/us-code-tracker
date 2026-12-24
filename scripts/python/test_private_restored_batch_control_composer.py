@@ -108,4 +108,96 @@ class Controls(unittest.TestCase):
         with patch.object(composer,'SELECTION_CAP',width-1),patch.object(composer.measurement,'digest',side_effect=digest):
             with self.assertRaises(ValueError):self.call(files,review)
 
+    def prepare_tranche(self,count=4):
+        import test_private_restored_batch_runner as fixture_module
+        order=tuple(f'usc{i:02}.xml' for i in range(7,7+count))
+        with patch.object(fixture_module,'NAMES',order),patch.object(fixture_module,'VALUES',tuple(b'invented tranche '+n.encode() for n in order)):
+            files,review=self.prepare(order)
+        common={k:v for k,v in review.items() if k not in ('schema','targets')}
+        manifest=dict(common,schema='usct.private-restored-singleton-tranche-review/v1',members=list(order),singletons=[])
+        for name,fact in zip(order,review['targets'],strict=True):
+            rev=dict(common,schema=review['schema'],targets=[fact])
+            manifest['singletons'].append(dict(member=name,review=rev,reviewSha256=runner.sha(runner.wire(rev))))
+        return files,manifest
+    def tranche(self,files,manifest,pin=None):
+        raw=runner.wire(manifest)
+        return composer.compose_tranche(**files,manifest=raw,manifest_sha256=pin or runner.sha(raw))
+    def test_tranche_returns_exact_ordered_unissued_singletons(self):
+        for count in (4,8):
+            files,m=self.prepare_tranche(count)
+            result=self.tranche(files,m)
+            self.assertEqual(result,self.tranche(files,m))
+            self.assertEqual(result['members'],m['members'])
+            self.assertEqual(len(set(result['conflictKeys'])),count)
+            self.assertEqual(result['totalMemberBytes'],sum(x['review']['targets'][0]['uncompressedBytes'] for x in m['singletons']))
+            self.assertTrue(all(result[k] is False for k in ('actualRunAuthorized','claimAuthority','candidateAuthority',
+                'censusAuthority','roleAuthority','routeAuthority','searchAuthority','releaseAuthority','publicationAuthority')))
+            for row,entry,key in zip(result['singletons'],m['singletons'],result['conflictKeys'],strict=True):
+                raw=runner.wire(entry['review'])
+                expected=composer.compose(**files,review=raw,review_sha256=entry['reviewSha256'])
+                self.assertEqual(row,dict(member=entry['member'],reviewSha256=entry['reviewSha256'],**expected))
+                intent=runner.obj(row['intentDraft'])
+                self.assertEqual(intent['members'],[entry['member']])
+                self.assertEqual(intent['approvalSha256'],entry['reviewSha256'])
+                self.assertEqual(row['conflictKeys'],[key])
+                self.assertTrue(all('claim' not in n for n in row['controls']))
+                runner.ordered_scope_members(row['controls'],intent,row['intentSha256'])
+    def test_tranche_refuses_crossed_order_scope_and_history(self):
+        files,m=self.prepare_tranche()
+        original=runner.sha(runner.wire(m))
+        for change in ('swap','duplicate','same-count','wrong-review-pin','crossed-common','known-key',
+                       'equivalent','stop','width','wrong-sweep-pin','short','extra-authority'):
+            bad=runner.obj(runner.wire(m))
+            en=bad['singletons'][0];rev=en['review'];fact=rev['targets'][0]
+            pin=None
+            if change=='swap':bad['singletons'].reverse()
+            elif change=='duplicate':bad['members'][1]=bad['members'][0]
+            elif change=='same-count':bad['members'][0]='usc20.xml'
+            elif change=='wrong-review-pin':en['reviewSha256']='0'*64
+            elif change=='crossed-common':rev['listingSha256']='0'*64
+            elif change=='known-key':
+                key=self.tranche(files,m)['conflictKeys'][0];bad['knownTombstones']=[key]
+                for e in bad['singletons']:
+                    e['review']['knownTombstones']=[key];e['reviewSha256']=runner.sha(runner.wire(e['review']))
+            elif change=='equivalent':fact['knownEquivalent']=True
+            elif change=='stop':bad['members'][0]=en['member']=fact['filename']='usc25.xml'
+            elif change=='width':fact['uncompressedBytes']=composer.registry.TOTAL+1
+            elif change=='wrong-sweep-pin':
+                bad['members'].reverse();bad['singletons'].reverse();pin=original
+            elif change=='short':bad['members'].pop();bad['singletons'].pop()
+            else:bad['releaseAuthority']=True
+            if change in ('crossed-common','equivalent','stop','width'):en['reviewSha256']=runner.sha(runner.wire(rev))
+            with self.subTest(change=change),self.assertRaises(ValueError):self.tranche(files,bad,pin)
+    def test_tranche_explicit_large_singleton_keeps_independent_profile(self):
+        files,m=self.prepare_tranche()
+        wide=composer.registry.TOTAL+1
+        inv=runner.obj(files['inventory'])
+        next(r for r in inv['members'] if r['filename']==m['members'][0])['uncompressedBytes']=wide
+        files['inventory']=runner.wire(inv);m['inventorySha256']=runner.sha(files['inventory'])
+        restriction=runner.obj(files['restriction']);restriction['inventorySha256']=m['inventorySha256']
+        files['restriction']=runner.wire(restriction);m['restrictionSha256']=runner.sha(files['restriction'])
+        for e in m['singletons']:
+            e['review']['inventorySha256']=m['inventorySha256'];e['review']['restrictionSha256']=m['restrictionSha256']
+        e=m['singletons'][0];e['review']['targets'][0]['uncompressedBytes']=wide
+        for entry in m['singletons']:entry['reviewSha256']=runner.sha(runner.wire(entry['review']))
+        with self.assertRaises(ValueError):self.tranche(files,m)
+        e['review']['schema']='usct.private-restored-large-singleton-control-review/v1'
+        e['reviewSha256']=runner.sha(runner.wire(e['review']))
+        result=self.tranche(files,m)
+        self.assertEqual(runner.obj(result['singletons'][0]['controls']['selection.json'])['schema'],composer.registry.LARGE_SELECTION)
+        self.assertTrue(all(runner.obj(x['controls']['selection.json'])['schema']==composer.registry.SELECTION for x in result['singletons'][1:]))
+    def test_tranche_declared_total_and_manifest_cap_before_composition(self):
+        files,m=self.prepare_tranche()
+        # Existing large singleton profile stays explicit; even coherently
+        # repinned widths exceeding the whole tranche cap hold before compose.
+        for e in m['singletons']:
+            e['review']['schema']='usct.private-restored-large-singleton-control-review/v1'
+            e['review']['targets'][0]['uncompressedBytes']=composer.TRANCHE_TOTAL//4+1
+            e['reviewSha256']=runner.sha(runner.wire(e['review']))
+        with patch.object(composer,'compose',side_effect=AssertionError('compose before tranche cap')):
+            with self.assertRaises(ValueError):self.tranche(files,m)
+        with patch.object(composer.measurement,'digest',side_effect=AssertionError('digest before manifest cap')):
+            with self.assertRaises(ValueError):
+                composer.compose_tranche(**files,manifest=b'x'*(composer.TRANCHE_CAP+1),manifest_sha256='a'*64)
+
 if __name__=='__main__':unittest.main()
