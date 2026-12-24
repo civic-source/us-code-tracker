@@ -311,3 +311,17 @@ it('plans independently reviewed acquisition replacement without claims or execu
     expect(result.stderr).toMatch(/\bRan 9 tests\b/);
   }
 }, 25_000);
+
+it('checks private documentary lost-lineage planning without source or claims', () => {
+  const root = resolve('scripts/python');
+  const entry = 'import sys,runpy; root=sys.argv[1]; path=root+"/test_private_restored_documentary_recovery.py"; ' +
+    'sys.path.insert(0,root); sys.argv=[path]; runpy.run_path(path,run_name="__main__")';
+  for (const mode of ['-ISB', '-ISBO']) {
+    const result = spawnSync('python3', [mode, '-c', entry, root],
+    { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    expect(result.error, result.stdout + result.stderr).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toMatch(/\bRan 8 tests\b/);
+  }
+}, 25_000);
