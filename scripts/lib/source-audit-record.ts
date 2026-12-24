@@ -22,10 +22,12 @@ export function auditDifference(old: Buffer | null, current: Buffer): string {
   return auditBody(old) === auditBody(current) ? 'metadata_only' : 'body_changed';
 }
 
+/** Observed raw renderer output pin only, never independent semantic proof. */
+export type ObservedAuditHtmlPin = {path:string;byteLength:number;sha256:string};
 export async function auditRendered(writer: AuditWriter, name: string, bytes: Buffer,
   footnote?: { scope: AuditFootnote; edition: string; sourceSha: string }, tables?: {scope:NotesTablePlan;raw:Buffer;typography?:LiteralCandidateTableProfile},
   timing?: { metrics: AuditPhaseMetrics; section: string; lane: 'candidate' | 'stored' },
-  ordinaryTypography?: typeof LITERAL_CURRENT_PROFILE): Promise<string> {
+  ordinaryTypography?: typeof LITERAL_CURRENT_PROFILE, observeHtml?: (pin:ObservedAuditHtmlPin)=>void): Promise<string> {
   if(ordinaryTypography!==undefined&&(ordinaryTypography!==LITERAL_CURRENT_PROFILE||timing?.lane!=='candidate'||footnote||tables))throw new Error('Literal ordinary typography outside exclusive candidate renderer branch');
   const decodedAt = auditClock();
   const body = auditBody(bytes);
@@ -38,6 +40,7 @@ export async function auditRendered(writer: AuditWriter, name: string, bytes: Bu
     const hashAt = auditClock();
     const sha = auditSha(html);
     timing?.metrics.mark('html-hash', hashAt, timing, output);
+    observeHtml?.({path:name,byteLength:output,sha256:sha});
     return sha;
   }
   if(tables){

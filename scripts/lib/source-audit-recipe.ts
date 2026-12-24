@@ -7,8 +7,9 @@ import { compilerDistributions } from './source-correction-candidate.js';
 import { auditSha } from './source-audit-io.js';
 import type { AuditSourceInventory } from './source-audit-oracle.js';
 import { STREAM_MEMBER_PROFILE } from './source-audit-stream-member.js';
-import { TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
+import { TITLE_WITNESS_PROFILE,COMPACT_TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
 import { SHARDED_REPORT_PROFILE } from './source-audit-sharded-parent.js';
+export const COMPACT_REPORT_PROFILE='sharded-title-compact-html/v3' as const;
 import { UNQUALIFIED_NOTES_FALLBACK_PROFILE } from './source-audit-unqualified-notes-table-lane.js';
 import { LITERAL_BRACKET_PROJECTION_PROFILE } from './source-audit-literal-brackets.js';
 
@@ -18,21 +19,22 @@ export interface AuditRecipe {
   candidateOrdinaryTypography?: typeof LITERAL_CURRENT_PROFILE;
   acceptedGitReadProfile?: 'git-object-batch/v1';
   sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE;
-  titleWitnessProfile?: typeof TITLE_WITNESS_PROFILE;
-  reportProfile?:typeof SHARDED_REPORT_PROFILE;
+  titleWitnessProfile?: typeof TITLE_WITNESS_PROFILE|typeof COMPACT_TITLE_WITNESS_PROFILE;
+  reportProfile?:typeof SHARDED_REPORT_PROFILE|typeof COMPACT_REPORT_PROFILE;
   literalBracketProjectionProfile?:typeof LITERAL_BRACKET_PROJECTION_PROFILE;
   unqualifiedNotesFallbackProfile?:typeof UNQUALIFIED_NOTES_FALLBACK_PROFILE;
   files: Record<string, string>; compilerDistributions: Record<string, string>; sha256: string;
 }
 
 /** Pin every acceptance and staging dependency rather than trusting a cached acceptance flag. */
-export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?:true,sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE,titleWitnessProfile?:typeof TITLE_WITNESS_PROFILE,reportProfile?:typeof SHARDED_REPORT_PROFILE,literalSourceBrackets?:true,unqualifiedNotesFallback?:true): Promise<AuditRecipe> {
+export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalCandidateTables?: true,literalCandidateOrdinary?: true,acceptedGitBatch?:true,sourceTransportProfile?: typeof STREAM_MEMBER_PROFILE,titleWitnessProfile?:typeof TITLE_WITNESS_PROFILE|typeof COMPACT_TITLE_WITNESS_PROFILE,reportProfile?:typeof SHARDED_REPORT_PROFILE|typeof COMPACT_REPORT_PROFILE,literalSourceBrackets?:true,unqualifiedNotesFallback?:true): Promise<AuditRecipe> {
   if(acceptedGitBatch!==undefined&&acceptedGitBatch!==true)throw new Error('Invalid accepted Git batch recipe profile');
   if(literalCandidateOrdinary!==undefined&&literalCandidateOrdinary!==true)throw new Error('Invalid literal ordinary candidate recipe profile');
   if(literalCandidateTables!==undefined&&literalCandidateTables!==true)throw new Error('Invalid literal candidate table recipe profile');
   if(sourceTransportProfile!==undefined && sourceTransportProfile!==STREAM_MEMBER_PROFILE)throw new Error('Invalid private selected member transport profile');
-  if(titleWitnessProfile!==undefined&&(titleWitnessProfile!==TITLE_WITNESS_PROFILE||sourceTransportProfile!==STREAM_MEMBER_PROFILE))throw new Error('Invalid private title witness profile');
-  if(reportProfile!==undefined&&(reportProfile!==SHARDED_REPORT_PROFILE||titleWitnessProfile!==TITLE_WITNESS_PROFILE))throw new Error('Invalid private sharded title report profile');
+  if(titleWitnessProfile!==undefined&&(![TITLE_WITNESS_PROFILE,COMPACT_TITLE_WITNESS_PROFILE].includes(titleWitnessProfile)||sourceTransportProfile!==STREAM_MEMBER_PROFILE))throw new Error('Invalid private title witness profile');
+  if(reportProfile!==undefined&&!((reportProfile===SHARDED_REPORT_PROFILE&&titleWitnessProfile===TITLE_WITNESS_PROFILE)||(reportProfile===COMPACT_REPORT_PROFILE&&titleWitnessProfile===COMPACT_TITLE_WITNESS_PROFILE&&acceptedGitBatch===true)))throw new Error('Invalid private sharded title report profile');
+  if(titleWitnessProfile===COMPACT_TITLE_WITNESS_PROFILE&&reportProfile!==COMPACT_REPORT_PROFILE)throw new Error('Compact title witness requires explicit compact report recipe');
   if(literalSourceBrackets!==undefined&&(literalSourceBrackets!==true||literalCandidateOrdinary!==true||reportProfile!==undefined))throw new Error('Invalid literal source bracket recipe profile');
   if(unqualifiedNotesFallback!==undefined&&(unqualifiedNotesFallback!==true||reportProfile!==undefined||titleWitnessProfile!==undefined||literalSourceBrackets!==undefined))throw new Error('Invalid private unqualified Notes fallback profile');
   const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -48,7 +50,8 @@ export async function sourceAuditRecipe(inventory: AuditSourceInventory,literalC
   if(unqualifiedNotesFallback)paths.push('scripts/python/uslm_fidelity_unqualified_notes_table_role.py');
   if(acceptedGitBatch)paths.push('scripts/lib/source-audit-accepted-batch.ts');
   paths.push('scripts/lib/source-audit-stream-member.ts','scripts/lib/source-audit-title-witness.ts','scripts/lib/source-audit-sharded-parent.ts','scripts/lib/source-audit-sharded-report.ts');
-  if(titleWitnessProfile===TITLE_WITNESS_PROFILE)paths.push('scripts/python/private_audit_title_witness.py');
+  if(titleWitnessProfile!==undefined)paths.push('scripts/python/private_audit_title_witness.py');
+  if(reportProfile===COMPACT_REPORT_PROFILE)paths.push('scripts/audit-compact-title-probe.ts','scripts/lib/source-audit-compact-evidence.mjs','scripts/lib/source-audit-compact-window.mjs','scripts/lib/source-audit-compact-verify.ts','scripts/lib/source-audit-compact-logical-transport.mjs','scripts/lib/source-audit-compact-budget.ts','scripts/lib/source-audit-compact-final-parent.ts','scripts/python/private_audit_compact_evidence.py','scripts/python/private_audit_compact_window_reader.py','scripts/python/private_audit_compact_witness_window.py','scripts/python/private_audit_compact_title_windows.py','scripts/python/private_audit_compact_verify_window.py');
   if(sourceTransportProfile===STREAM_MEMBER_PROFILE)paths.push('scripts/python/private_audit_member_materialize.py');
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = auditSha(await readFile(join(root, path)));

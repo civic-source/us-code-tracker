@@ -1,15 +1,21 @@
-import { resolve } from 'node:path';
+import { resolve,join,dirname,basename,isAbsolute } from 'node:path';
+import { mkdir,statfs,readFile,realpath,lstat } from 'node:fs/promises';
 import { err, ok, type Result } from '@civic-source/types';
 import { auditInventory, auditSource, requireAuditCommit, acceptedAuditInventory } from './source-audit-input.js';
 import { auditJson, auditSha, freshAuditWriter } from './source-audit-io.js';
 import { auditSourceInventory, type AuditSourceInventory, type AuditSourceRecord } from './source-audit-oracle.js';
-import { auditBatch,prepareTitleAuditBatch,finishTitleAuditBatch,type PreparedAuditBatch } from './source-audit-batch.js';
-import { auditTitleWitness,TITLE_WITNESS_PROFILE } from './source-audit-title-witness.js';
+import { auditBatch,prepareTitleAuditBatch,prepareCompactTitleAuditBatch,finishTitleAuditBatch,type PreparedAuditBatch } from './source-audit-batch.js';
+import { auditTitleWitness,auditCompactTitleWitness,TITLE_WITNESS_PROFILE,COMPACT_TITLE_WITNESS_PROFILE,type CompactTitleRuntime,type CompactVerifiedWindow } from './source-audit-title-witness.js';
 import { privateShardedTitleWriter,SHARDED_REPORT_PROFILE } from './source-audit-sharded-parent.js';
-import { sourceAuditRecipe } from './source-audit-recipe.js';
+import { sourceAuditRecipe,COMPACT_REPORT_PROFILE } from './source-audit-recipe.js';
 import { loadAuditResume } from './source-audit-resume.js';
 import { auditTransport } from './source-audit-transport.js';
 import { auditTitleProducer } from './source-audit-title-producer.js';
+import { createCompactTitleBudget } from './source-audit-compact-budget.js';
+import { plannedCompactHtmlPaths,createObservedCompactHtmlWindow } from './source-audit-compact-window.mjs';
+import { verifyCompactHtmlCapture } from './source-audit-compact-verify.js';
+import { finishCompactTitleReport } from './source-audit-compact-final-parent.js';
+import { canonicalReportShard,identityReportShard,type Shard } from './source-audit-sharded-report.js';
 import { materializeAuditMember, STREAM_MEMBER_PROFILE, type RetainedAuditMember } from './source-audit-stream-member.js';
 
 export interface SourceAuditOptions {
@@ -54,7 +60,7 @@ function validateScope(options: SourceAuditOptions): void {
   if (!Number.isFinite(date.valueOf()) || date.toISOString() !== options.generatedAt) throw new Error('A fixed canonical generation timestamp is required');
 }
 
-async function initialize(options: SourceAuditOptions) {
+async function initialize(options: SourceAuditOptions,compact=false) {
   validateScope(options);
   const source = await auditInventory(options.inventory);
   if(options.literalCandidateOrdinary&&source.schemaVersion!=='usct.retained-source-inventory/v2')throw new Error('Literal ordinary candidates require aggregate audit inventory');
@@ -70,7 +76,7 @@ async function initialize(options: SourceAuditOptions) {
   if (streaming) retained = await materializeAuditMember(writer, options.archive, source, options.streamArchiveStamp!);
   else await writer.write('input.xml', xml!);
   const sourceInventory = await auditSourceInventory(writer, source,options.unqualifiedNotesFallback===true);
-  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,options.shardedReport ? SHARDED_REPORT_PROFILE : undefined,options.literalSourceBrackets,options.unqualifiedNotesFallback);
+  const recipe = await sourceAuditRecipe(sourceInventory,options.literalCandidateTables,options.literalCandidateOrdinary,options.acceptedGitBatch,streaming ? STREAM_MEMBER_PROFILE : undefined, compact?COMPACT_TITLE_WITNESS_PROFILE:options.parseOnceTitleWitness ? TITLE_WITNESS_PROFILE : undefined,compact?COMPACT_REPORT_PROFILE:options.shardedReport ? SHARDED_REPORT_PROFILE : undefined,options.literalSourceBrackets,options.unqualifiedNotesFallback);
   const acceptedInventory = await acceptedAuditInventory(options.dataRepository, options.acceptedRef, source.title,
     sourceInventory.records.flatMap(record => record.path ? [record.path] : []));
   return { options, source, writer, sourceInventory, recipe, acceptedInventory, resume, retained, selected: selectedRecords(options, sourceInventory) };
@@ -146,4 +152,109 @@ export async function auditSourceCorrection(options: SourceAuditOptions): Promis
     }
     return ok(await finish(run, records, batches));
   } catch (error: unknown) { return err(error instanceof Error ? error : new Error(String(error))); }
+}
+
+/** Pure start predicate, no injectable measurement or override. */
+export function compactProbeStartCapacity(availableBytes:bigint,memAvailableKiB:number):boolean {
+  return typeof availableBytes==='bigint'&&availableBytes>=2684354560n&&Number.isSafeInteger(memAvailableKiB)&&memAvailableKiB>=3500000;
+}
+/** Enforced at the direct API as well as at the explicit probe CLI. Path
+ * names alone confer no source authority; parent still owns invented scope.
+ * Reject non-invented roots and escapes before any source/file-content read.
+ */
+async function requireInventedCompactProbeRoot(options:SourceAuditOptions){
+  const root=dirname(options.outputDirectory);
+  if(!isAbsolute(options.outputDirectory)||resolve(options.outputDirectory)!==options.outputDirectory||
+      !/^invented-compact-title-probe-[A-Za-z0-9_-]+$/.test(basename(root)))throw new Error('Private compact probe requires invented root');
+  for(const p of [options.inventory,options.archive,options.dataRepository]){
+    if(!isAbsolute(p)||resolve(p)!==p||!p.startsWith(root+'/')||p===options.outputDirectory||p.startsWith(options.outputDirectory+'/'))throw new Error('Private compact probe path outside invented root');
+  }
+  if(await realpath(root)!==root)throw new Error('Private compact probe root not canonical');
+  const st=await lstat(root);
+  if(!st.isDirectory()||st.uid!==process.getuid?.()||(st.mode&0o777)!==0o700)throw new Error('Private compact probe root not private');
+  for(const [p,isDirectory] of [[options.inventory,false],[options.archive,false],[options.dataRepository,true]] as const){
+    if(await realpath(p)!==p)throw new Error('Private compact probe linked input');
+    const x=await lstat(p);
+    if(x.uid!==st.uid||(x.mode&0o022)!==0|| (isDirectory?!x.isDirectory():!x.isFile()||x.nlink!==1))throw new Error('Private compact probe input custody held');
+  }
+  try{await lstat(options.outputDirectory);throw new Error('Private compact probe output already exists');}
+  catch(e:unknown){if(!(e&&typeof e==='object'&&'code' in e&&e.code==='ENOENT'))throw e;}
+  return root;
+}
+/** Private explicit compact probe only. Produces complete independent witness
+ * observations and compact frame transport for the invented-review fixture,
+ * but deliberately does not publish a final report index or claim release.
+ * Real source lane remains held until independently verified final V3 parent.
+ */
+export async function auditCompactTitleProbe(options:SourceAuditOptions,runtime:CompactTitleRuntime,finalProof?:'invented-private-v3'){
+  if(finalProof!==undefined&&finalProof!=='invented-private-v3')throw new Error('Private compact final proof profile held');
+  if(options.all!==true||options.titleProducer!==true||options.acceptedGitBatch!==true||options.parseOnceTitleWitness!==true||options.shardedReport!==true||
+      !options.streamArchiveStamp||options.sections!==undefined||options.resumeFrom!==undefined||options.resumeSha256!==undefined||options.unqualifiedNotesFallback!==undefined||options.literalSourceBrackets!==undefined)throw new Error('Private compact cold probe scope held');
+  // Same start floor as the reviewed owned large-title supervisor. Check
+  // before initialize can authenticate/materialize any archive. No override.
+  const root=await requireInventedCompactProbeRoot(options);
+  const fs=await statfs(root,{bigint:true});
+  const memory=/^MemAvailable:\s+(\d+)\s+kB$/m.exec(await readFile('/proc/meminfo','utf8'));
+  if(!compactProbeStartCapacity(fs.bavail*fs.bsize,memory?Number(memory[1]):0))throw new Error('Private compact probe capacity held before source');
+  const run=await initialize(options,true);
+  if(!run.retained)throw new Error('Private compact probe requires retained source');
+  const budget=createCompactTitleBudget(run.writer);run.writer=budget.writer;
+  const parent=join(run.writer.root,'compact-evidence');await mkdir(parent,{mode:0o700});
+  await budget.checkpoint();
+  const canonical=run.selected.filter(row=>row.identityState==='canonical_single');
+  if(!canonical.length)throw new Error('Private compact probe requires a canonical window');
+  const manifests=await auditTitleProducer(run.writer,run.source,options.generatedAt,canonical);
+  await budget.checkpoint();
+  const prepared:PreparedAuditBatch[]=[],verified:(CompactVerifiedWindow|null)[]=[],shards:Shard['descriptor'][]=[];
+  for(let index=0;index<canonical.length;index+=100){
+    const ordinal=index/100,name='batch-'+String(ordinal).padStart(4,'0'),manifestSha=manifests.get(name);
+    if(!manifestSha)throw new Error('Missing compact producer window');
+    const context={...run,acceptedPaths:run.acceptedInventory.paths,records:canonical.slice(index,index+100),name,titleProducerManifestSha:manifestSha};
+    const p=await prepareCompactTitleAuditBatch(run.writer,context,async rows=>{
+      const intent=plannedCompactHtmlPaths(rows),actual=await createObservedCompactHtmlWindow(parent,ordinal,intent);
+      let raw=0,entries=0;
+      return {
+        ...actual,
+        async write(path,bytes){await budget.chargeHtml(bytes.length);raw+=bytes.length;entries++;return actual.write(path,bytes);},
+        async pack(pins){await budget.beforeWindowPhase('pack',raw,entries);const receipt=await actual.pack(pins);await budget.chargeCompactIndex(receipt.indexBytes);await budget.checkpoint();return receipt;},
+        async retire(rawReceipt,hash){const result=await actual.retire(rawReceipt,hash);await budget.checkpoint();return result;}
+      };
+    });
+    const v=await verifyCompactHtmlCapture(run.writer,p,{executable:runtime.executable,byteLength:runtime.executablePin.byteLength,sha256:runtime.executablePin.sha256});
+    prepared.push(p);verified.push(v);
+    await budget.checkpoint();
+  }
+  const maxRaw=Math.max(0,...verified.map(v=>v?.rawBytes??0));
+  const maxEntries=Math.max(0,...verified.map(v=>v?.observedPins.length??0));
+  if(maxEntries)await budget.beforeWindowPhase('witness',maxRaw,maxEntries);
+  let completed=0,producerHeld=0,witnessPass=0,witnessHeld=0,operationalFailures=false;
+  let operationSha256:string|undefined,receiptSha256:string|undefined;
+  for await(const item of auditCompactTitleWitness(run.writer,run.source,run.retained,prepared,verified,runtime)){
+    if((operationSha256&&operationSha256!==item.operationSha256)||(receiptSha256&&receiptSha256!==item.receiptSha256))throw new Error('Private compact witness closure differs');
+    operationSha256=item.operationSha256;receiptSha256=item.receiptSha256;
+    const batch=await finishTitleAuditBatch(run.writer,item.prepared,item.witnesses);
+    producerHeld+=batch.records.filter(r=>r.classification==='producer_held').length;
+    for(const record of batch.records){if(record.classification==='producer_held')continue;if(record.operationallyComplete===false)operationalFailures=true;
+      if(record.candidateWitness?.pass)witnessPass++;else witnessHeld++;}
+    const shard=canonicalReportShard(completed,item.prepared.context.records,batch.manifest,batch.records);
+    await run.writer.write(shard.descriptor.path,shard.raw);shards.push(shard.descriptor);await budget.checkpoint();completed++;
+  }
+  if(completed!==prepared.length||!operationSha256||!receiptSha256)throw new Error('Private compact witness did not close all windows');
+  const held=run.selected.filter(r=>r.identityState!=='canonical_single');
+  for(let i=0;i<held.length;i+=100){
+    const expected=held.slice(i,i+100),shard=identityReportShard(i/100,expected,expected.map(r=>({...r,candidatePass:false,storedPass:false,classification:'identity_unresolved'})));
+    await run.writer.write(shard.descriptor.path,shard.raw);shards.push(shard.descriptor);
+  }
+  await run.writer.write('audit-operation.json',auditJson({reusedCandidates:run.resume.reusedCandidates,invalidatedCandidates:run.resume.invalidatedCandidates}));
+  const observed=await budget.checkpoint();
+  if(producerHeld+witnessPass+witnessHeld!==canonical.length)throw new Error('Private compact probe count conservation differs');
+  if(finalProof){
+    if(operationalFailures)throw new Error('Private compact final proof has operational holds');
+    const final=await finishCompactTitleReport(run.writer,{source:run.source,sourceInventory:run.sourceInventory,recipe:run.recipe,acceptedInventory:run.acceptedInventory,
+      acceptedRef:options.acceptedRef,generatedAt:options.generatedAt,retained:run.retained,verified,witness:{operationSha256,receiptSha256},shards});
+    return {...final,finalReportHeld:false as const,operationalFailures:false as const,canonical:canonical.length,identityHeld:held.length,producerHeld,witnessPass,witnessHeld,operationSha256,receiptSha256,recipeSha256:run.recipe.sha256};
+  }
+  const summary={schema:'usct.private-compact-title-probe/v1',candidateOnly:true,releaseAuthority:false,finalReportHeld:true,reason:'compact-final-report-not-issued',
+    canonical:canonical.length,identityHeld:held.length,producerHeld,witnessPass,witnessHeld,operationalFailures,operationSha256,receiptSha256,recipeSha256:run.recipe.sha256,logicalRawHtmlAndIndexBytes:observed.compactRawBytes,peakObservedAllocatedBytes:observed.peakObservedAllocatedBytes};
+  await run.writer.write('compact-probe-held.json',auditJson(summary));await budget.checkpoint();return summary;
 }

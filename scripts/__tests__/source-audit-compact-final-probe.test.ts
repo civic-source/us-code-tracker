@@ -1,0 +1,99 @@
+/** Invented actual compact top-level probe vs original loose witness. */
+import {createHash} from 'node:crypto';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {mkdtemp,mkdir,readFile,lstat,readdir,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {expect,it} from 'vitest';
+import {withCompactLogicalTransport,type CompactLogicalSpec} from '../lib/source-audit-compact-logical-transport.mjs';
+const H=(v:string|Buffer)=>createHash('sha256').update(v).digest('hex');
+it('runs explicit invented compact final V3 with actual loose witness parity and independent physical postflight',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'invented-compact-title-probe-'));
+  try{
+    const sections=Array.from({length:101},(_,i)=>`<section identifier="/us/usc/t18/s${i+1}"><num>${i+1}.</num><heading>Invented heading</heading><content>Invented body.</content></section>`).join('');
+    const xml='<uscDoc xmlns="http://xml.house.gov/schemas/uslm/1.0"><meta><docPublicationName>Online@120-1</docPublicationName></meta><main><title identifier="/us/usc/t18"><num>18</num><chapter identifier="/us/usc/t18/ch1"><num>1</num>'+sections+
+      '<section identifier="/us/usc/t18/s102-103"><num>102-103.</num><content>Invented grouped held.</content></section></chapter></title></main></uscDoc>';
+    const input=join(root,'invented.xml'),archive=join(root,'invented.zip'),inventory=join(root,'inventory.json');
+    await writeFile(input,xml);
+    const crc=execFileSync('python3',['-B','-c','import sys,zipfile,zlib\nb=open(sys.argv[1],"rb").read()\nwith zipfile.ZipFile(sys.argv[2],"x",compression=zipfile.ZIP_DEFLATED) as z:z.writestr("usc18.xml",b);z.writestr("usc54.xml",b"invented control")\nprint(f"{zlib.crc32(b):08x}")',input,archive],{encoding:'utf8'}).trim();
+    const zip=await readFile(archive);
+    await writeFile(inventory,JSON.stringify({schemaVersion:'usct.retained-source-inventory/v2',title:'18',releaseLabel:'PL 120-1',
+      archive:{url:'https://uscode.house.gov/download/releasepoints/us/pl/120/1/xml_uscAll@120-1.zip',sha256:H(zip),byteLength:zip.length},
+      member:{name:'usc18.xml',sha256:H(xml),byteLength:Buffer.byteLength(xml)},
+      listing:{url:'https://uscode.house.gov/download.html',sha256:H('invented listing'),byteLength:16},selection:{archiveEntries:2,memberCrc32:crc}}));
+    const repo=join(root,'data');await mkdir(repo);
+    execFileSync('git',['init','--quiet',repo]);
+    const accepted=join(repo,'statutes/title-18/chapter-1');
+    await mkdir(accepted,{recursive:true});
+    await writeFile(join(accepted,'section-1.md'),'---\ncurrent_through: PL 120-1\n---\n# 1. Invented heading\n\nInvented body.\n');
+    await writeFile(join(accepted,'section-101.md'),'---\ncurrent_through: PL 120-1\n---\n# 101. Invented heading\n\nDifferent invented body.\n');
+    execFileSync('git',['-C',repo,'add','.']);
+    execFileSync('git',['-C',repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','--quiet','-m','invented']);
+    const ref=execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+    const s=await lstat(archive,{bigint:true}),stamp=[s.dev,s.ino,s.mode,s.uid,s.gid,s.nlink,s.size,s.mtimeNs,s.ctimeNs].map(String);
+    const run=(name:string,extra:string[])=>spawnSync(process.execPath,['--import','tsx',resolve('scripts/audit-source-correction.ts'),
+      '--inventory',inventory,'--archive',archive,'--data-repo',repo,'--accepted-ref',ref,'--generated-at','2026-12-24T00:00:00.000Z',
+      '--output',join(root,name),'--all','--title-producer',...extra],{encoding:'utf8',timeout:120000,maxBuffer:2*1024**2});
+    const stream=['--stream-archive-stamp',JSON.stringify(stamp)];
+
+    const old=run('loose',[...stream,'--parse-once-title-witness','--sharded-report','--accepted-git-batch']);
+    expect([0,1],old.stdout+old.stderr).toContain(old.status);expect(old.signal).toBeNull();
+    const python=process.env.COMPACT_TEST_PYTHON??'python3';
+    const executable=execFileSync(python,['-ISB','-c','import os,sys;print(os.path.realpath(sys.executable))'],{encoding:'utf8'}).trim();
+    const rawExe=await readFile(executable),pythonFiles:Record<string,{byteLength:number;sha256:string}>={};
+    for(const p of ['private_audit_title_witness.py','private_audit_compact_title_windows.py','private_audit_compact_witness_window.py','private_audit_compact_window_reader.py','private_audit_compact_evidence.py','uslm_fidelity.py','uslm_fidelity_batch.py','uslm_fidelity_inventory.py','uslm_fidelity_notes_tables.py','uslm_fidelity_deep_items.py','uslm_fidelity_operative_blanks.py','uslm_fidelity_footnotes.py']){
+      const b=await readFile(resolve('scripts/python',p));pythonFiles[p]={byteLength:b.length,sha256:H(b)};
+    }
+    const outputDirectory=join(root,'compact');
+    const control={schema:'usct.private-compact-title-final-proof-control/v1',purpose:'invented-only-private-compact-final-proof/v1',
+      options:{inventory,archive,dataRepository:repo,acceptedRef:ref,generatedAt:'2026-12-24T00:00:00.000Z',outputDirectory,all:true,titleProducer:true,acceptedGitBatch:true,parseOnceTitleWitness:true,shardedReport:true,streamArchiveStamp:JSON.stringify(stamp)},
+      runtime:{executable,executablePin:{byteLength:rawExe.length,sha256:H(rawExe)},pythonFiles},candidateOnly:true,releaseAuthority:false,finalReportHeld:false};
+    const controlRaw=Buffer.from(JSON.stringify(control)),controlPath=join(root,'compact-control.json');
+    await writeFile(controlPath,controlRaw,{mode:0o400,flag:'wx'});
+    const probe=spawnSync(process.execPath,['--import','tsx',resolve('scripts/audit-compact-title-probe.ts'),controlPath,H(controlRaw)],{encoding:'utf8',timeout:120000,maxBuffer:65536,killSignal:'SIGKILL'});
+    expect(probe.error,probe.stdout+probe.stderr).toBeUndefined();expect(probe.signal).toBeNull();expect(probe.status,probe.stdout+probe.stderr).toBe(1);expect(probe.stderr).toBe('');
+    const result=JSON.parse(probe.stdout);
+    expect(result).toMatchObject({schema:'usct.private-compact-final-report-receipt/v1',reportSchema:'usct.private-sharded-source-audit/v3',candidateOnly:true,releaseAuthority:false,independentOuterWaitRequired:true,finalReportHeld:false,canonical:101,identityHeld:1,operationalFailures:false});
+    expect(result.producerHeld+result.witnessPass+result.witnessHeld).toBe(101);
+    const names=await readdir(outputDirectory);expect(names).not.toContain('audit-report-v2-index.json');expect(names).not.toContain('compact-probe-held.json');
+    const indexRaw=await readFile(join(outputDirectory,'audit-report-v3-index.json'));
+    expect(H(indexRaw)).toBe(result.indexSha256);
+    const index=JSON.parse(indexRaw.toString('utf8')),oldIndex=JSON.parse(await readFile(join(root,'loose/audit-report-v2-index.json'),'utf8'));
+    expect(index).toMatchObject({schema:'usct.private-sharded-source-audit/v3',counts:oldIndex.counts,candidateOnly:true,releaseAuthority:false,publisherAcquisitionVerified:false,dataAccepted:false});
+    const manifestRaw=await readFile(join(outputDirectory,'audit-compact-transport.json')),manifest=JSON.parse(manifestRaw.toString('utf8'));
+    expect(index.header.compactTransportManifest).toEqual({byteLength:manifestRaw.length,sha256:H(manifestRaw)});
+    const logical:CompactLogicalSpec['logical']=[],operational:CompactLogicalSpec['operational']=[];
+    for(const d of index.shards){
+      const b=await readFile(join(outputDirectory,d.path));expect(b.length).toBe(d.byteLength);expect(H(b)).toBe(d.sha256);
+      operational.push({path:d.path,byteLength:b.length,sha256:H(b)});
+      if(d.kind==='transport')logical.push(...JSON.parse(b.toString('utf8')).rows);
+    }
+    for(const path of [...index.operationalPaths,'audit-report-v3-index.json']){
+      const b=await readFile(join(outputDirectory,path));operational.push({path,byteLength:b.length,sha256:H(b)});
+    }
+    operational.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+    const spec:CompactLogicalSpec={profile:'sharded-title-compact-html/v3',logical,operational,packs:manifest.packs};
+    expect(H(JSON.stringify(logical))).toBe(manifest.logicalTransportSha256);
+    expect(H(JSON.stringify(spec))).toBe(result.physicalRosterCommitmentSha256);
+    const post=await withCompactLogicalTransport(outputDirectory,spec,async v=>{
+      for(const p of logical.filter(p=>p.path.endsWith('.html')))expect(await v.read(p.path,p)).toEqual(await readFile(join(root,'loose',p.path)));
+      return true;
+    });
+    expect(post.value).toBe(true);expect(post.logicalBytes).toBe(result.logicalBytes);expect(post.logicalFiles).toBe(result.logicalFiles);
+    expect(post.physicalBytes).toBe(result.physicalBytes);expect(post.allocatedBytes).toBe(result.allocatedBytes);expect(post.physicalFiles).toBe(result.physicalFiles);expect(post.directories).toBe(result.directories);
+    for(const n of ['batch-0000','batch-0001']){
+      const a=await readFile(join(root,'loose',n+'.stdout.json')),b=await readFile(join(outputDirectory,n+'.stdout.json'));
+      expect(b).toEqual(a);
+      const retirement=JSON.parse(await readFile(join(outputDirectory,n+'-compact-html-retirement.json'),'utf8'));
+      expect(retirement.releaseAuthority).toBe(false);
+    }
+    const witness=JSON.parse(await readFile(join(outputDirectory,'title-witness-result/receipt.json'),'utf8'));
+    expect(witness.schema).toBe('usct.private-audit-title-witness-result/v2');expect(witness.compactProfile).toBe('compact-html-window/v1');
+    const op=JSON.parse(await readFile(join(outputDirectory,'title-witness-operation.json'),'utf8'));expect(op.exitCode).toBe(witness.exitCode);
+    for(const suffix of ['0000','0001']){
+      expect(await readdir(join(outputDirectory,'compact-evidence/scratch-'+suffix))).toEqual([]);
+      expect(await readdir(join(outputDirectory,'compact-witness-scratch/witness-window-'+suffix+'/records'))).toEqual([]);
+    }
+    console.log(JSON.stringify({inventedLooseTrueExit:old.status,inventedCompactTrueExit:probe.status,workerExit:witness.exitCode,canonical:101,finalReportHeld:false}));
+  }finally{await rm(root,{recursive:true,force:true});}
+},180000);
